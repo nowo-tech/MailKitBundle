@@ -43,6 +43,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Planned as **2.10.0** (minor, no BC break): a public Microsoft Graph mailbox check. See
+[UPGRADING](UPGRADING.md#to-2100).
+
+### Added
+
+- **`Graph\Check\GraphMailboxCheckerInterface`: check an app-only Graph mailbox before the first send.** Public alias,
+  registered with `graph.enabled: true`. `check(GraphMailbox)` returns a `GraphMailboxCheck` value (never throws for a
+  refused or unreachable mailbox) with two `GraphMailboxCheckStep`s: `token` (a fresh client-credentials token from
+  Entra: `ok`, `authentication`, `transport`, `throttled`, `unexpected`) and, only after a token, `mailbox`
+  (`GET /users/{mailbox}/mailFolders/inbox?$select=id`, no retry after 401: `ok`, `denied` on 401 / 403, `not_found`
+  on 404, `throttled`, `transport`, `unexpected`). Each failed step carries the HTTP status, the Graph / OAuth error
+  code, Entra's `AADSTS<n>` code and the request id, as short tokens only. Nothing is sent and no message is read; no
+  secret, token, body or address reaches the result, the logs or an exception. Same Graph client as the sender
+  (`graph.http_client`, `graph.timeout`, `max_redirects: 0`, token for `graph.microsoft.com` only). Stateless (worker
+  mode). Delegated mailboxes (`mailboxes.graph`) are not covered.
+- **`graph.mailbox_check.rate_limit` / `rate_interval`** (default 10 per `1 minute`): checks of one set of credentials
+  (tenant, client id, mailbox) per sliding window over `cache.app`; beyond it the check calls nothing and answers
+  `rate_limited`.
+- **`GraphException::$entraCode`**: a refused token request carries Entra's numeric error as `AADSTS<n>` (first entry of
+  `error_codes`; the free-text `error_description` is still never read). New optional last argument of the
+  constructor and of `GraphException::status()`; exception messages are unchanged.
+
 ### Fixed
 
 - `RuntimeTransport::close()`: Symfony 8.2 calls `close()` on the transports service at `kernel.reset`, and the tag moves to this decorator, so the call failed with an undefined method. It now closes the framework transport and the cached runtime one when they can be closed.
@@ -51,6 +73,9 @@ All notable changes to this project are documented here. The format follows
 
 - PHP 8.6: `composer.json` allows PHP below 8.7 (was below 8.6). CI adds a forward-compatibility workflow with a
   PHP 8.6 cell and a Symfony 8.2 cell (stable Symfony 8.2.0).
+- Spec Kit: the code inventory lists the two tag-scoped personal data ports added in 2.8.0
+  (`SentMailTaggedPersonalDataEraserInterface`, `SentMailTaggedPersonalDataExporterInterface`, new FR-GDPR-004) and the
+  mailbox check files (FR-GRS-005); last audited 2.10.0.
 
 ## [2.9.0] - 2026-11-28
 

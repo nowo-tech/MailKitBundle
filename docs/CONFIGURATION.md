@@ -96,6 +96,9 @@ nowo_mail_kit:
         draft_cleanup:                 # 1.9: after an ambiguous send whose message is still a draft
             bus: null                  # Messenger bus of the delayed DeleteGraphDraft (null = read isDraft once more at once)
             delay_ms: 5000
+        mailbox_check:                 # 2.10.0: rate limit of GraphMailboxCheckerInterface::check() per set of credentials
+            rate_limit: 10             # checks per rate_interval (1 … 100)
+            rate_interval: 1 minute    # sliding window over cache.app
         inbound:                       # 1.9: read the mailboxes (webhook + delta sweep) — opt-in
             enabled: false
             handler: null              # service id implementing Graph\Inbound\GraphInboundHandlerInterface (required)
@@ -297,7 +300,7 @@ changes. Microsoft 365 setup: [MICROSOFT-GRAPH-SETUP.md](MICROSOFT-GRAPH-SETUP.m
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `enabled` | `false` | Registers `Graph\Send\GraphMailSender` (public), the token provider, the Graph client and the `microsoft+graph` mailer transport factory (`mailer.transport_factory` tag). Literal boolean. |
+| `enabled` | `false` | Registers `Graph\Send\GraphMailSender` (public), `Graph\Check\GraphMailboxCheckerInterface` (public, 2.10.0), the token provider, the Graph client and the `microsoft+graph` mailer transport factory (`mailer.transport_factory` tag). Literal boolean. |
 | `mailbox_provider` | `null` | Service id implementing `Graph\GraphMailboxProviderInterface` (tenant, client id, secret and mailbox per profile, e.g. from encrypted host settings). When set, `profiles` and `default_profile` are not used. |
 | `default_profile` | `default` | Profile of `microsoft+graph://default` and of `GraphMailSender::send($mail)` without a profile. Must exist in `profiles` when no provider is set. |
 | `profiles.<name>.tenant_id` | — | Entra tenant id (GUID) or verified domain. Required. |
@@ -317,6 +320,7 @@ Profile names: letters, digits, `_`, `.`, `-` (at most 64 characters). The conta
 
 | Key | Default | Description |
 | --- | --- | --- |
+| `mailbox_check.rate_limit` / `mailbox_check.rate_interval` | `10` / `1 minute` | 2.10.0: checks of one set of credentials (tenant, client id, mailbox) by `Graph\Check\GraphMailboxCheckerInterface::check()` per window (1 … 100; a relative time such as `1 minute`; sliding window over `cache.app`). Beyond it the check calls nothing and answers `rate_limited`. Each check asks Entra for a fresh token. See [USAGE — Checking a mailbox](USAGE.md#checking-a-mailbox-before-the-first-send-graphmailboxcheckerinterface). |
 | `draft_cleanup.bus` / `draft_cleanup.delay_ms` | `null` / `5000` | 1.9: after an ambiguous send failure (timeout, 5xx, 429 / 503) whose message still reads as a draft, dispatch a delayed `Graph\Send\DeleteGraphDraft` on this bus (route it to a transport that supports delays); it deletes the message only if it is still a draft. Without a bus the state is read once more at once (a send Exchange completes after that read is still deleted: residual race). Never blocks the worker. |
 
 ### graph.inbound

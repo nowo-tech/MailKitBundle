@@ -2,9 +2,9 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/mail-kit-bundle`  
-**Last audited**: 2026-11-27 (2.7.0)
+**Last audited**: 2026-11-28 (2.10.0)
 
-Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **324** (2.7.0, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
+Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **330** (2.10.0: + 4 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
 
 ## Bundle and dependency injection
 
@@ -161,6 +161,8 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Log/SentMailErasureResult.php` | Personal data (GDPR) | FR-GDPR-001 |
 | `src/Log/SentMailPersonalDataEraserInterface.php` | Personal data (GDPR) | FR-GDPR-001, FR-GDPR-002 |
 | `src/Log/SentMailPersonalDataExporterInterface.php` | Personal data (GDPR) | FR-GDPR-003 |
+| `src/Log/SentMailTaggedPersonalDataEraserInterface.php` | Personal data (GDPR) | FR-GDPR-001, FR-GDPR-004 |
+| `src/Log/SentMailTaggedPersonalDataExporterInterface.php` | Personal data (GDPR) | FR-GDPR-003, FR-GDPR-004 |
 | `src/Log/SentMailPersonalDataSubject.php` | Personal data (GDPR) | FR-GDPR-001, FR-GDPR-002 |
 | `src/Log/SentMailPersonalDataSubjectResolverInterface.php` | Personal data (GDPR) | FR-GDPR-001, FR-GDPR-002 |
 
@@ -182,11 +184,11 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | --- | --- | --- |
 | `src/Graph/ConfiguredGraphMailboxProvider.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphApiClient.php` | Microsoft Graph sending | FR-GRS-001 |
-| `src/Graph/GraphException.php` | Microsoft Graph sending | FR-GRS-001 |
+| `src/Graph/GraphException.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-005 |
 | `src/Graph/GraphMailbox.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphMailboxProviderInterface.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphSecret.php` | Microsoft Graph sending | FR-GRS-001 |
-| `src/Graph/GraphTokenProvider.php` | Microsoft Graph sending | FR-GRS-001 |
+| `src/Graph/GraphTokenProvider.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-005 |
 | `src/Graph/Send/AttachmentFilename.php` | Microsoft Graph sending | FR-GRS-002 |
 | `src/Graph/Send/DeleteGraphDraft.php` | Microsoft Graph sending | FR-GRS-003 |
 | `src/Graph/Send/DeleteGraphDraftHandler.php` | Microsoft Graph sending | FR-GRS-003 |
@@ -204,6 +206,10 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Graph/AppOnlyGraphCredential.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphRequestOptionsInterface.php` | Microsoft Graph sending | FR-GRS-001, FR-MBX-004 |
 | `src/Graph/GuardedGraphRequestOptions.php` | Microsoft Graph sending | FR-MBX-004 |
+| `src/Graph/Check/GraphMailboxCheckerInterface.php` | Microsoft Graph sending | FR-GRS-005 |
+| `src/Graph/Check/GraphMailboxChecker.php` | Microsoft Graph sending | FR-GRS-005 |
+| `src/Graph/Check/GraphMailboxCheck.php` | Microsoft Graph sending | FR-GRS-005 |
+| `src/Graph/Check/GraphMailboxCheckStep.php` | Microsoft Graph sending | FR-GRS-005 |
 
 ## Microsoft Graph inbound
 

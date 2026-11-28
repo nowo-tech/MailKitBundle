@@ -164,7 +164,7 @@ final class GraphApiMock
             parse_str($body, $form);
             $secret = is_string($form['client_secret'] ?? null) ? $form['client_secret'] : '';
             if (!str_starts_with($secret, 'REDACTED-TEST-')) {
-                return self::json(['error' => 'invalid_client', 'error_description' => 'AADSTS7000215: Invalid client secret ' . $secret], 401);
+                return self::json(['error' => 'invalid_client', 'error_description' => 'AADSTS7000215: Invalid client secret ' . $secret, 'error_codes' => [7000215]], 401);
             }
             ++$this->tokensIssued;
             $token                = 'tok-' . rawurldecode($m[1]) . '-' . $this->tokensIssued;
@@ -236,6 +236,9 @@ final class GraphApiMock
             return self::json(['error' => ['code' => 'InvalidAuthenticationToken']], 401, ['request-id' => 'req-401']);
         }
 
+        if ($method === 'GET' && $path === '/mailFolders/inbox?$select=id') {
+            return self::json(['id' => 'inbox-' . $mailbox]);
+        }
         if ($method === 'POST' && $path === '/messages') {
             ++$this->drafts;
             $mime = (string) base64_decode($body, true);

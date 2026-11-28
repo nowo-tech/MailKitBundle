@@ -139,10 +139,11 @@ final class GraphTokenProvider
         }
 
         if ($status !== 200) {
-            $code = is_string($data['error'] ?? null) ? $data['error'] : null;
-            $this->logger?->warning('Microsoft Graph token request refused.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'status' => $status, 'code' => GraphException::safeToken($code)]);
+            $code  = is_string($data['error'] ?? null) ? $data['error'] : null;
+            $entra = $this->entraCode($data['error_codes'] ?? null);
+            $this->logger?->warning('Microsoft Graph token request refused.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'status' => $status, 'code' => GraphException::safeToken($code), 'entra_code' => $entra]);
 
-            throw GraphException::status('token request', $status, $code, null);
+            throw GraphException::status('token request', $status, $code, null, null, $entra);
         }
 
         $token     = $data['access_token'] ?? null;
@@ -153,6 +154,17 @@ final class GraphTokenProvider
         }
 
         return [$token, min(86_400, max(60, (int) $expiresIn))];
+    }
+
+    /**
+     * `AADSTS<n>` from the first entry of Entra's `error_codes` (2.10.0); null when absent or not a positive integer
+     * of at most nine digits. The free-text `error_description` is never read.
+     */
+    private function entraCode(mixed $codes): ?string
+    {
+        $first = is_array($codes) ? ($codes[0] ?? null) : null;
+
+        return is_int($first) && $first > 0 && $first < 1_000_000_000 ? 'AADSTS' . $first : null;
     }
 
     private function now(): int

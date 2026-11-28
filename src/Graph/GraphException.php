@@ -53,6 +53,8 @@ final class GraphException extends RuntimeException
      * @param string|null $graphCode Graph `error.code` or Entra `error` (letters, digits, `.`, `_`, `-` only)
      * @param string|null $requestId Graph `request-id` / `client-request-id` header (for Microsoft support)
      * @param int|null $retryAfter seconds from `Retry-After` on 429 / 503
+     * @param string|null $entraCode 2.10.0: Entra's numeric error of a refused token request as `AADSTS<n>` (first of
+     *                               `error_codes`; never the free-text `error_description`)
      */
     public function __construct(
         string $message,
@@ -61,6 +63,7 @@ final class GraphException extends RuntimeException
         public readonly ?string $graphCode = null,
         public readonly ?string $requestId = null,
         public readonly ?int $retryAfter = null,
+        public readonly ?string $entraCode = null,
     ) {
         parent::__construct($message);
     }
@@ -98,9 +101,9 @@ final class GraphException extends RuntimeException
     }
 
     /**
-     * Error status of a call.
+     * Error status of a call (2.10.0: `$entraCode`, the `AADSTS<n>` code of a refused token request).
      */
-    public static function status(string $operation, int $status, ?string $graphCode, ?string $requestId, ?int $retryAfter = null): self
+    public static function status(string $operation, int $status, ?string $graphCode, ?string $requestId, ?int $retryAfter = null, ?string $entraCode = null): self
     {
         $code      = self::safeToken($graphCode);
         $requestId = self::safeToken($requestId);
@@ -113,6 +116,7 @@ final class GraphException extends RuntimeException
             $code,
             $requestId,
             $throttled ? $retryAfter : null,
+            self::safeToken($entraCode),
         );
     }
 

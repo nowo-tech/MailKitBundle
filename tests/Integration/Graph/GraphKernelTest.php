@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Tests\Integration\Graph;
 
+use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheck;
+use Nowo\MailKitBundle\Graph\Check\GraphMailboxChecker;
+use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface;
 use Nowo\MailKitBundle\Graph\ConfiguredGraphMailboxProvider;
 use Nowo\MailKitBundle\Graph\GraphApiClient;
 use Nowo\MailKitBundle\Graph\GraphMailboxProviderInterface;
@@ -60,7 +63,7 @@ final class GraphKernelTest extends KernelTestCase
     public function testOffByDefault(): void
     {
         $container = $this->container($this->bootKernel());
-        foreach ([GraphMailSender::class, GraphMailboxProviderInterface::class, GraphApiClient::class, GraphTokenProvider::class, GraphTransportFactory::class] as $id) {
+        foreach ([GraphMailSender::class, GraphMailboxCheckerInterface::class, GraphMailboxProviderInterface::class, GraphApiClient::class, GraphTokenProvider::class, GraphTransportFactory::class] as $id) {
             self::assertFalse($container->has($id), $id);
         }
     }
@@ -151,6 +154,34 @@ final class GraphKernelTest extends KernelTestCase
         $unknown = $http->handle(Request::create('/graph/initech/1'));
         self::assertSame(500, $unknown->getStatusCode());
         self::assertStringNotContainsString('REDACTED-TEST', (string) $unknown->getContent());
+    }
+
+    public function testMailboxCheckerIsPublicAndRateLimitedInAWorker(): void
+    {
+        $kernel = $this->bootKernel(['graph' => [
+            'enabled'         => true,
+            'default_profile' => 'acme',
+            'profiles'        => $this->profiles(),
+            'http_client'     => 'test.graph_http_client',
+            'mailbox_check'   => ['rate_limit' => 3, 'rate_interval' => '5 minutes'],
+        ]], extra: static function (ContainerConfigurator $container): void {
+            self::mockClient($container);
+            $container->extension('framework', ['cache' => ['app' => 'cache.adapter.array']]);
+        });
+        $checker = $kernel->getContainer()->get(GraphMailboxCheckerInterface::class);
+        self::assertInstanceOf(GraphMailboxChecker::class, $checker);
+        $mailbox = $this->service($kernel, GraphMailboxProviderInterface::class)->mailbox('acme');
+        $mock    = $this->service($kernel, GraphApiMock::class);
+
+        // The same service answers every call (kernel reset false); nothing is sent.
+        for ($i = 0; $i < 3; ++$i) {
+            $check = $checker->check($mailbox);
+            self::assertTrue($check->isOk(), $check->outcome);
+        }
+        self::assertSame(GraphMailboxCheck::OUTCOME_RATE_LIMITED, $checker->check($mailbox)->outcome);
+        self::assertSame(3, $mock->tokensIssued);
+        self::assertCount(3, $mock->matching('/mailFolders/inbox?$select=id', 'GET'));
+        self::assertSame([], $mock->matching('/messages'));
     }
 
     public function testLintContainer(): void

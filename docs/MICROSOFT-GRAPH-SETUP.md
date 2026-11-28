@@ -210,6 +210,12 @@ Operations:
 
 ## Troubleshooting
 
+Since MailKit 2.10.0 the application can test a profile before the first real send (token, then access to the
+mailbox; nothing is sent): `GraphMailboxCheckerInterface`, see
+[USAGE — Checking a mailbox](USAGE.md#checking-a-mailbox-before-the-first-send-graphmailboxcheckerinterface). Its
+`denied` outcome usually means step 3 (admin consent) or step 5 (access policy, which can take an hour to propagate);
+`not_found` means step 1.
+
 | Symptom | Likely cause |
 | --- | --- |
 | `token request failed with HTTP 400/401 (invalid_client)` | Wrong or expired secret, secret ID pasted instead of the value, wrong client id. |

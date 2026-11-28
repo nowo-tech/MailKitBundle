@@ -891,6 +891,51 @@ Everything fails with `Nowo\MailKitBundle\Graph\GraphException` (the transport r
 `transport`, `invalid_message`, `untrusted_url`, `ambiguous`), `status`, `graphCode`, `requestId`, `retryAfter`, and
 `isRetryable()`. Messages contain only those — never a response body, a URL, a token, the secret or message content
 — and no `previous` exception. Throttling (429 / 503) is not retried in the request: retry later (Messenger).
+2.10.0: a refused token request also carries `entraCode`, Entra's numeric error as `AADSTS<n>` (e.g. `AADSTS7000215`
+for a wrong secret), taken from `error_codes`, never from the free-text description.
+
+### Checking a mailbox before the first send: `GraphMailboxCheckerInterface`
+
+Since 2.10.0. A settings page can tell an operator, before the first real e-mail, whether (1) Entra accepts the app's
+credentials and (2) the app may open the mailbox (application permissions granted, the application access policy
+includes the mailbox). Inject `Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface` (public alias, registered
+with `graph.enabled: true`):
+
+```php
+use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheck;
+use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface;
+use Nowo\MailKitBundle\Graph\GraphMailbox;
+use Nowo\MailKitBundle\Graph\GraphSecret;
+
+$check = $checker->check(new GraphMailbox('test', $tenantId, $clientId, new GraphSecret($secret), $mailbox));
+// or: $checker->check($mailboxProvider->mailbox('acme'));
+
+if (!$check->isOk()) {
+    $step = $check->failedStep();          // null when $check->outcome is "rate_limited"
+    // $step->name: "token" or "mailbox"; $step->status, $step->errorCode, $step->entraCode, $step->requestId
+}
+```
+
+The check makes at most two calls and **sends nothing**:
+
+| Step | Call | Outcomes |
+| --- | --- | --- |
+| `token` | Client-credentials token request to Entra; the cached token of these credentials is dropped first, so the answer reflects them as they are now. | `ok`, `authentication` (refused: `errorCode` such as `invalid_client`, `entraCode` such as `AADSTS7000215`), `transport`, `throttled`, `unexpected` (Entra 5xx…) |
+| `mailbox` | `GET /users/{mailbox}/mailFolders/inbox?$select=id` with that token (only the folder id; no message is read). Needs `Mail.ReadWrite` (or `Mail.ReadBasic`), as for sending. Not retried after a 401. | `ok`, `denied` (401 / 403: permission or access policy; `errorCode` such as `ErrorAccessDenied`), `not_found` (404: no such mailbox), `throttled` (429 / 503, `retryAfter`), `transport`, `unexpected` (other status, oversized answer) |
+
+`GraphMailboxCheck::$outcome` is `ok`, the outcome of the first failed step (the mailbox step runs only after a
+successful token step), or `rate_limited`. The result is a value, never an exception for a refused or unreachable
+mailbox, and holds no secret, token, response body or address: codes are kept only as short tokens, like
+`GraphException::safeToken()`. The calls use the same Graph client as the sender (`graph.http_client`, so HttpLog counts
+them under your Microsoft Graph provider; `graph.timeout`; `max_redirects: 0`; the token only goes to
+`graph.microsoft.com`). Logs: one `info` line per check (profile, outcome, failed step, status, codes).
+
+Each set of credentials (tenant, client id, mailbox) may be checked `graph.mailbox_check.rate_limit` times per
+`graph.mailbox_check.rate_interval` (default 10 per minute, sliding window over `cache.app`); beyond that the check calls
+nothing and answers `rate_limited`. Protect the action that triggers it like any settings action (role, CSRF).
+
+App-only profiles only: a delegated mailbox (`mailboxes.graph`, 2.5.0) uses the host's own OAuth token, so the host's
+connect flow is its check. The checker is stateless (FrankenPHP worker mode, kernel reset false).
 
 ### DDD / hexagonal host: your own mailbox port
 

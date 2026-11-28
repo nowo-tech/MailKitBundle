@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.10.0] - 2026-11-28](#2100---2026-11-28)
 - [[2.9.0] - 2026-11-28](#290---2026-11-28)
 - [[2.8.0] - 2026-11-27](#280---2026-11-27)
 - [[2.7.0] - 2026-11-27](#270---2026-11-27)
@@ -42,6 +43,8 @@ All notable changes to this project are documented here. The format follows
 - [[1.0.0] - 2026-10-31](#100---2026-10-31)
 
 ## [Unreleased]
+
+## [2.10.0] - 2026-11-28
 
 Planned as **2.10.0** (minor, no BC break): a public Microsoft Graph mailbox check. See
 [UPGRADING](UPGRADING.md#to-2100).

@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Graph;
 
+use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
+use SensitiveParameter;
 use Symfony\Component\Clock\NativeClock;
 use Symfony\Contracts\HttpClient\Exception\ExceptionInterface as HttpClientException;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -81,8 +83,31 @@ final class GraphTokenProvider
             }
         }
 
-        [$token, $lifetime] = $this->request($mailbox);
-        $ttl                = max(30, $lifetime - self::EXPIRY_MARGIN);
+        return $this->store($item, $now, ...$this->request($mailbox));
+    }
+
+    /**
+     * A freshly requested token (2.10.0, for the mailbox check): the cache is overwritten **only on success**. When
+     * Entra refuses or cannot be reached, the cached token (if any) stays in place for the senders.
+     *
+     * @internal
+     *
+     * @throws GraphException
+     */
+    public function refresh(GraphMailbox $mailbox): string
+    {
+        $now  = $this->now();
+        $item = $this->cache->getItem($this->key($mailbox));
+
+        return $this->store($item, $now, ...$this->request($mailbox));
+    }
+
+    /**
+     * Caches a token until five minutes before it expires and returns it.
+     */
+    private function store(CacheItemInterface $item, int $now, #[SensitiveParameter] string $token, int $lifetime): string
+    {
+        $ttl = max(30, $lifetime - self::EXPIRY_MARGIN);
         $item->set(['token' => $token, 'expires' => $now + $ttl]);
         $item->expiresAfter($ttl);
         $this->cache->save($item);
@@ -124,8 +149,9 @@ final class GraphTokenProvider
                 'max_duration'  => $this->timeout * 2,
                 'max_redirects' => 0,
             ]);
-            $status = $response->getStatusCode();
-            $data   = $response->toArray(false);
+            $status  = $response->getStatusCode();
+            $headers = $response->getHeaders(false);
+            $data    = $response->toArray(false);
         } catch (HttpClientException) {
             $this->logger?->warning('Microsoft Graph token request failed.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'error' => 'transport']);
 
@@ -139,10 +165,13 @@ final class GraphTokenProvider
         }
 
         if ($status !== 200) {
-            $code = is_string($data['error'] ?? null) ? $data['error'] : null;
-            $this->logger?->warning('Microsoft Graph token request refused.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'status' => $status, 'code' => GraphException::safeToken($code)]);
+            $code  = is_string($data['error'] ?? null) ? $data['error'] : null;
+            $entra = $this->entraCode($data['error_codes'] ?? null);
+            $this->logger?->warning('Microsoft Graph token request refused.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'status' => $status, 'code' => GraphException::safeToken($code), 'entra_code' => $entra]);
 
-            throw GraphException::status('token request', $status, $code, null);
+            $retryAfter = $headers['retry-after'][0] ?? null;
+
+            throw GraphException::status('token request', $status, $code, null, is_numeric($retryAfter) ? (int) $retryAfter : null, $entra);
         }
 
         $token     = $data['access_token'] ?? null;
@@ -153,6 +182,17 @@ final class GraphTokenProvider
         }
 
         return [$token, min(86_400, max(60, (int) $expiresIn))];
+    }
+
+    /**
+     * `AADSTS<n>` from the first entry of Entra's `error_codes` (2.10.0); null when absent or not a positive integer
+     * of at most nine digits. The free-text `error_description` is never read.
+     */
+    private function entraCode(mixed $codes): ?string
+    {
+        $first = is_array($codes) ? ($codes[0] ?? null) : null;
+
+        return is_int($first) && $first > 0 && $first < 1_000_000_000 ? 'AADSTS' . $first : null;
     }
 
     private function now(): int

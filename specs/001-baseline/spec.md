@@ -162,6 +162,10 @@ sink. Details: [spec 005](../005-delegated-mailboxes/spec.md).
   resolver; `SentMailPersonalDataErasedEvent` after the erasure committed.
 - **FR-GDPR-003** — `SentMailPersonalDataExporterInterface` (null default) and the optional UserKit eraser / export
   providers (`Integration/UserKit`).
+- **FR-GDPR-004** — Tag-scoped ports (2.8): `SentMailTaggedPersonalDataEraserInterface` and
+  `SentMailTaggedPersonalDataExporterInterface` erase / export only the subject's log rows carrying exactly one
+  `MailHeaders::tag()` value (rows with another tag or none stay untouched), same semantics as FR-GDPR-001 / FR-GDPR-003
+  within the tag.
 - **FR-SEC-001** — `ExactCollation`: binary NO PAD collation on identifier and key columns of the bundle tables (log,
   Graph inbound, tracking), with a logged fallback when the server version has no patch number (REQ-SEC-006).
 - **FR-WRK-001** — `LegacyResendSettingsResetListener` forgets the legacy `resend` memo at request, Messenger and
@@ -188,6 +192,15 @@ sink. Details: [spec 005](../005-delegated-mailboxes/spec.md).
 - **FR-GRS-003** — `DeleteGraphDraft` + handler: delayed cleanup of an abandoned draft.
 - **FR-GRS-004** — `microsoft+graph://<profile>` mailer transport (`GraphTransportFactory`, `GraphTransport`,
   `GraphUnrecoverableTransportException`).
+- **FR-GRS-005** — Mailbox check (2.10.0): public port `Check\GraphMailboxCheckerInterface` (alias registered with
+  `graph.enabled`), default `Check\GraphMailboxChecker`, results `Check\GraphMailboxCheck` / `Check\GraphMailboxCheckStep`;
+  internal `Check\FixedTokenGraphCredential` (the mailbox step uses the token step's token).
+  Step `token` (fresh client-credentials token via `GraphTokenProvider::refresh()`, cache overwritten only on success; `authentication` with the OAuth `error` and Entra's `AADSTS<n>` code,
+  `transport`, `throttled`, `unexpected`), then step `mailbox` (`GET /users/{mailbox}/mailFolders/inbox?$select=id`, no
+  retry after 401; `denied` on 401 / 403, `not_found` on 404, `throttled`, `transport`, `unexpected`). Nothing is sent and
+  no message is read (`ok` does not prove `Mail.Send`); results, logs and exceptions carry no secret, token, body or
+  address; rate limits per mailbox and per app registration (`graph.mailbox_check.*`, `rate_limited` with
+  `retryAfter`); stateless (worker mode).
 
 ### Microsoft Graph inbound (1.9)
 

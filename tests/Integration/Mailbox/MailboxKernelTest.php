@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\Tests\Integration\Mailbox;
 
 use Closure;
 use LogicException;
+use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncEngine;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
@@ -67,8 +68,10 @@ final class MailboxKernelTest extends KernelTestCase
     public function testDddHostSyncsTwoMailboxesInOneWorker(): void
     {
         $kernel = $this->bootMailboxes(['orm', 'instance_settings']);
-        $ports  = $this->service($kernel, MemoryMailboxPorts::class);
-        $graph  = $this->service($kernel, MailboxGraphFake::class);
+        // 2.10.0: the app-only mailbox check is not registered for delegated mailboxes alone.
+        self::assertFalse($this->container($kernel)->has(GraphMailboxCheckerInterface::class));
+        $ports = $this->service($kernel, MemoryMailboxPorts::class);
+        $graph = $this->service($kernel, MailboxGraphFake::class);
         $ports->add(MemoryMailboxPorts::settings('mbx-ana', 'ana@example.com'));
         $ports->add(MemoryMailboxPorts::settings('mbx-bob', 'ana@example.com'));
         $store = $this->service($kernel, MailboxStore::class);

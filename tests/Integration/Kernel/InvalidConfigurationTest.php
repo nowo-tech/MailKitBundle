@@ -26,6 +26,8 @@ final class InvalidConfigurationTest extends KernelTestCase
         yield 'bad path prefix' => [['web_ui' => ['path_prefix' => 'admin']], [], false, InvalidConfigurationException::class, 'must be an absolute path'];
         yield 'bad template page' => [['web_ui' => ['templates' => ['nope' => 'x.html.twig']]], [], false, InvalidConfigurationException::class, 'Unknown nowo_mail_kit.web_ui.templates page(s) "nope"'];
         yield 'bad default from' => [['sender' => ['default_from' => 'not-an-address']], [], false, InvalidConfigurationException::class, 'default_from must be an e-mail address'];
+        yield 'bad graph token check interval' => [['graph' => ['mailbox_check' => ['token_rate_interval' => 'whenever']]], [], false, InvalidConfigurationException::class, 'mailbox_check.token_rate_interval must be a relative time'];
+        yield 'bad graph check interval' => [['graph' => ['mailbox_check' => ['rate_interval' => 'whenever']]], [], false, InvalidConfigurationException::class, 'mailbox_check.rate_interval must be a relative time'];
         yield 'bad interval' => [['test_email' => ['rate_interval' => 'whenever']], [], false, InvalidConfigurationException::class, 'rate_interval must be a relative time'];
         yield 'export bodies without stored bodies' => [['web_ui' => ['export' => ['include_bodies' => true]]], [], false, InvalidConfigurationException::class, 'include_bodies needs nowo_mail_kit.log.store_bodies'];
         yield 'export row cap' => [['web_ui' => ['export' => ['max_rows' => 0]]], [], false, InvalidConfigurationException::class, 'max_rows'];

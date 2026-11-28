@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.10.0](#to-2100)
 - [To 2.9.0](#to-290)
 - [To 2.8.0](#to-280)
 - [To 2.7.0](#to-270)
@@ -81,6 +82,29 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.10.0
+
+From **2.9.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No schema change and no BC break; nothing to do. New, all optional:
+
+- With `graph.enabled: true`, `Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface` is available to test an
+  app-only profile (token, then access to the mailbox; nothing is sent). A host that probed the mailbox with its own
+  HTTP request (because `GraphApiClient` is internal and `GraphTokenProvider` private) can replace that request by
+  `check()` and map `GraphMailboxCheck::$outcome` (`ok`, `authentication`, `denied`, `not_found`, `throttled`,
+  `transport`, `unexpected`, `rate_limited`) to its own labels. See
+  [USAGE — Checking a mailbox](USAGE.md#checking-a-mailbox-before-the-first-send-graphmailboxcheckerinterface).
+- New keys `graph.mailbox_check.rate_limit` (default `10`), `rate_interval` (default `1 minute`), `token_rate_limit`
+  (default `20`) and `token_rate_interval` (default `1 minute`).
+- `ok` proves read access to the mailbox, not the right to send: keep handling `ErrorSendAsDenied` on the first send.
+- Check only profiles the current user may manage; the checker checks whatever mailbox it is given.
+- `GraphException` gains `entraCode` (`AADSTS<n>` of a refused token request) as an optional last constructor argument;
+  code that builds a `GraphException` (tests, decorators) keeps working unchanged.
 
 ## To 2.9.0
 

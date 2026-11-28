@@ -16,7 +16,7 @@ final readonly class GraphMailboxCheck
     /** The step (or the whole check) succeeded. */
     public const OUTCOME_OK = 'ok';
 
-    /** Too many checks of these credentials in `graph.mailbox_check.rate_interval`; nothing was called. */
+    /** Too many checks of this mailbox or app registration in the window; nothing was called (see `retryAfter`). */
     public const OUTCOME_RATE_LIMITED = 'rate_limited';
 
     /** Token step: Entra refused the client credentials (wrong tenant, client id or secret; expired secret…). */
@@ -42,12 +42,14 @@ final readonly class GraphMailboxCheck
      * @param string $outcome one of the OUTCOME_* constants
      * @param GraphMailboxCheckStep|null $token the token step (null: not run)
      * @param GraphMailboxCheckStep|null $mailbox the mailbox step (null: not run)
+     * @param int|null $retryAfter seconds until a rate-limited check may run again (rate limited only)
      */
     private function __construct(
         public string $profile,
         public string $outcome,
         public ?GraphMailboxCheckStep $token,
         public ?GraphMailboxCheckStep $mailbox,
+        public ?int $retryAfter = null,
     ) {
     }
 
@@ -64,9 +66,9 @@ final readonly class GraphMailboxCheck
     /**
      * A check refused by the rate limit before any call.
      */
-    public static function rateLimited(string $profile): self
+    public static function rateLimited(string $profile, ?int $retryAfter = null): self
     {
-        return new self($profile, self::OUTCOME_RATE_LIMITED, null, null);
+        return new self($profile, self::OUTCOME_RATE_LIMITED, null, null, $retryAfter);
     }
 
     /**

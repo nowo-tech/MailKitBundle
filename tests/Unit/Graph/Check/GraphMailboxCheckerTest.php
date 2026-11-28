@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Tests\Unit\Graph\Check;
 
+use Nowo\MailKitBundle\Graph\Check\FixedTokenGraphCredential;
 use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheck;
 use Nowo\MailKitBundle\Graph\Check\GraphMailboxChecker;
 use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckStep;
@@ -18,7 +19,6 @@ use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpClient\Exception\TransportException;
-use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
@@ -44,12 +44,17 @@ final class GraphMailboxCheckerTest extends TestCase
         $this->cache  = new ArrayAdapter();
     }
 
-    private function checker(?RateLimiterFactory $limiter = null, ?MockHttpClient $client = null): GraphMailboxChecker
+    private function checker(?RateLimiterFactory $limiter = null, ?RateLimiterFactory $tokenLimiter = null): GraphMailboxChecker
     {
-        $client ??= $this->mock->client();
-        $tokens = new GraphTokenProvider($client, $this->cache, 5.0, null, $this->logger);
+        $client = $this->mock->client();
+        $tokens = $this->tokens();
 
-        return new GraphMailboxChecker($tokens, new GraphApiClient($client, $tokens, GraphApiClient::DEFAULT_UPLOAD_HOSTS, 5.0, $this->logger), $limiter, $this->logger);
+        return new GraphMailboxChecker($tokens, new GraphApiClient($client, $tokens, GraphApiClient::DEFAULT_UPLOAD_HOSTS, 5.0, $this->logger), $limiter, $this->logger, $tokenLimiter);
+    }
+
+    private function tokens(): GraphTokenProvider
+    {
+        return new GraphTokenProvider($this->mock->client(), $this->cache, 5.0, null, $this->logger);
     }
 
     /**
@@ -67,7 +72,7 @@ final class GraphMailboxCheckerTest extends TestCase
 
     public function testTokenOkAndMailboxOk(): void
     {
-        // A stale cached token is dropped: the check always asks Entra.
+        // The check always asks Entra and overwrites the cached token with the fresh one.
         $tokens = new GraphTokenProvider($this->mock->client(), $this->cache);
         $tokens->token(GraphApiMock::mailboxA());
         self::assertSame(1, $this->mock->tokensIssued);
@@ -147,8 +152,57 @@ final class GraphMailboxCheckerTest extends TestCase
         self::assertSame('InvalidAuthenticationToken', $check->failedStep()->errorCode);
         self::assertCount(1, $this->mock->matching('/mailFolders/inbox'), 'No retry after a 401.');
         self::assertSame(1, $this->mock->tokensIssued);
-        // The refused token was dropped from the cache.
-        self::assertFalse($this->cache->getItem((new GraphTokenProvider($this->mock->client(), $this->cache))->key(GraphApiMock::mailboxA()))->isHit());
+        // The fresh token stays cached (a sender's own credential handles a 401 itself).
+        self::assertTrue($this->cache->getItem($this->tokens()->key(GraphApiMock::mailboxA()))->isHit());
+    }
+
+    public function testEntraOutageDuringACheckKeepsTheCachedTokenForSenders(): void
+    {
+        $tokens = $this->tokens();
+        $cached = $tokens->token(GraphApiMock::mailboxA());
+        self::assertSame('tok-' . GraphApiMock::TENANT_A . '-1', $cached);
+
+        $this->mock->override = static fn (string $method, string $url): ?MockResponse => str_starts_with($url, 'https://login.microsoftonline.com/')
+            ? GraphApiMock::json(['error' => 'temporarily_unavailable'], 503, ['Retry-After' => '9'])
+            : null;
+        $check = $this->checker()->check(GraphApiMock::mailboxA());
+        self::assertSame(GraphMailboxCheck::OUTCOME_THROTTLED, $check->outcome);
+        self::assertSame(9, $check->failedStep()?->retryAfter);
+
+        // A send after the failed check still uses the cached token, without asking Entra.
+        $this->mock->requests = [];
+        $client               = new GraphApiClient($this->mock->client(), $tokens);
+        $client->call(GraphApiMock::mailboxA(), 'POST', GraphApiClient::userPath(GraphApiMock::mailboxA()) . '/messages', ['body' => ''], [201], 'create draft');
+        self::assertCount(1, $this->mock->requests);
+        self::assertSame('Bearer ' . $cached, $this->mock->requests[0]['headers']['authorization']);
+    }
+
+    public function testAConcurrentCacheDropBetweenTheStepsDoesNotChangeTheTestedToken(): void
+    {
+        $cache                = $this->cache;
+        $this->mock->override = static function (string $method, string $url) use ($cache): ?MockResponse {
+            if (str_contains($url, '/mailFolders/inbox')) {
+                // Another check or a 401 elsewhere drops the cached token right now.
+                $cache->clear();
+            }
+
+            return null;
+        };
+        $check = $this->checker()->check(GraphApiMock::mailboxA());
+
+        self::assertTrue($check->isOk());
+        self::assertSame(1, $this->mock->tokensIssued, 'The mailbox step uses the token of the token step.');
+        self::assertSame('Bearer tok-' . GraphApiMock::TENANT_A . '-1', $this->mock->matching('/mailFolders/inbox')[0]['headers']['authorization']);
+    }
+
+    public function testFixedTokenCredentialNeverShowsTheToken(): void
+    {
+        $credential = new FixedTokenGraphCredential('tok-secret-value', 'acme');
+        self::assertSame(['token' => '[redacted]', 'profile' => 'acme'], $credential->__debugInfo());
+        self::assertSame(['profile' => 'acme'], $credential->logContext());
+        $credential->rejected();
+        $credential->called('mailbox check', 401, 1, 0, null, 1);
+        self::assertSame('tok-secret-value', $credential->token());
     }
 
     /**
@@ -204,19 +258,19 @@ final class GraphMailboxCheckerTest extends TestCase
     }
 
     /**
-     * @return iterable<string, array{0: MockResponse|RuntimeException, 1: string, 2: int|null}>
+     * @return iterable<string, array{0: MockResponse|RuntimeException, 1: string, 2: int|null, 3: int|null}>
      */
     public static function tokenAnswers(): iterable
     {
-        yield 'network' => [new TransportException('Could not resolve host login.microsoftonline.com'), GraphMailboxCheck::OUTCOME_TRANSPORT, null];
-        yield 'entra throttled' => [GraphApiMock::json(['error' => 'temporarily_unavailable'], 429, ['Retry-After' => '5']), GraphMailboxCheck::OUTCOME_THROTTLED, 429];
-        yield 'entra server error' => [GraphApiMock::json(['error' => 'server_error', 'error_codes' => [50000]], 500), GraphMailboxCheck::OUTCOME_UNEXPECTED, 500];
-        yield 'no usable token' => [GraphApiMock::json(['token_type' => 'Bearer', 'expires_in' => 3599]), GraphMailboxCheck::OUTCOME_AUTHENTICATION, 200];
-        yield 'unexpected client failure' => [new RuntimeException('decorator failure'), GraphMailboxCheck::OUTCOME_TRANSPORT, null];
+        yield 'network' => [new TransportException('Could not resolve host login.microsoftonline.com'), GraphMailboxCheck::OUTCOME_TRANSPORT, null, null];
+        yield 'entra throttled' => [GraphApiMock::json(['error' => 'temporarily_unavailable'], 429, ['Retry-After' => '5']), GraphMailboxCheck::OUTCOME_THROTTLED, 429, 5];
+        yield 'entra server error' => [GraphApiMock::json(['error' => 'server_error', 'error_codes' => [50000]], 500), GraphMailboxCheck::OUTCOME_UNEXPECTED, 500, null];
+        yield 'no usable token' => [GraphApiMock::json(['token_type' => 'Bearer', 'expires_in' => 3599]), GraphMailboxCheck::OUTCOME_AUTHENTICATION, 200, null];
+        yield 'unexpected client failure' => [new RuntimeException('decorator failure'), GraphMailboxCheck::OUTCOME_TRANSPORT, null, null];
     }
 
     #[DataProvider('tokenAnswers')]
-    public function testTokenFailures(MockResponse|RuntimeException $answer, string $outcome, ?int $status): void
+    public function testTokenFailures(MockResponse|RuntimeException $answer, string $outcome, ?int $status, ?int $retryAfter): void
     {
         $this->mock->override = static function (string $method, string $url) use ($answer): ?MockResponse {
             if (!str_starts_with($url, 'https://login.microsoftonline.com/')) {
@@ -233,6 +287,7 @@ final class GraphMailboxCheckerTest extends TestCase
         self::assertSame($outcome, $check->outcome);
         self::assertSame(GraphMailboxCheckStep::TOKEN, $check->failedStep()?->name);
         self::assertSame($status, $check->failedStep()->status);
+        self::assertSame($retryAfter, $check->failedStep()->retryAfter);
         self::assertNull($check->mailbox);
         self::assertCount(0, $this->mock->matching('graph.microsoft.com'));
     }
@@ -265,11 +320,32 @@ final class GraphMailboxCheckerTest extends TestCase
         self::assertNull($limited->token);
         self::assertNull($limited->mailbox);
         self::assertNull($limited->failedStep());
+        self::assertNotNull($limited->retryAfter);
+        self::assertGreaterThanOrEqual(1, $limited->retryAfter);
+        self::assertLessThanOrEqual(61, $limited->retryAfter);
         self::assertSame(2, $this->mock->tokensIssued, 'A rate-limited check calls nothing.');
 
         // Other credentials have their own budget.
         self::assertTrue($checker->check(GraphApiMock::mailboxB())->isOk());
         $this->assertNoLeak($limited);
+    }
+
+    public function testVaryingTheAddressCannotMultiplyTokenRequests(): void
+    {
+        $perMailbox = new RateLimiterFactory(['id' => 'check', 'policy' => 'sliding_window', 'limit' => 10, 'interval' => '1 minute'], new InMemoryStorage());
+        $perApp     = new RateLimiterFactory(['id' => 'token', 'policy' => 'sliding_window', 'limit' => 3, 'interval' => '1 minute'], new InMemoryStorage());
+        $checker    = $this->checker($perMailbox, $perApp);
+
+        for ($i = 0; $i < 3; ++$i) {
+            $outcome = $checker->check(new GraphMailbox('acme', GraphApiMock::TENANT_A, GraphApiMock::CLIENT_A, new GraphSecret(GraphApiMock::secret()), 'box' . $i . '@example.com'))->outcome;
+            self::assertNotSame(GraphMailboxCheck::OUTCOME_RATE_LIMITED, $outcome);
+        }
+        $limited = $checker->check(new GraphMailbox('acme', GraphApiMock::TENANT_A, GraphApiMock::CLIENT_A, new GraphSecret(GraphApiMock::secret()), 'box9@example.com'));
+        self::assertSame(GraphMailboxCheck::OUTCOME_RATE_LIMITED, $limited->outcome);
+        self::assertSame(3, $this->mock->tokensIssued);
+
+        // Another app registration has its own budget.
+        self::assertTrue($checker->check(GraphApiMock::mailboxB())->isOk());
     }
 
     public function testWorkerModeAlternatingMailboxesKeepsNothing(): void

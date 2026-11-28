@@ -214,7 +214,8 @@ Since MailKit 2.10.0 the application can test a profile before the first real se
 mailbox; nothing is sent): `GraphMailboxCheckerInterface`, see
 [USAGE — Checking a mailbox](USAGE.md#checking-a-mailbox-before-the-first-send-graphmailboxcheckerinterface). Its
 `denied` outcome usually means step 3 (admin consent) or step 5 (access policy, which can take an hour to propagate);
-`not_found` means step 1.
+`not_found` means step 1. `ok` proves read access to the mailbox, not `Mail.Send`: a send right missing from an RBAC for
+Applications role still shows up as `ErrorSendAsDenied` on the first send.
 
 | Symptom | Likely cause |
 | --- | --- |
@@ -222,7 +223,7 @@ mailbox; nothing is sent): `GraphMailboxCheckerInterface`, see
 | `token request failed with HTTP 400 (invalid_request)` / `unauthorized_client` | Wrong tenant id, or the app lives in another tenant. |
 | `create draft failed with HTTP 403 (ErrorAccessDenied)` | Admin consent missing, the mailbox is outside the access policy / management scope, or the policy is still propagating. |
 | `create draft failed with HTTP 404 (ErrorInvalidUser / ResourceNotFound)` | The mailbox address is wrong or has no Exchange Online mailbox. |
-| `send failed with HTTP 403 (ErrorSendAsDenied)` | `Mail.Send` missing or restricted. |
+| `send failed with HTTP 403 (ErrorSendAsDenied)` | `Mail.Send` missing or restricted (also after a mailbox check answered `ok`: the check does not test sending). |
 | `create subscription failed with HTTP 400 (ValidationError)` | Graph could not validate the notification URL: not public HTTPS, blocked, behind authentication, or slower than 10 s. |
 | Notifications answered 403 | The `clientState` does not match a stored subscription (subscription created by another environment / database): run `nowo:mail-kit:graph:subscriptions --delete` and create it again. |
 | `failed with HTTP 429` | Graph throttling: MailKit reports `retryAfter`; let Messenger retry later. |

@@ -99,8 +99,10 @@ No schema change and no BC break; nothing to do. New, all optional:
   `check()` and map `GraphMailboxCheck::$outcome` (`ok`, `authentication`, `denied`, `not_found`, `throttled`,
   `transport`, `unexpected`, `rate_limited`) to its own labels. See
   [USAGE — Checking a mailbox](USAGE.md#checking-a-mailbox-before-the-first-send-graphmailboxcheckerinterface).
-- New keys `graph.mailbox_check.rate_limit` (default `10`) and `graph.mailbox_check.rate_interval` (default
-  `1 minute`).
+- New keys `graph.mailbox_check.rate_limit` (default `10`), `rate_interval` (default `1 minute`), `token_rate_limit`
+  (default `20`) and `token_rate_interval` (default `1 minute`).
+- `ok` proves read access to the mailbox, not the right to send: keep handling `ErrorSendAsDenied` on the first send.
+- Check only profiles the current user may manage; the checker checks whatever mailbox it is given.
 - `GraphException` gains `entraCode` (`AADSTS<n>` of a refused token request) as an optional last constructor argument;
   code that builds a `GraphException` (tests, decorators) keeps working unchanged.
 

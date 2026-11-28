@@ -163,7 +163,7 @@ final class GraphKernelTest extends KernelTestCase
             'default_profile' => 'acme',
             'profiles'        => $this->profiles(),
             'http_client'     => 'test.graph_http_client',
-            'mailbox_check'   => ['rate_limit' => 3, 'rate_interval' => '5 minutes'],
+            'mailbox_check'   => ['rate_limit' => 3, 'rate_interval' => '5 minutes', 'token_rate_limit' => 50, 'token_rate_interval' => '5 minutes'],
         ]], extra: static function (ContainerConfigurator $container): void {
             self::mockClient($container);
             $container->extension('framework', ['cache' => ['app' => 'cache.adapter.array']]);

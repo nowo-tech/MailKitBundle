@@ -908,11 +908,11 @@ use Nowo\MailKitBundle\Graph\GraphMailbox;
 use Nowo\MailKitBundle\Graph\GraphSecret;
 
 $check = $checker->check(new GraphMailbox('test', $tenantId, $clientId, new GraphSecret($secret), $mailbox));
-// or: $checker->check($mailboxProvider->mailbox('acme'));
+// or, for a profile the current user may manage: $checker->check($mailboxProvider->mailbox($profile));
 
 if (!$check->isOk()) {
-    $step = $check->failedStep();          // null when $check->outcome is "rate_limited"
-    // $step->name: "token" or "mailbox"; $step->status, $step->errorCode, $step->entraCode, $step->requestId
+    $step = $check->failedStep();          // null when $check->outcome is "rate_limited" (see $check->retryAfter)
+    // $step->name: "token" or "mailbox"; $step->status, $step->errorCode, $step->entraCode, $step->requestId, $step->retryAfter
 }
 ```
 
@@ -920,19 +920,37 @@ The check makes at most two calls and **sends nothing**:
 
 | Step | Call | Outcomes |
 | --- | --- | --- |
-| `token` | Client-credentials token request to Entra; the cached token of these credentials is dropped first, so the answer reflects them as they are now. | `ok`, `authentication` (refused: `errorCode` such as `invalid_client`, `entraCode` such as `AADSTS7000215`), `transport`, `throttled`, `unexpected` (Entra 5xx…) |
-| `mailbox` | `GET /users/{mailbox}/mailFolders/inbox?$select=id` with that token (only the folder id; no message is read). Needs `Mail.ReadWrite` (or `Mail.ReadBasic`), as for sending. Not retried after a 401. | `ok`, `denied` (401 / 403: permission or access policy; `errorCode` such as `ErrorAccessDenied`), `not_found` (404: no such mailbox), `throttled` (429 / 503, `retryAfter`), `transport`, `unexpected` (other status, oversized answer) |
+| `token` | A fresh client-credentials token request to Entra, so the answer reflects the credentials as they are now. The cached token is replaced only when Entra issues a new one: an Entra outage or throttling during a check never takes the senders' cached token away. | `ok`, `authentication` (refused: `errorCode` such as `invalid_client`, `entraCode` such as `AADSTS7000215`), `transport`, `throttled` (429 / 503, `retryAfter` from Entra), `unexpected` (Entra 5xx…) |
+| `mailbox` | `GET /users/{mailbox}/mailFolders/inbox?$select=id` with the token of the `token` step (only the folder id; no message is read). Needs read access to the mailbox: the `Mail.ReadBasic.All`, `Mail.Read` or `Mail.ReadWrite` application permission (MailKit's setup grants `Mail.ReadWrite`), or the equivalent Exchange RBAC for Applications role. Not retried after a 401. | `ok`, `denied` (401 / 403: permission or access policy; `errorCode` such as `ErrorAccessDenied`), `not_found` (404: no such mailbox), `throttled` (429 / 503, `retryAfter`), `transport`, `unexpected` (other status, oversized answer) |
+
+**`ok` does not prove the right to send.** It means the token works and the app can open the mailbox. `Mail.Send` is
+not tested (nothing is sent): with RBAC for Applications, a role that grants read access but not send shows up only on
+the first real send, as `403 ErrorSendAsDenied`.
 
 `GraphMailboxCheck::$outcome` is `ok`, the outcome of the first failed step (the mailbox step runs only after a
 successful token step), or `rate_limited`. The result is a value, never an exception for a refused or unreachable
 mailbox, and holds no secret, token, response body or address: codes are kept only as short tokens, like
 `GraphException::safeToken()`. The calls use the same Graph client as the sender (`graph.http_client`, so HttpLog counts
 them under your Microsoft Graph provider; `graph.timeout`; `max_redirects: 0`; the token only goes to
-`graph.microsoft.com`). Logs: one `info` line per check (profile, outcome, failed step, status, codes).
+`graph.microsoft.com`). MailKit's logs: one `info` line per check (profile, outcome, failed step, status, codes). An
+outbound HTTP recorder on `graph.http_client` sees the request path (`/users/{address}/…`, URL-encoded), as for every
+send; configure its path handling if it must not store addresses.
 
-Each set of credentials (tenant, client id, mailbox) may be checked `graph.mailbox_check.rate_limit` times per
-`graph.mailbox_check.rate_interval` (default 10 per minute, sliding window over `cache.app`); beyond that the check calls
-nothing and answers `rate_limited`. Protect the action that triggers it like any settings action (role, CSRF).
+Two rate limits, both consumed before any call (sliding windows over `cache.app`, with `lock.factory` when the
+framework provides one); beyond either one the check calls nothing and answers `rate_limited` with
+`GraphMailboxCheck::$retryAfter` (seconds):
+
+- per mailbox (tenant, client id, address): `graph.mailbox_check.rate_limit` per `rate_interval` (default 10 per minute);
+- per app registration (tenant, client id, whatever the address): `graph.mailbox_check.token_rate_limit` per
+  `token_rate_interval` (default 20 per minute), so varying the address cannot multiply token requests to Entra.
+
+The keys do not include the secret, so changing the secret cannot bypass the limits; the other side is that someone who
+knows an organisation's tenant id, client id and mailbox can use up that organisation's **check** budget (not its sends
+or its cached token).
+
+**Authorise the caller.** The checker checks whatever `GraphMailbox` it is given. Check only profiles the current user
+may manage (resolve the profile from the user's own organisation, never from a request parameter alone), and protect the
+action like any settings action (role, CSRF). Credentials typed into a form are checked as given.
 
 App-only profiles only: a delegated mailbox (`mailboxes.graph`, 2.5.0) uses the host's own OAuth token, so the host's
 connect flow is its check. The checker is stateless (FrankenPHP worker mode, kernel reset false).

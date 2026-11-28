@@ -16,7 +16,10 @@ use Nowo\MailKitBundle\Graph\GraphMailbox;
  * covered: their token comes from the host's own OAuth flow.
  *
  * The answer is a value, never an exception for a refused or unreachable mailbox; it carries fixed reason codes, HTTP
- * statuses and short error codes only — never the secret, the token, a response body or the address.
+ * statuses and short error codes only — never the secret, the token, a response body or the address. `ok` proves read
+ * access to the mailbox, not the right to send (`Mail.Send` is not tested).
+ *
+ * The checker checks whatever mailbox it is given: callers must check only profiles the current user may manage.
  */
 interface GraphMailboxCheckerInterface
 {

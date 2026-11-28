@@ -8,22 +8,27 @@ use Nowo\MailKitBundle\Graph\GraphApiClient;
 use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Graph\GraphMailbox;
 use Nowo\MailKitBundle\Graph\GraphTokenProvider;
+use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\Clock\NativeClock;
 use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 
 use function hash;
 use function in_array;
+use function max;
 
 /**
- * Default {@see GraphMailboxCheckerInterface} (2.10.0). The token step drops the cached token of these credentials and
- * asks Entra for a fresh one (so the answer reflects the credentials as they are now); the mailbox step reads the inbox
- * folder id through the bundle's Graph client — the same client, HTTP client, `graph.timeout`, `max_redirects: 0`,
- * Graph-host-only bearer token and size-bounded answer as the sender — without the retry after a 401 (a fresh token
- * that is refused means the access is denied). Nothing is sent and no message is read.
+ * Default {@see GraphMailboxCheckerInterface} (2.10.0). The token step asks Entra for a fresh token
+ * ({@see GraphTokenProvider::refresh()}: the cache is overwritten only on success, so an Entra outage or throttling during
+ * a check never takes the senders' cached token away); the mailbox step reads the inbox folder id with **that** token
+ * through the bundle's Graph client — the same client, HTTP client, `graph.timeout`, `max_redirects: 0`,
+ * Graph-host-only bearer token and size-bounded answer as the sender — without the retry after a 401 (a fresh token that
+ * is refused means the access is denied). Nothing is sent and no message is read.
  *
- * At most `graph.mailbox_check.rate_limit` checks per `rate_interval` for one set of credentials (key: SHA-256 of
- * tenant, client id and mailbox). Stateless (FrankenPHP worker mode, kernel reset false): nothing is kept between
- * calls; the token is never assigned, returned or logged.
+ * Two rate limits, both consumed before any call: `graph.mailbox_check.rate_limit` per mailbox (tenant, client id,
+ * address) and `graph.mailbox_check.token_rate_limit` per app registration (tenant, client id), so varying the address
+ * cannot multiply token requests. Stateless (FrankenPHP worker mode, kernel reset false): nothing is kept between calls;
+ * the token lives only in the per-check credential and is never returned or logged.
  */
 final readonly class GraphMailboxChecker implements GraphMailboxCheckerInterface
 {
@@ -34,13 +39,16 @@ final readonly class GraphMailboxChecker implements GraphMailboxCheckerInterface
     public const MAX_RESPONSE_BYTES = 65_536;
 
     /**
-     * @param RateLimiterFactoryInterface|null $limiter limiter `nowo_mail_kit.graph.mailbox_check` (null: no limit)
+     * @param RateLimiterFactoryInterface|null $limiter limiter per mailbox (null: no limit)
+     * @param RateLimiterFactoryInterface|null $tokenLimiter limiter per app registration (null: no limit)
      */
     public function __construct(
         private GraphTokenProvider $tokens,
         private GraphApiClient $client,
         private ?RateLimiterFactoryInterface $limiter = null,
         private ?LoggerInterface $logger = null,
+        private ?RateLimiterFactoryInterface $tokenLimiter = null,
+        private ?ClockInterface $clock = null,
     ) {
     }
 
@@ -49,23 +57,30 @@ final readonly class GraphMailboxChecker implements GraphMailboxCheckerInterface
      */
     public function check(GraphMailbox $mailbox): GraphMailboxCheck
     {
-        if ($this->limiter instanceof RateLimiterFactoryInterface
-            && !$this->limiter->create(hash('sha256', $mailbox->tenantId . "\n" . $mailbox->clientId . "\n" . $mailbox->address))->consume()->isAccepted()
-        ) {
-            return $this->logged(GraphMailboxCheck::rateLimited($mailbox->profile));
+        foreach ([
+            [$this->limiter, $mailbox->tenantId . "\n" . $mailbox->clientId . "\n" . $mailbox->address],
+            [$this->tokenLimiter, $mailbox->tenantId . "\n" . $mailbox->clientId],
+        ] as [$limiter, $key]) {
+            if (!$limiter instanceof RateLimiterFactoryInterface) {
+                continue;
+            }
+            $limit = $limiter->create(hash('sha256', $key))->consume();
+            if (!$limit->isAccepted()) {
+                $now = ($this->clock ?? new NativeClock())->now()->getTimestamp();
+
+                return $this->logged(GraphMailboxCheck::rateLimited($mailbox->profile, max(1, $limit->getRetryAfter()->getTimestamp() - $now)));
+            }
         }
 
-        $this->tokens->forget($mailbox);
-
         try {
-            $this->tokens->token($mailbox);
+            $credential = new FixedTokenGraphCredential($this->tokens->refresh($mailbox), $mailbox->profile);
         } catch (GraphException $failure) {
             return $this->logged(GraphMailboxCheck::completed($mailbox->profile, $this->step(GraphMailboxCheckStep::TOKEN, $this->tokenOutcome($failure), $failure)));
         }
         $token = new GraphMailboxCheckStep(GraphMailboxCheckStep::TOKEN, GraphMailboxCheck::OUTCOME_OK);
 
         try {
-            $this->client->call($mailbox, 'GET', GraphApiClient::userPath($mailbox) . '/mailFolders/inbox?$select=id', [], [200], self::OPERATION, self::MAX_RESPONSE_BYTES, false);
+            $this->client->call($credential, 'GET', GraphApiClient::userPath($mailbox) . '/mailFolders/inbox?$select=id', [], [200], self::OPERATION, self::MAX_RESPONSE_BYTES, false);
         } catch (GraphException $failure) {
             return $this->logged(GraphMailboxCheck::completed($mailbox->profile, $token, $this->step(GraphMailboxCheckStep::MAILBOX, $this->mailboxOutcome($failure), $failure)));
         }

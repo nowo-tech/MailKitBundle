@@ -252,8 +252,11 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
     /** Service id of the Graph client of the delegated mailboxes (2.5.0; no app-only tokens). */
     public const MAILBOX_GRAPH_CLIENT_ID = 'nowo_mail_kit.mailbox.graph_api_client';
 
-    /** Rate limiter of {@see GraphMailboxChecker} (2.10.0). */
+    /** Rate limiter of {@see GraphMailboxChecker} per mailbox (2.10.0). */
     public const GRAPH_MAILBOX_CHECK_LIMITER_ID = 'nowo_mail_kit.graph.mailbox_check.limiter';
+
+    /** Rate limiter of {@see GraphMailboxChecker} per app registration (2.10.0). */
+    public const GRAPH_MAILBOX_CHECK_TOKEN_LIMITER_ID = 'nowo_mail_kit.graph.mailbox_check.token_limiter';
 
     /** Service id of the Graph normaliser of the delegated mailboxes (2.5.0; mailbox HTML sanitiser). */
     public const MAILBOX_NORMALIZER_ID = 'nowo_mail_kit.mailbox.graph_normalizer';
@@ -406,7 +409,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         $config = $this->processConfiguration(new Configuration(), $configs);
         $this->assertLiteralBooleans($config);
 
-        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, fallback_counts_as_ready: bool}, dsn: array{allowed_schemes: list<string>, allowed_hosts: list<string>, allow_private_hosts: bool, allow_insecure_tls: bool, resolve_dns: bool, dns_timeout: float}, sender: array{default_from: string|null, default_from_name: string|null, require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}, bootstrap: array{mailer_dsn: string|null, resend_api_key: string|null}, test_email: array{rate_limit: int, rate_interval: string}, log: array{enabled: bool, map_entities: bool, store_bodies: bool, retention_days: int, purge_batch_size: int}, personal_data: array{enabled: bool, subject_resolver: string|null}, doctrine: array{table_prefix: string, entity_manager: string|null}, web_ui: array{enabled: bool, path_prefix: string, layout_template: string|null, templates: array<string, string>, page_size: int, export: array{enabled: bool, max_rows: int, access_roles: list<string>, include_bodies: bool, body_batch_bytes: int}}, security: array{access_roles: list<string>, access_checker: string|null, allow_unauthenticated: bool}, conflict_response: array{status: int, retry_after: int}, brand: array{mode: string, name: string|null, colors: array<string, string>, max_image_bytes: int, max_total_bytes: int, max_image_side: int}, graph: array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}}, tracking: array<string, mixed>, mailboxes: array<string, mixed>, templates: array{enabled: bool, permission: string|null, owner_resolver: string|null, connection: string|null, max_body_bytes: int, max_output_bytes: int, max_placeholders: int, max_per_scope: int}} $config */
+        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, fallback_counts_as_ready: bool}, dsn: array{allowed_schemes: list<string>, allowed_hosts: list<string>, allow_private_hosts: bool, allow_insecure_tls: bool, resolve_dns: bool, dns_timeout: float}, sender: array{default_from: string|null, default_from_name: string|null, require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}, bootstrap: array{mailer_dsn: string|null, resend_api_key: string|null}, test_email: array{rate_limit: int, rate_interval: string}, log: array{enabled: bool, map_entities: bool, store_bodies: bool, retention_days: int, purge_batch_size: int}, personal_data: array{enabled: bool, subject_resolver: string|null}, doctrine: array{table_prefix: string, entity_manager: string|null}, web_ui: array{enabled: bool, path_prefix: string, layout_template: string|null, templates: array<string, string>, page_size: int, export: array{enabled: bool, max_rows: int, access_roles: list<string>, include_bodies: bool, body_batch_bytes: int}}, security: array{access_roles: list<string>, access_checker: string|null, allow_unauthenticated: bool}, conflict_response: array{status: int, retry_after: int}, brand: array{mode: string, name: string|null, colors: array<string, string>, max_image_bytes: int, max_total_bytes: int, max_image_side: int}, graph: array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string, token_rate_limit: int, token_rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}}, tracking: array<string, mixed>, mailboxes: array<string, mixed>, templates: array{enabled: bool, permission: string|null, owner_resolver: string|null, connection: string|null, max_body_bytes: int, max_output_bytes: int, max_placeholders: int, max_per_scope: int}} $config */
         $webUi = $config['web_ui'];
 
         $settings = $this->hasBundle($container, 'NowoInstanceSettingsBundle') || $container->hasExtension('nowo_instance_settings');
@@ -492,7 +495,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      * token provider, API client, sender and (2.10.0) mailbox checker are stateless; the mailbox port is the configured
      * profiles or a host service.
      *
-     * @param array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}} $graph
+     * @param array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string, token_rate_limit: int, token_rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}} $graph
      * @param array{table_prefix: string, entity_manager: string|null} $doctrine
      * @param bool $hasOrm the Doctrine ORM is installed and configured (schema listener of the inbound tables)
      */
@@ -526,15 +529,24 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             $graph['timeout'],
             $logger,
         ]));
+        $lock = new Reference('lock.factory', ContainerInterface::NULL_ON_INVALID_REFERENCE);
         $container->setDefinition(self::GRAPH_MAILBOX_CHECK_LIMITER_ID, new Definition(RateLimiterFactory::class, [
             ['id' => 'nowo_mail_kit_graph_mailbox_check', 'policy' => 'sliding_window', 'limit' => $graph['mailbox_check']['rate_limit'], 'interval' => $graph['mailbox_check']['rate_interval']],
             new Definition(CacheStorage::class, [new Reference('cache.app')]),
+            $lock,
+        ]));
+        $container->setDefinition(self::GRAPH_MAILBOX_CHECK_TOKEN_LIMITER_ID, new Definition(RateLimiterFactory::class, [
+            ['id' => 'nowo_mail_kit_graph_mailbox_check_token', 'policy' => 'sliding_window', 'limit' => $graph['mailbox_check']['token_rate_limit'], 'interval' => $graph['mailbox_check']['token_rate_interval']],
+            new Definition(CacheStorage::class, [new Reference('cache.app')]),
+            $lock,
         ]));
         $container->setDefinition(GraphMailboxChecker::class, new Definition(GraphMailboxChecker::class, [
             new Reference(GraphTokenProvider::class),
             new Reference(GraphApiClient::class),
             new Reference(self::GRAPH_MAILBOX_CHECK_LIMITER_ID),
             $logger,
+            new Reference(self::GRAPH_MAILBOX_CHECK_TOKEN_LIMITER_ID),
+            new Reference('clock', ContainerInterface::NULL_ON_INVALID_REFERENCE),
         ]));
         $container->setAlias(GraphMailboxCheckerInterface::class, GraphMailboxChecker::class)->setPublic(true);
         $container->setDefinition(GraphMailSender::class, (new Definition(GraphMailSender::class, [

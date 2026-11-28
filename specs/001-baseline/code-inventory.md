@@ -4,7 +4,7 @@
 **Package**: `nowo-tech/mail-kit-bundle`  
 **Last audited**: 2026-11-28 (2.10.0)
 
-Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **330** (2.10.0: + 4 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
+Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **331** (2.10.0: + 5 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
 
 ## Bundle and dependency injection
 
@@ -210,6 +210,7 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Graph/Check/GraphMailboxChecker.php` | Microsoft Graph sending | FR-GRS-005 |
 | `src/Graph/Check/GraphMailboxCheck.php` | Microsoft Graph sending | FR-GRS-005 |
 | `src/Graph/Check/GraphMailboxCheckStep.php` | Microsoft Graph sending | FR-GRS-005 |
+| `src/Graph/Check/FixedTokenGraphCredential.php` | Microsoft Graph sending | FR-GRS-005 |
 
 ## Microsoft Graph inbound
 

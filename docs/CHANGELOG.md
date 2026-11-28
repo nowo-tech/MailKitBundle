@@ -52,15 +52,19 @@ Planned as **2.10.0** (minor, no BC break): a public Microsoft Graph mailbox che
   registered with `graph.enabled: true`. `check(GraphMailbox)` returns a `GraphMailboxCheck` value (never throws for a
   refused or unreachable mailbox) with two `GraphMailboxCheckStep`s: `token` (a fresh client-credentials token from
   Entra: `ok`, `authentication`, `transport`, `throttled`, `unexpected`) and, only after a token, `mailbox`
-  (`GET /users/{mailbox}/mailFolders/inbox?$select=id`, no retry after 401: `ok`, `denied` on 401 / 403, `not_found`
-  on 404, `throttled`, `transport`, `unexpected`). Each failed step carries the HTTP status, the Graph / OAuth error
+  (`GET /users/{mailbox}/mailFolders/inbox?$select=id` with the token of the token step, no retry after 401: `ok`,
+  `denied` on 401 / 403, `not_found` on 404, `throttled`, `transport`, `unexpected`). The cached token is replaced only
+  when Entra issues a new one (an Entra outage during a check leaves the senders' token in place). `ok` proves read
+  access to the mailbox, not `Mail.Send`. Each failed step carries the HTTP status, the Graph / OAuth error
   code, Entra's `AADSTS<n>` code and the request id, as short tokens only. Nothing is sent and no message is read; no
   secret, token, body or address reaches the result, the logs or an exception. Same Graph client as the sender
   (`graph.http_client`, `graph.timeout`, `max_redirects: 0`, token for `graph.microsoft.com` only). Stateless (worker
   mode). Delegated mailboxes (`mailboxes.graph`) are not covered.
-- **`graph.mailbox_check.rate_limit` / `rate_interval`** (default 10 per `1 minute`): checks of one set of credentials
-  (tenant, client id, mailbox) per sliding window over `cache.app`; beyond it the check calls nothing and answers
-  `rate_limited`.
+- **`graph.mailbox_check.rate_limit` / `rate_interval`** (default 10 per `1 minute`, per mailbox: tenant, client id,
+  address) and **`token_rate_limit` / `token_rate_interval`** (default 20 per `1 minute`, per app registration: tenant,
+  client id): sliding windows over `cache.app`; beyond either one the check calls nothing and answers `rate_limited`
+  with `retryAfter`.
+- A refused or throttled token request carries Entra's `Retry-After` (`GraphException::$retryAfter` on 429 / 503).
 - **`GraphException::$entraCode`**: a refused token request carries Entra's numeric error as `AADSTS<n>` (first entry of
   `error_codes`; the free-text `error_description` is still never read). New optional last argument of the
   constructor and of `GraphException::status()`; exception messages are unchanged.

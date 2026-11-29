@@ -97,9 +97,10 @@ use const PHP_URL_PATH;
  * answers, errors without bodies or URLs). Delta / next links are followed only when they are a mail-folder message
  * delta of `/me` or of the bound account. A folder's first delta asks Graph for the window with
  * `$filter=receivedDateTime ge …`; when Graph answers 400 to that filter (not a sync-state code), it is asked once more
- * without it and MailKit drops older messages itself on every page of that cursor (2.10.1). Every remote field is validated and bounded; HTML goes through the mail
- * sanitiser. Graph errors become grant failures (pause) only for grant, consent and account problems (design
- * section 13); everything else is a {@see MailboxProviderFailure}, transient or not. Stateless.
+ * without it and MailKit drops older messages itself on every page of that cursor (2.10.1). Every remote field is
+ * validated and bounded; HTML goes through the mail sanitiser. Graph errors become grant failures (pause) only for
+ * grant, consent and account problems (design section 13); everything else is a {@see MailboxProviderFailure},
+ * transient or not. Stateless.
  *
  * Send (2.5.0 part 2, Q-MB-1): draft + send, never `sendMail`. A new message is a MIME draft (the 1.8 path: own
  * Message-ID, Bcc by a PATCH); a reply / reply all / forward is `createReply` / `createReplyAll` / `createForward` on

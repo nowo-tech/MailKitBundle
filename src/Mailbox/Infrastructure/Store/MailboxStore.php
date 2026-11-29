@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Infrastructure\Store;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Persistence\ManagerRegistry;
@@ -31,6 +32,8 @@ use function implode;
 use function in_array;
 use function is_numeric;
 use function is_string;
+use function strlen;
+use function substr;
 
 /**
  * Sync state of the delegated mailboxes (2.5.0, design section 16), through DBAL on the configured connection
@@ -60,6 +63,12 @@ final class MailboxStore
     public const SUBSCRIPTION_TABLE = 'mail_kit_mailbox_subscription';
 
     public const SEND_TABLE = 'mail_kit_mailbox_send';
+
+    /** Width of the cursor's `sync_error` column since 2.10.1: the longest folder sync error stored. */
+    public const SYNC_ERROR_LENGTH = 128;
+
+    /** Width of `sync_error` in tables created before 2.10.1 (a longer error is cut to it there). */
+    public const LEGACY_SYNC_ERROR_LENGTH = 32;
 
     /** Columns a send transition may set besides the status. */
     private const SEND_COLUMNS = ['provider_message_id', 'internet_message_id', 'thread_id', 'reason', 'sent_at'];
@@ -298,9 +307,29 @@ final class MailboxStore
      * Records a folder sync error (audit ZAT-R1): true only for the call that moved the folder from "no error" to this
      * error (one event per transition). The next good cursor advance clears it.
      *
-     * @param string $error a short reason (`refused`, `too_large`, `not_found`)
+     * @param string $error a short reason (`refused`, `too_large`, `not_found`, with `:<provider code>` since 2.10.1),
+     *                      cut to {@see self::SYNC_ERROR_LENGTH} characters (to {@see self::LEGACY_SYNC_ERROR_LENGTH} on
+     *                      a cursor table created before 2.10.1 and not widened)
      */
     public function markFolderError(MailboxId $mailbox, string $folder, string $error): bool
+    {
+        $error = substr($error, 0, self::SYNC_ERROR_LENGTH);
+
+        try {
+            return $this->writeFolderError($mailbox, $folder, $error);
+        } catch (DriverException $failure) {
+            // A table created before 2.10.1 keeps `sync_error` VARCHAR(32): a longer error (SQLSTATE 22001, value too
+            // long) is stored cut to that width. Any other failure, or a connection closed on a lost savepoint, is
+            // rethrown.
+            if ($failure->getSQLState() !== '22001' || strlen($error) <= self::LEGACY_SYNC_ERROR_LENGTH || !$this->connection()->isConnected()) {
+                throw $failure;
+            }
+
+            return $this->writeFolderError($mailbox, $folder, substr($error, 0, self::LEGACY_SYNC_ERROR_LENGTH));
+        }
+    }
+
+    private function writeFolderError(MailboxId $mailbox, string $folder, string $error): bool
     {
         return $this->write('UPDATE ' . $this->cursorTable() . ' SET sync_error = ?, sync_error_at = ? WHERE mailbox_id = ? AND folder_key = ? AND sync_error IS NULL', [
             $error, $this->now(), $mailbox->value, $folder,
@@ -675,7 +704,7 @@ final class MailboxStore
             $table->addColumn('lease_until', 'bigint', ['notnull' => false]);
             $table->addColumn('rerun', 'smallint', ['default' => 0]);
             $table->addColumn('last_complete_at', 'bigint', ['notnull' => false]);
-            $table->addColumn('sync_error', 'string', ['length' => 32, 'notnull' => false]);
+            $table->addColumn('sync_error', 'string', ['length' => self::SYNC_ERROR_LENGTH, 'notnull' => false]);
             $table->addColumn('sync_error_at', 'bigint', ['notnull' => false]);
             $table->setPrimaryKey(['mailbox_id', 'folder_key']);
         }

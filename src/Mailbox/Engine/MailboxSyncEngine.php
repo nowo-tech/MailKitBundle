@@ -46,7 +46,9 @@ use Throwable;
 use function bin2hex;
 use function count;
 use function in_array;
+use function preg_match;
 use function random_bytes;
+use function substr;
 
 /**
  * The delegated-mailbox engine (2.5.0, design sections 6 and 9): the default {@see MailboxSyncInterface} and the work
@@ -281,9 +283,12 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             }
             // Audit ZAT-R1: a refusal that would stop this folder forever is recorded on its cursor (one event per
             // transition, shown by status(), cleared by the next good sweep) and the sweep is acknowledged.
-            if ($this->store->markFolderError($mailbox, $folder->key, $failure->reason)) {
-                $this->logger?->warning('Mailbox folder sweep refused by the provider; the folder is not synced until it recovers.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'reason' => $failure->reason, 'status' => $failure->status]);
-                $this->events?->dispatch(new MailboxFolderSyncFailedEvent($mailbox, $folder, $failure->reason));
+            // Request 2026-11-29: the provider's error code is kept (`refused:<code>`) so a refused filter can be told
+            // from a missing licence; the log names the operation, the status and the code only (no URL, id or address).
+            $code = $this->safeCode($failure->providerCode);
+            if ($this->store->markFolderError($mailbox, $folder->key, $this->folderError($failure->reason, $code))) {
+                $this->logger?->warning('Mailbox folder sweep refused by the provider; the folder is not synced until it recovers.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'reason' => $failure->reason, 'operation' => $this->safeCode($failure->operation), 'status' => $failure->status, 'graph_code' => $code]);
+                $this->events?->dispatch(new MailboxFolderSyncFailedEvent($mailbox, $folder, $failure->reason, $code));
             }
         } finally {
             if ($this->store->releaseLease($mailbox, $folder->key, $owner) || $again) {
@@ -781,6 +786,23 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                 }
             }
         }
+    }
+
+    /**
+     * The folder sync error of a refusal: its kind, then `:` and the provider code when there is one, cut to the
+     * `sync_error` column ({@see MailboxStore::SYNC_ERROR_LENGTH}).
+     */
+    private function folderError(string $reason, ?string $code): string
+    {
+        return substr($reason . ($code !== null ? ':' . $code : ''), 0, MailboxStore::SYNC_ERROR_LENGTH);
+    }
+
+    /**
+     * A provider error code or operation name kept only as a short token (letters, digits, `.`, `_`, `-`; 1 to 80).
+     */
+    private function safeCode(?string $value): ?string
+    {
+        return $value !== null && preg_match('/^[A-Za-z0-9._-]{1,80}\z/', $value) === 1 ? $value : null;
     }
 
     private function time(?int $timestamp): ?DateTimeImmutable

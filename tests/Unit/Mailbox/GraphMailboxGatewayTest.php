@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Tests\Unit\Mailbox;
 use Nowo\MailKitBundle\Graph\GraphApiClient;
 use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Graph\Inbound\GraphMessageNormalizer;
+use Nowo\MailKitBundle\Mailbox\Engine\ChangeItem;
 use Nowo\MailKitBundle\Mailbox\Engine\ChangePage;
 use Nowo\MailKitBundle\Mailbox\Engine\CursorExpired;
 use Nowo\MailKitBundle\Mailbox\Engine\FetchedMessage;
@@ -279,6 +280,74 @@ final class GraphMailboxGatewayTest extends TestCase
                 self::assertSame('The mailbox folder cursor expired.', $expired->getMessage());
             }
         }
+    }
+
+    public function testARefusedDateFilterIsRetriedOnceWithoutIt(): void
+    {
+        $log     = new RecordingLogger();
+        $gateway = new GraphMailboxGateway(new GraphApiClient($this->graph->client(), null), new GraphMessageNormalizer(new MailHtmlSanitizer(RemoteImages::Blocked)), 65_536, $log);
+        $session = $this->session();
+        // Window start 1_763_000_000 = 2025-11-13T02:13:20Z.
+        $this->graph->delta['inbox'] = [
+            [
+                ['id' => 'old', 'receivedDateTime' => '2025-11-01T00:00:00Z'],
+                ['id' => 'edge', 'receivedDateTime' => '2025-11-13T02:13:20Z'],
+                ['id' => 'gone', '@removed' => ['reason' => 'deleted']],
+                ['id' => 'undated'],
+            ],
+            [['id' => 'older', 'receivedDateTime' => '2024-01-01T00:00:00Z'], ['id' => 'newer', 'receivedDateTime' => '2025-11-20T00:00:00Z']],
+        ];
+        $this->graph->after['inbox'] = [['id' => 'moved-old', 'receivedDateTime' => '2025-10-01T00:00:00Z'], ['id' => 'later', 'receivedDateTime' => '2025-11-21T00:00:00Z']];
+        $this->graph->override       = static fn (string $method, string $path): ?MockResponse => str_contains($path, '$filter=') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorInvalidUrlQueryFilter']], 400) : null;
+
+        $first = $gateway->changes($session, FolderRef::inbox(), null, 1_763_000_000, 25);
+        self::assertSame(['edge', 'gone', 'undated'], array_map(static fn (ChangeItem $item): string => $item->id->value, $first->items));
+        self::assertCount(2, $this->graph->requests);
+        self::assertStringContainsString('$filter=', $this->graph->requests[0]['url']);
+        self::assertStringEndsWith('/me/mailFolders/inbox/messages/delta?$select=id,from,sender,receivedDateTime', $this->graph->requests[1]['url']);
+        self::assertStringEndsWith(GraphMailboxGateway::WINDOW_MARK . '1763000000', $first->cursor);
+        self::assertSame(['bundle' => 'NowoMailKitBundle', 'mailbox' => 'mbx-ana', 'operation' => 'delta', 'status' => 400, 'graph_code' => 'ErrorInvalidUrlQueryFilter'], $log->records[0]['context']);
+
+        // Every page of that cursor keeps the window, and the mark never reaches Graph.
+        $second = $gateway->changes($session, FolderRef::inbox(), $first->cursor, 0, 25);
+        self::assertSame(['newer'], array_map(static fn (ChangeItem $item): string => $item->id->value, $second->items));
+        self::assertTrue($second->complete);
+        self::assertStringEndsWith('$deltatoken=done' . GraphMailboxGateway::WINDOW_MARK . '1763000000', $second->cursor);
+        $later = $gateway->changes($session, FolderRef::inbox(), $second->cursor, 0, 25);
+        self::assertSame(['later'], array_map(static fn (ChangeItem $item): string => $item->id->value, $later->items));
+        foreach ($this->graph->requests as $request) {
+            self::assertStringNotContainsString('#', $request['url']);
+        }
+
+        // A refusal of the retry is an ordinary refusal with the Graph code (two requests, no loop).
+        $this->graph->requests = [];
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/delta') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorAccessDenied']], 400) : null;
+
+        try {
+            $gateway->changes($session, FolderRef::inbox(), null, 1_763_000_000, 25);
+            self::fail('Expected a refusal.');
+        } catch (MailboxProviderFailure $failure) {
+            self::assertSame([MailboxProviderFailure::REFUSED, 400, 'ErrorAccessDenied', 'delta'], [$failure->reason, $failure->status, $failure->providerCode, $failure->operation]);
+        }
+        self::assertCount(2, $this->graph->requests);
+
+        // Only the first delta falls back: a refused delta link is not retried.
+        $this->graph->requests = [];
+        $this->expectFailure(MailboxProviderFailure::REFUSED, static fn (): ChangePage => $gateway->changes($session, FolderRef::inbox(), MailboxGraphFake::BASE . "/me/mailFolders('inbox')/messages/delta?\$deltatoken=x", 0, 25));
+        self::assertCount(1, $this->graph->requests);
+
+        // A sync-state code or another status of the filtered request is not retried either.
+        $this->graph->requests = [];
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/delta') ? MailboxGraphFake::json(['error' => ['code' => 'SyncStateNotFound']], 400) : null;
+
+        try {
+            $gateway->changes($session, FolderRef::inbox(), null, 1_763_000_000, 25);
+            self::fail('Expected an expired cursor.');
+        } catch (CursorExpired) {
+        }
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/delta') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorItemAccessDenied']], 403) : null;
+        $this->expectFailure(MailboxProviderFailure::REFUSED, static fn (): ChangePage => $gateway->changes($session, FolderRef::inbox(), null, 1_763_000_000, 25));
+        self::assertCount(2, $this->graph->requests);
     }
 
     public function testFetchBuildsTheEnvelopeAndNormalises(): void

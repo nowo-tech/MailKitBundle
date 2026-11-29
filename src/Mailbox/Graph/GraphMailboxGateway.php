@@ -77,6 +77,7 @@ use function mb_substr;
 use function min;
 use function parse_url;
 use function preg_match;
+use function preg_quote;
 use function preg_replace;
 use function rawurldecode;
 use function rawurlencode;
@@ -94,7 +95,9 @@ use const PHP_URL_PATH;
  * token (the token decides the mailbox: a wrong address can never point it at another person's mail) through the 1.8
  * client (pinned `https://graph.microsoft.com/v1.0`, no redirects, one retry with a fresh token on 401, capped
  * answers, errors without bodies or URLs). Delta / next links are followed only when they are a mail-folder message
- * delta of `/me` or of the bound account. Every remote field is validated and bounded; HTML goes through the mail
+ * delta of `/me` or of the bound account. A folder's first delta asks Graph for the window with
+ * `$filter=receivedDateTime ge …`; when Graph answers 400 to that filter (not a sync-state code), it is asked once more
+ * without it and MailKit drops older messages itself on every page of that cursor (2.10.1). Every remote field is validated and bounded; HTML goes through the mail
  * sanitiser. Graph errors become grant failures (pause) only for grant, consent and account problems (design
  * section 13); everything else is a {@see MailboxProviderFailure}, transient or not. Stateless.
  *
@@ -128,6 +131,12 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
 
     /** Graph error codes of a lost or invalid sync state (400 / 410): the folder resyncs (audit ZAT-I5). */
     public const SYNC_STATE_CODES = ['syncstatenotfound', 'resyncrequired', 'errorinvalidsyncstatedata', 'syncstateinvalid', 'errorsyncstatenotfound', 'errorinvalidsyncstate'];
+
+    /**
+     * Suffix of a stored cursor whose first delta ran without `$filter` (Graph refused it, request 2026-11-29): the
+     * window start (UNIX seconds) follows; messages received before it are dropped on every page of that cursor.
+     */
+    public const WINDOW_MARK = '#mail-kit-since=';
 
     /** Graph error codes of a token without a needed scope. */
     public const SCOPE_MISSING_CODES = ['ErrorInsufficientPermissionsInAccessToken', 'InsufficientScopes'];
@@ -252,16 +261,32 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
     public function changes(MailboxSession $session, FolderRef $folder, #[SensitiveParameter] ?string $cursor, int $since, int $pageSize): ChangePage
     {
         $options = ['headers' => ['Prefer' => 'odata.maxpagesize=' . $pageSize . ', IdType="ImmutableId"']];
+        // Start of the window MailKit applies itself (the unfiltered first delta, request 2026-11-29), or null.
+        $window = null;
 
         try {
             if ($cursor === null) {
-                $data = $this->call($session, 'GET', '/me/mailFolders/' . rawurlencode($folder->key) . '/messages/delta?$select=' . self::DELTA_SELECT . '&$filter=' . rawurlencode('receivedDateTime ge ' . $this->iso($since)), $options, [200], 'delta', self::MAX_PAGE_BYTES);
+                $path = '/me/mailFolders/' . rawurlencode($folder->key) . '/messages/delta?$select=' . self::DELTA_SELECT;
+
+                try {
+                    $data = $this->call($session, 'GET', $path . '&$filter=' . rawurlencode('receivedDateTime ge ' . $this->iso($since)), $options, [200], 'delta', self::MAX_PAGE_BYTES);
+                } catch (MailboxProviderFailure $failure) {
+                    if ($failure->status !== 400 || $this->isSyncStateFailure($failure)) {
+                        throw $failure;
+                    }
+                    // Graph refused the date filter of the first delta: one try without it; the window is applied
+                    // here by receivedDateTime and travels with the cursor. A second refusal is an ordinary one.
+                    $this->logger?->notice('Microsoft Graph refused the date filter of a first delta; retried once without it, the window is applied by MailKit.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $session->mailbox->value, 'operation' => 'delta', 'status' => $failure->status, 'graph_code' => $failure->providerCode]);
+                    $data   = $this->call($session, 'GET', $path, $options, [200], 'delta', self::MAX_PAGE_BYTES);
+                    $window = $since;
+                }
             } else {
+                [$cursor, $window] = $this->splitCursor($cursor);
                 $this->assertDeltaLink($session, $folder, $cursor);
                 $data = $this->call($session, 'GET', $cursor, $options, [200], 'delta', self::MAX_PAGE_BYTES, false, true);
             }
         } catch (MailboxProviderFailure $failure) {
-            if ($failure->status === 410 || ($failure->status === 400 && in_array(strtolower((string) $failure->providerCode), self::SYNC_STATE_CODES, true))) {
+            if ($failure->status === 410 || $this->isSyncStateFailure($failure)) {
                 throw new CursorExpired();
             }
 
@@ -279,8 +304,13 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
 
                 continue;
             }
+            $receivedAt = $this->date($item['receivedDateTime'] ?? null);
+            if ($window !== null && $receivedAt instanceof DateTimeImmutable && $receivedAt->getTimestamp() < $window) {
+                // Older than the first-sync window of an unfiltered delta: not imported.
+                continue;
+            }
             $hasEnvelope = isset($item['from']) || isset($item['sender']);
-            $items[]     = new ChangeItem($id, false, $hasEnvelope, $this->address($item['from'] ?? null), $this->address($item['sender'] ?? null), $this->date($item['receivedDateTime'] ?? null));
+            $items[]     = new ChangeItem($id, false, $hasEnvelope, $this->address($item['from'] ?? null), $this->address($item['sender'] ?? null), $receivedAt);
         }
         $delta = $data['@odata.deltaLink'] ?? null;
         $next  = $data['@odata.nextLink'] ?? null;
@@ -290,7 +320,30 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
         }
         $this->assertDeltaLink($session, $folder, $link);
 
-        return new ChangePage($items, $link, is_string($delta));
+        return new ChangePage($items, $window !== null ? $link . self::WINDOW_MARK . $window : $link, is_string($delta));
+    }
+
+    /**
+     * A 400 whose Graph code is one of a lost or invalid sync state.
+     */
+    private function isSyncStateFailure(MailboxProviderFailure $failure): bool
+    {
+        return $failure->status === 400 && in_array(strtolower((string) $failure->providerCode), self::SYNC_STATE_CODES, true);
+    }
+
+    /**
+     * The Graph link of a stored cursor and the window MailKit applies to it (a cursor of an unfiltered first delta
+     * ends with {@see self::WINDOW_MARK} and the window start; Graph links never carry a fragment).
+     *
+     * @return array{0: string, 1: int|null}
+     */
+    private function splitCursor(#[SensitiveParameter] string $cursor): array
+    {
+        if (preg_match('/^(.+)' . preg_quote(self::WINDOW_MARK, '/') . '(\d{1,12})\z/s', $cursor, $match) === 1) {
+            return [$match[1], (int) $match[2]];
+        }
+
+        return [$cursor, null];
     }
 
     /**
@@ -790,7 +843,7 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
             default                                               => MailboxProviderFailure::REFUSED,
         };
 
-        return new MailboxProviderFailure($failure->getMessage(), $kind, $status, $failure->retryAfter, $code);
+        return new MailboxProviderFailure($failure->getMessage(), $kind, $status, $failure->retryAfter, $code, $operation);
     }
 
     /**

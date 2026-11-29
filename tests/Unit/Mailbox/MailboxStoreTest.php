@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Tests\Unit\Mailbox;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Driver\AbstractException;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Persistence\ManagerRegistry;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
@@ -18,6 +20,9 @@ use Symfony\Component\Clock\MockClock;
 use Throwable;
 
 use function hash;
+use function str_repeat;
+use function strlen;
+use function substr;
 
 /**
  * 2.5.0 mailbox store on SQLite: conditional transitions (one winner), lease and rerun, cursor compare-and-set,
@@ -179,6 +184,63 @@ final class MailboxStoreTest extends TestCase
         self::assertTrue($failed, 'A failed insert is rethrown after the savepoint rollback.');
         self::assertTrue($this->store->pauseGrant(new MailboxId('none'), GrantFailureReason::Revoked) === false);
         $this->connection->rollBack();
+    }
+
+    public function testALongFolderErrorIsCutOnATableCreatedBefore2101(): void
+    {
+        self::assertSame(128, $this->connection->createSchemaManager()->introspectTable('app_mail_kit_mailbox_cursor')->getColumn('sync_error')->getLength());
+        $long = 'refused:' . str_repeat('A', 140);
+        $this->store->ensureCursor($this->id, 'inbox');
+        self::assertTrue($this->store->markFolderError($this->id, 'inbox', $long));
+        self::assertSame(substr($long, 0, 128), $this->store->cursors($this->id)[0]['sync_error']);
+
+        // A VARCHAR(32) column answers SQLSTATE 22001 to a longer value (MySQL strict mode, PostgreSQL).
+        $written    = [];
+        $connected  = true;
+        $connection = $this->createMock(Connection::class);
+        $connection->method('isTransactionActive')->willReturn(false);
+        $connection->method('isConnected')->willReturnCallback(static function () use (&$connected): bool {
+            return $connected;
+        });
+        $connection->method('executeStatement')->willReturnCallback(static function (string $sql, array $params) use (&$written): int {
+            if (strlen((string) $params[0]) > 32) {
+                throw new DriverException(new class('Data too long for column sync_error', '22001') extends AbstractException {}, null);
+            }
+            $written[] = $params[0];
+
+            return 1;
+        });
+        $registry = $this->createStub(ManagerRegistry::class);
+        $registry->method('getConnection')->willReturn($connection);
+        $legacy = new MailboxStore($registry, null, '', $this->clock);
+        self::assertTrue($legacy->markFolderError($this->id, 'inbox', 'refused:ErrorInvalidUrlQueryFilter'));
+        self::assertSame(['refused:ErrorInvalidUrlQueryFilt'], $written);
+
+        // Another failure, a short value or a closed connection (lost savepoint) is rethrown.
+        $connected = false;
+        foreach (['refused:ErrorInvalidUrlQueryFilter'] as $error) {
+            try {
+                $legacy->markFolderError($this->id, 'inbox', $error);
+                self::fail('Expected the failure.');
+            } catch (DriverException $failure) {
+                self::assertSame('22001', $failure->getSQLState());
+            }
+        }
+        $other = $this->createMock(Connection::class);
+        $other->method('isTransactionActive')->willReturn(false);
+        $other->method('isConnected')->willReturn(true);
+        $other->method('executeStatement')->willThrowException(new DriverException(new class('Deadlock', '40001') extends AbstractException {}, null));
+        $registry = $this->createStub(ManagerRegistry::class);
+        $registry->method('getConnection')->willReturn($other);
+        $failing = new MailboxStore($registry, null, '', $this->clock);
+        foreach (['refused:ErrorInvalidUrlQueryFilter', 'refused'] as $error) {
+            try {
+                $failing->markFolderError($this->id, 'inbox', $error);
+                self::fail('Expected the failure.');
+            } catch (DriverException $failure) {
+                self::assertSame('40001', $failure->getSQLState());
+            }
+        }
     }
 
     public function testDefineSchemaSkipsExistingTables(): void

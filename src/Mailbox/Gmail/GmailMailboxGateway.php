@@ -266,7 +266,7 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
             default                                                                            => MailboxProviderFailure::REFUSED,
         };
 
-        return new MailboxProviderFailure('Gmail ' . $operation . ' failed' . $suffix, $kind, $status, $retryAfter, $reason);
+        return new MailboxProviderFailure('Gmail ' . $operation . ' failed' . $suffix, $kind, $status, $retryAfter, $reason, $operation);
     }
 
     /**

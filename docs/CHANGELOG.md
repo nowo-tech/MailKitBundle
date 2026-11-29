@@ -44,6 +44,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+Planned as **2.10.1** (patch, no BC break). See [UPGRADING](UPGRADING.md#to-2101).
+
+### Fixed
+
+- **Delegated mailboxes: the provider error code of a refused folder sweep is kept.** A refusal recorded on a folder
+  stored only its kind (`refused`), so a refused date filter could not be told from a missing licence.
+  `FolderSyncState::$syncError` now holds `<kind>:<provider code>` when the provider sent a code (for example
+  `refused:ErrorInvalidUrlQueryFilter`; letters, digits, `.`, `_`, `-`; at most 128 characters), `kind` alone
+  otherwise. `MailboxFolderSyncFailedEvent` gets the code in a new optional `$providerCode` (its `$reason` stays the
+  kind), and the refusal warning carries `operation`, `status` and `graph_code` (never the URL, ids, addresses or
+  tokens). `MailboxProviderFailure` gets an optional `$operation`. The cursor table's `sync_error` column is defined as
+  VARCHAR(128) (was 32); on a table not widened yet a longer error is stored cut to 32 characters.
+- **Microsoft Graph: a refused date filter on a folder's first delta no longer stops the folder.** When Graph answers
+  400 to the first delta with `$filter=receivedDateTime ge …` (any code but a sync-state one), MailKit asks once more
+  without the filter and drops the messages received before the first-sync window itself, on every page of that
+  cursor and on its later deltas. A second refusal is recorded on the folder as any other (no loop); a delta link is
+  never retried this way.
+
 ## [2.10.0] - 2026-11-28
 
 Planned as **2.10.0** (minor, no BC break): a public Microsoft Graph mailbox check. See

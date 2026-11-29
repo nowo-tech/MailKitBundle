@@ -504,9 +504,12 @@ final class MailboxSyncEngineTest extends TestCase
         $this->bus->dispatch(new SyncMailboxFolder('mbx-ana', 'inbox'));
         self::assertSame([], $this->drain(), 'the sweep is acknowledged, not unrecoverable');
         self::assertCount(1, $this->events->of(MailboxFolderSyncFailedEvent::class));
-        self::assertSame('refused', $this->events->of(MailboxFolderSyncFailedEvent::class)[0]->reason);
+        self::assertSame(['refused', 'BadRequest'], [$this->events->of(MailboxFolderSyncFailedEvent::class)[0]->reason, $this->events->of(MailboxFolderSyncFailedEvent::class)[0]->providerCode]);
         $inbox = $this->engine->status($this->ana)->folders[0];
-        self::assertSame(['inbox', 'refused'], [$inbox->folder->key, $inbox->syncError]);
+        self::assertSame(['inbox', 'refused:BadRequest'], [$inbox->folder->key, $inbox->syncError]);
+        // The log line names the operation, the status and the Graph code only (request 2026-11-29).
+        $warning = $this->refusalLog();
+        self::assertSame(['bundle' => 'NowoMailKitBundle', 'mailbox' => 'mbx-ana', 'reason' => 'refused', 'operation' => 'delta', 'status' => 400, 'graph_code' => 'BadRequest'], $warning);
         self::assertNotNull($inbox->syncErrorSince);
         self::assertSame(MailboxStatus::Active, $this->engine->status($this->ana)->status);
 
@@ -517,6 +520,43 @@ final class MailboxSyncEngineTest extends TestCase
         $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/delta') ? MailboxGraphFake::json(['error' => ['code' => 'x']], 503) : null;
         $this->expectException(MailboxProviderFailure::class);
         $this->engine->sweepFolder($this->ana, 'inbox');
+    }
+
+    public function testARefusedFirstDeltaKeepsTheGraphCodeOnTheFolder(): void
+    {
+        // Both tries of the first delta are refused (with and without the date filter): one ordinary refusal, no loop.
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/delta') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorInvalidUrlQueryFilterWithAVeryLongName']], 400) : null;
+        $this->engine->start($this->ana);
+        self::assertSame([], $this->drain());
+        $inbox = $this->engine->status($this->ana)->folders[0];
+        self::assertSame('refused:ErrorInvalidUrlQueryFilterWithAVeryLongName', $inbox->syncError);
+        self::assertSame('ErrorInvalidUrlQueryFilterWithAVeryLongName', $this->events->of(MailboxFolderSyncFailedEvent::class)[0]->providerCode);
+        self::assertSame('ErrorInvalidUrlQueryFilterWithAVeryLongName', $this->refusalLog()['graph_code'] ?? null);
+        self::assertCount(4, $this->graph->matching('/delta'), 'two folders, two tries each');
+        self::assertNull($this->mailboxStore->cursor($this->ana, 'inbox')['cursor'] ?? null);
+    }
+
+    public function testARefusedDateFilterFallsBackOnceAndKeepsTheWindow(): void
+    {
+        // Clock 2026-11-23 12:00 UTC, window P7D: messages received before 2026-11-16 12:00 UTC are not imported.
+        $this->graph->delta['inbox'] = [[
+            ['id' => 'old', 'receivedDateTime' => '2026-11-01T08:00:00Z'],
+            ['id' => 'new', 'receivedDateTime' => '2026-11-20T08:00:00Z'],
+        ]];
+        $this->graph->messages['new'] = MailboxGraphFake::message('new');
+        $this->graph->override        = static fn (string $method, string $path): ?MockResponse => str_contains($path, '$filter=') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorInvalidRequest']], 400) : null;
+        $this->engine->start($this->ana);
+        self::assertSame([], $this->drain());
+        self::assertSame(['mbx-ana' . "\n" . 'new'], array_keys($this->ports->stored));
+        self::assertNull($this->engine->status($this->ana)->folders[0]->syncError);
+        self::assertStringEndsWith('#mail-kit-since=1794830400', $this->mailboxStore->cursor($this->ana, 'inbox')['cursor'] ?? '');
+
+        // The delta link keeps the window: an old message moved in later is not imported, a new one is.
+        $this->graph->after['inbox']    = [['id' => 'moved-old', 'receivedDateTime' => '2026-10-01T08:00:00Z'], ['id' => 'later', 'receivedDateTime' => '2026-11-23T09:00:00Z']];
+        $this->graph->messages['later'] = MailboxGraphFake::message('later');
+        $this->engine->sweep($this->ana, FolderRef::inbox());
+        self::assertSame([], $this->drain());
+        self::assertSame(['mbx-ana' . "\n" . 'new', 'mbx-ana' . "\n" . 'later'], array_keys($this->ports->stored));
     }
 
     public function testALeaseLostDuringRemovalChecksStopsTheRun(): void
@@ -544,5 +584,21 @@ final class MailboxSyncEngineTest extends TestCase
             self::assertSame('mbx-ana', $call->mailbox->value);
         }
         self::assertSame(StoreOutcome::Stored->value, 'stored');
+    }
+
+    /**
+     * Context of the folder refusal warning.
+     *
+     * @return array<mixed>
+     */
+    private function refusalLog(): array
+    {
+        foreach ($this->log->records as $record) {
+            if (str_contains($record['message'], 'sweep refused by the provider')) {
+                return $record['context'];
+            }
+        }
+
+        return [];
     }
 }

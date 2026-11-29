@@ -485,9 +485,9 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | Readiness | 6 | 6 |
 | Admin UI | 20 | 20 |
 | Events | 5 | 5 |
-| Personal data (GDPR) | 15 | 15 |
+| Personal data (GDPR) | 17 | 17 |
 | Branded e-mail | 7 | 7 |
-| Microsoft Graph sending | 24 | 24 |
+| Microsoft Graph sending | 29 | 29 |
 | Microsoft Graph inbound | 28 | 28 |
 | Open and click tracking | 30 | 30 |
 | Concurrency | 3 | 3 |
@@ -503,4 +503,4 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | Delegated mailboxes: store | 2 | 2 |
 | Delegated mailboxes: events and exceptions | 8 | 8 |
 | Stored e-mail templates | 32 | 32 |
-| **Total** | **324** | **324** |
+| **Total** | **331** | **331** |

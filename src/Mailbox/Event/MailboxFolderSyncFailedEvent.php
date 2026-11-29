@@ -17,11 +17,15 @@ final readonly class MailboxFolderSyncFailedEvent
 {
     /**
      * @param string $reason `refused`, `too_large` or `not_found`
+     * @param string|null $providerCode the provider's error code (letters, digits, `.`, `_`, `-`; at most 80
+     *                                  characters), when it sent one (2.10.1); the folder's `syncError` holds
+     *                                  `<reason>:<providerCode>`
      */
     public function __construct(
         public MailboxId $mailbox,
         public FolderRef $folder,
         public string $reason,
+        public ?string $providerCode = null,
     ) {
     }
 }

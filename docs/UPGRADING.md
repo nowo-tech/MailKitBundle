@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.10.1](#to-2101)
 - [To 2.10.0](#to-2100)
 - [To 2.9.0](#to-290)
 - [To 2.8.0](#to-280)
@@ -82,6 +83,34 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.10.1
+
+From **2.10.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No action needed; no BC break. Two things to know:
+
+- `FolderSyncState::$syncError` (and the `nowo:mail-kit:mailbox:status` output) now holds `<kind>:<provider code>`
+  when the provider sent a code, for example `refused:ErrorInvalidUrlQueryFilter`; the kind alone otherwise. Code that
+  compared it with `refused`, `too_large` or `not_found` should compare the part before the first `:`.
+  `MailboxFolderSyncFailedEvent::$reason` is still the kind alone; the code is in the new `$providerCode`.
+- The cursor table's `sync_error` column is now defined as `VARCHAR(128)` (was 32). Until your table is widened, an
+  error longer than 32 characters is stored cut to 32. To keep the whole code, widen it: with the ORM,
+  `doctrine:migrations:diff` proposes the change; otherwise (`nowo:mail-kit:mailbox:schema` only creates missing
+  tables) run, with your table prefix:
+
+  ```sql
+  -- MySQL / MariaDB
+  ALTER TABLE mail_kit_mailbox_cursor MODIFY sync_error VARCHAR(128) DEFAULT NULL;
+  -- PostgreSQL
+  ALTER TABLE mail_kit_mailbox_cursor ALTER COLUMN sync_error TYPE VARCHAR(128);
+  ```
+
+  SQLite does not enforce the length: nothing to do.
 
 ## To 2.10.0
 
@@ -306,7 +335,7 @@ MySQL 8.4:
 
 ```sql
 CREATE TABLE mail_kit_mailbox (mailbox_id VARCHAR(128) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, provider VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL, reason VARCHAR(32) DEFAULT NULL, account_hash VARCHAR(64) DEFAULT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (mailbox_id));
-CREATE TABLE mail_kit_mailbox_cursor (mailbox_id VARCHAR(128) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, folder_key VARCHAR(255) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, cursor_value LONGTEXT DEFAULT NULL, cursor_version INT DEFAULT 0 NOT NULL, lease_owner VARCHAR(32) DEFAULT NULL, lease_until BIGINT DEFAULT NULL, rerun SMALLINT DEFAULT 0 NOT NULL, last_complete_at BIGINT DEFAULT NULL, sync_error VARCHAR(32) DEFAULT NULL, sync_error_at BIGINT DEFAULT NULL, PRIMARY KEY (mailbox_id, folder_key));
+CREATE TABLE mail_kit_mailbox_cursor (mailbox_id VARCHAR(128) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, folder_key VARCHAR(255) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, cursor_value LONGTEXT DEFAULT NULL, cursor_version INT DEFAULT 0 NOT NULL, lease_owner VARCHAR(32) DEFAULT NULL, lease_until BIGINT DEFAULT NULL, rerun SMALLINT DEFAULT 0 NOT NULL, last_complete_at BIGINT DEFAULT NULL, sync_error VARCHAR(128) DEFAULT NULL, sync_error_at BIGINT DEFAULT NULL, PRIMARY KEY (mailbox_id, folder_key));
 CREATE TABLE mail_kit_mailbox_subscription (subscription_id VARCHAR(128) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, mailbox_id VARCHAR(128) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, folder_key VARCHAR(255) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, client_state_hash VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL, UNIQUE INDEX uniq_mail_kit_mailbox_sub_folder (mailbox_id, folder_key), PRIMARY KEY (subscription_id));
 CREATE TABLE mail_kit_mailbox_send (mailbox_id VARCHAR(128) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, idempotency_key VARCHAR(128) CHARACTER SET utf8mb4 NOT NULL COLLATE `utf8mb4_0900_bin`, payload_hash VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL, claim_token VARCHAR(32) NOT NULL, provider_message_id VARCHAR(512) DEFAULT NULL, internet_message_id VARCHAR(512) DEFAULT NULL, thread_id VARCHAR(512) DEFAULT NULL, reason VARCHAR(128) DEFAULT NULL, attempts INT DEFAULT 1 NOT NULL, row_version INT DEFAULT 0 NOT NULL, claimed_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, sent_at BIGINT DEFAULT NULL, INDEX idx_mail_kit_mailbox_send_updated (updated_at), INDEX idx_mail_kit_mailbox_send_message (mailbox_id, provider_message_id), PRIMARY KEY (mailbox_id, idempotency_key));
 ```
@@ -317,7 +346,7 @@ PostgreSQL 16:
 
 ```sql
 CREATE TABLE mail_kit_mailbox (mailbox_id VARCHAR(128) NOT NULL, provider VARCHAR(16) NOT NULL, status VARCHAR(16) NOT NULL, reason VARCHAR(32) DEFAULT NULL, account_hash VARCHAR(64) DEFAULT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (mailbox_id));
-CREATE TABLE mail_kit_mailbox_cursor (mailbox_id VARCHAR(128) NOT NULL, folder_key VARCHAR(255) NOT NULL, cursor_value TEXT DEFAULT NULL, cursor_version INT DEFAULT 0 NOT NULL, lease_owner VARCHAR(32) DEFAULT NULL, lease_until BIGINT DEFAULT NULL, rerun SMALLINT DEFAULT 0 NOT NULL, last_complete_at BIGINT DEFAULT NULL, sync_error VARCHAR(32) DEFAULT NULL, sync_error_at BIGINT DEFAULT NULL, PRIMARY KEY (mailbox_id, folder_key));
+CREATE TABLE mail_kit_mailbox_cursor (mailbox_id VARCHAR(128) NOT NULL, folder_key VARCHAR(255) NOT NULL, cursor_value TEXT DEFAULT NULL, cursor_version INT DEFAULT 0 NOT NULL, lease_owner VARCHAR(32) DEFAULT NULL, lease_until BIGINT DEFAULT NULL, rerun SMALLINT DEFAULT 0 NOT NULL, last_complete_at BIGINT DEFAULT NULL, sync_error VARCHAR(128) DEFAULT NULL, sync_error_at BIGINT DEFAULT NULL, PRIMARY KEY (mailbox_id, folder_key));
 CREATE TABLE mail_kit_mailbox_subscription (subscription_id VARCHAR(128) NOT NULL, mailbox_id VARCHAR(128) NOT NULL, folder_key VARCHAR(255) NOT NULL, client_state_hash VARCHAR(64) NOT NULL, expires_at BIGINT NOT NULL, created_at BIGINT NOT NULL, PRIMARY KEY (subscription_id));
 CREATE UNIQUE INDEX uniq_mail_kit_mailbox_sub_folder ON mail_kit_mailbox_subscription (mailbox_id, folder_key);
 CREATE TABLE mail_kit_mailbox_send (mailbox_id VARCHAR(128) NOT NULL, idempotency_key VARCHAR(128) NOT NULL, payload_hash VARCHAR(64) NOT NULL, status VARCHAR(16) NOT NULL, claim_token VARCHAR(32) NOT NULL, provider_message_id VARCHAR(512) DEFAULT NULL, internet_message_id VARCHAR(512) DEFAULT NULL, thread_id VARCHAR(512) DEFAULT NULL, reason VARCHAR(128) DEFAULT NULL, attempts INT DEFAULT 1 NOT NULL, row_version INT DEFAULT 0 NOT NULL, claimed_at BIGINT NOT NULL, updated_at BIGINT NOT NULL, sent_at BIGINT DEFAULT NULL, PRIMARY KEY (mailbox_id, idempotency_key));

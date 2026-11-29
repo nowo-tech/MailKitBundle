@@ -31,6 +31,7 @@ final class MailboxProviderFailure extends MailboxException
      * @param int|null $status HTTP status of the failed call
      * @param int|null $retryAfter seconds from Retry-After (throttling)
      * @param string|null $providerCode provider error code (a short token), when given
+     * @param string|null $operation the provider call that failed (`delta`, `list`, `get_message`…; a fixed name, 2.10.1)
      */
     public function __construct(
         string $message,
@@ -38,6 +39,7 @@ final class MailboxProviderFailure extends MailboxException
         public readonly ?int $status = null,
         public readonly ?int $retryAfter = null,
         public readonly ?string $providerCode = null,
+        public readonly ?string $operation = null,
     ) {
         parent::__construct($message);
     }

@@ -1239,6 +1239,17 @@ sweep (an unrecognised answer, an oversized page) is recorded on that folder: `s
 `FolderSyncState::$syncError` / `$syncErrorSince`, one `MailboxFolderSyncFailedEvent` is dispatched per transition,
 the sweep is acknowledged, and the next good sweep clears it. The mailbox and its other folders keep syncing.
 
+`$syncError` is the kind of the refusal (`refused`, `too_large`, `not_found`), followed by `:` and the provider's error
+code when it sent one (2.10.1): `refused:ErrorInvalidUrlQueryFilter`, `not_found:ErrorItemNotFound`. The code is a
+token of letters, digits, `.`, `_` and `-`; the whole value is at most 128 characters (32 on a cursor table created
+before 2.10.1 and not widened, see [UPGRADING](UPGRADING.md#to-2101)). Show it to administrators as is: it tells a
+refused request from a missing licence or a folder Graph no longer knows. The event carries the kind in `$reason` and
+the code in `$providerCode`; the warning log line carries `operation`, `status` and `graph_code` only.
+
+A folder's first delta asks Graph for the first-sync window with `$filter=receivedDateTime ge …`. If Graph answers 400
+to that filter (any code but a sync-state one), MailKit asks once more without it and drops the older messages itself,
+on every page of that cursor and on its later deltas, so the window holds; a second refusal is recorded as above.
+
 ### What you receive
 
 `SyncedMessage` carries the mailbox, folder, provider id, thread key (`provider:graph:<conversationId>`, else the

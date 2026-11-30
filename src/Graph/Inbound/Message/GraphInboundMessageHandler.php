@@ -14,6 +14,8 @@ use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Clock\NativeClock;
 
+use function in_array;
+
 /**
  * Messenger handler of the three inbound messages (1.9; registered with `messenger.message_handler` tags, one per
  * message class). Stateless.
@@ -85,10 +87,22 @@ final class GraphInboundMessageHandler
     }
 
     /**
+     * Every inbound profile, or the one given; an explicit profile outside the inbound list is refused (2.10.3).
+     *
+     * @throws GraphException when the given profile is not an inbound profile
+     *
      * @return list<string>
      */
     private function targets(?string $profile): array
     {
-        return $profile !== null ? [$profile] : $this->profiles->inboundProfiles();
+        $inbound = $this->profiles->inboundProfiles();
+        if ($profile === null) {
+            return $inbound;
+        }
+        if (!in_array($profile, $inbound, true)) {
+            throw new GraphException('The mailbox profile is not an inbound profile.', GraphException::REASON_CONFIGURATION);
+        }
+
+        return [$profile];
     }
 }

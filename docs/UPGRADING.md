@@ -3,6 +3,8 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.10.3](#to-2103)
+  - [`--mailbox-profile` and the sweep / renew messages only accept inbound profiles](#--mailbox-profile-and-the-sweep--renew-messages-only-accept-inbound-profiles)
 - [To 2.10.2](#to-2102)
   - [`--profile` renamed `--mailbox-profile` on the Graph inbound commands](#--profile-renamed---mailbox-profile-on-the-graph-inbound-commands)
 - [To 2.10.1](#to-2101)
@@ -86,6 +88,30 @@
 
 ## Unreleased
 
+## To 2.10.3
+
+From **2.10.2**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+### `--mailbox-profile` and the sweep / renew messages only accept inbound profiles
+
+A profile outside `inboundProfiles()` (unknown, outbound-only, offboarded) or an empty one is now refused, in the CLI
+and in the messages:
+
+- `nowo:mail-kit:graph:sweep` and `nowo:mail-kit:graph:subscriptions` (without `--delete`): a non-inbound profile exits
+  **1**; an empty `--mailbox-profile=` exits **2** (invalid input), with or without `--delete`.
+- `SweepGraphMailbox` and `RenewGraphSubscriptions` messages carrying such a profile make the handler throw
+  `GraphException`: Messenger retries them, then moves them to the failure transport. Dispatch them with an inbound
+  profile or with `null` (all inbound profiles).
+- `graph:subscriptions --delete --mailbox-profile=<name>` still accepts any profile, because offboarding removes the
+  profile from the inbound list first.
+
+Check cron lines and Scheduler jobs that pass `--mailbox-profile=$VAR`: an unset variable now fails instead of meaning
+every profile.
+
 ## To 2.10.2
 
 From **2.10.1**:
@@ -98,8 +124,8 @@ composer update nowo-tech/mail-kit-bundle
 
 `nowo:mail-kit:graph:sweep` and `nowo:mail-kit:graph:subscriptions` took `--profile=<name>` (only that mailbox profile).
 That name is also a global option of FrameworkBundle's console `Application`, so under a Symfony app console both
-commands failed at start with `An option named "profile" already exists` and could never run. The option is now
-`--mailbox-profile=<name>`; it has no shortcut and the same meaning and default (all inbound profiles).
+commands have failed at start since 1.9.0 with `An option named "profile" already exists` and could never run. The
+option is now `--mailbox-profile=<name>`; it has no shortcut and the same meaning and default (all inbound profiles).
 
 In practice this is BC-free: the old name could never be used under FrameworkBundle's console, so no working cron line,
 script or Scheduler job can depend on it. Nothing to change unless you wrote `--profile=...` somewhere that never ran.

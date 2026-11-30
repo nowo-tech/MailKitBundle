@@ -43,7 +43,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 /**
  * 2.10.2: every `nowo:mail-kit:*` console command in a real kernel under FrameworkBundle's console `Application`, which
  * adds global options of its own (`--profile`, `--env`/`-e`, `--no-debug`, ...). A command that declares an option or
- * shortcut with the same name (2.10.0 / 2.10.1 `graph:sweep` and `graph:subscriptions` declared `--profile`) fails as
+ * shortcut with the same name (since 1.9.0 `graph:sweep` and `graph:subscriptions` declared `--profile`) fails as
  * soon as its definition is merged with the application's: `LogicException: An option named "profile" already exists`.
  */
 final class ConsoleOptionClashKernelTest extends KernelTestCase
@@ -101,6 +101,29 @@ final class ConsoleOptionClashKernelTest extends KernelTestCase
             self::assertSame(0, $tester->getStatusCode(), $name . ': ' . preg_replace('/\s+/', ' ', $tester->getDisplay()));
             self::assertStringContainsString($name, $tester->getDisplay());
         }
+    }
+
+    /**
+     * 2.10.3 (ZFB-L1 / ZFB-L2) through the real application: an empty `--mailbox-profile=` is invalid input (exit 2), a
+     * profile outside the inbound list is refused (exit 1) and is never swept or subscribed.
+     */
+    public function testTheProfileOptionIsValidatedThroughTheApplication(): void
+    {
+        $tester = new ApplicationTester($this->application('graph'));
+
+        foreach (['nowo:mail-kit:graph:sweep', 'nowo:mail-kit:graph:subscriptions'] as $name) {
+            $tester->run(['command' => $name, '--mailbox-profile' => '']);
+            self::assertSame(2, $tester->getStatusCode(), $name);
+            self::assertStringContainsString('--mailbox-profile needs a profile name.', $tester->getDisplay());
+
+            $tester->run(['command' => $name, '--mailbox-profile' => 'outbound-only']);
+            self::assertSame(1, $tester->getStatusCode(), $name);
+            self::assertStringContainsString('not an inbound profile', $tester->getDisplay());
+        }
+
+        $tester->run(['command' => 'nowo:mail-kit:graph:subscriptions', '--mailbox-profile' => '', '--delete' => true]);
+        self::assertSame(2, $tester->getStatusCode());
+        self::assertStringContainsString('--mailbox-profile needs a profile name.', $tester->getDisplay());
     }
 
     public function testTheScenariosCoverEveryCommandOfTheBundle(): void

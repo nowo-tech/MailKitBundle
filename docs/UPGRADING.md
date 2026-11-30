@@ -3,6 +3,8 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.10.2](#to-2102)
+  - [`--profile` renamed `--mailbox-profile` on the Graph inbound commands](#--profile-renamed---mailbox-profile-on-the-graph-inbound-commands)
 - [To 2.10.1](#to-2101)
 - [To 2.10.0](#to-2100)
 - [To 2.9.0](#to-290)
@@ -83,6 +85,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.10.2
+
+From **2.10.1**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 ### `--profile` renamed `--mailbox-profile` on the Graph inbound commands
 

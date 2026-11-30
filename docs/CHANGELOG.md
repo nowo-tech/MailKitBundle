@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.10.2] - 2026-11-30](#2102---2026-11-30)
 - [[2.10.1] - 2026-11-29](#2101---2026-11-29)
 - [[2.10.0] - 2026-11-28](#2100---2026-11-28)
 - [[2.9.0] - 2026-11-28](#290---2026-11-28)
@@ -45,6 +46,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [2.10.2] - 2026-11-30
+
 ### Fixed
 
 - **`nowo:mail-kit:graph:sweep` and `nowo:mail-kit:graph:subscriptions` run under the Symfony console again.** Both
@@ -54,7 +57,7 @@ All notable changes to this project are documented here. The format follows
   kernel test boots every `nowo:mail-kit:*` command through FrameworkBundle's `Application` and fails when one declares
   a global option or shortcut (`--profile`, `--env`/`-e`, `--no-debug`, `--verbose`/`-v`, `--quiet`/`-q`,
   `--help`/`-h`, `--version`/`-V`, `--ansi`, `--no-ansi`, `--no-interaction`/`-n`, `--silent`). See
-  [UPGRADING](UPGRADING.md#unreleased).
+  [UPGRADING](UPGRADING.md#to-2102).
 
 ## [2.10.1] - 2026-11-29
 

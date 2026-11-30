@@ -40,12 +40,12 @@ final class GraphSweepCommand extends Command
     protected function configure(): void
     {
         $this
-            ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Only this mailbox profile');
+            ->addOption('mailbox-profile', null, InputOption::VALUE_REQUIRED, 'Only this mailbox profile');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $profile = $input->getOption('profile');
+        $profile = $input->getOption('mailbox-profile');
 
         try {
             $this->handler->sweep(new SweepGraphMailbox(is_string($profile) && $profile !== '' ? $profile : null));

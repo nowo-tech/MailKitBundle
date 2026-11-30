@@ -1023,7 +1023,9 @@ URL): [MICROSOFT-GRAPH-SETUP.md](MICROSOFT-GRAPH-SETUP.md#webhook-url-requiremen
    (missed); unknown lifecycle values are logged and ignored.
 2. **Delta sweep** — `nowo:mail-kit:graph:sweep` (or `SweepGraphMailbox`) walks the folder's delta query from the stored
    link and dispatches the same `FetchGraphMessage` for every new message: missed notifications and hosts without a
-   public URL. The first run reads back `sweep.initial_window` only.
+   public URL. The first run reads back `sweep.initial_window` only. `--mailbox-profile=<name>` limits the command to
+   one inbound profile (the global `--profile` of the Symfony console is not ours; before 2.10.2 the clash made the
+   command fail at start).
 3. **Fetch** (your Messenger worker) — `GraphInboundProcessor` reads the message (capped), **claims** it by
    internetMessageId (a message seen by both paths is processed once), reads the attachments into capped temporary
    streams (type detected from the bytes), builds a `GraphInboundMessage` and calls your handler. The decision is
@@ -1064,7 +1066,7 @@ security:
 ```
 
 Offboarding a mailbox: drop its profile from `inboundProfiles()` (its notifications are refused at once) and run
-`nowo:mail-kit:graph:subscriptions --profile=<name> --delete`.
+`nowo:mail-kit:graph:subscriptions --mailbox-profile=<name> --delete`.
 
 Tables: `doctrine:migrations:diff` picks up `mail_kit_graph_subscription`, `mail_kit_graph_delta` and
 `mail_kit_graph_inbound` (with `doctrine.table_prefix`) through a `postGenerateSchema` listener; without migrations,

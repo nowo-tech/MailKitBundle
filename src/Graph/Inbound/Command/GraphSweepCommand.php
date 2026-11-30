@@ -14,8 +14,8 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Throwable;
 
-use function is_string;
 use function sprintf;
+use function trim;
 
 /**
  * `nowo:mail-kit:graph:sweep` (1.9): delta sweep of the inbound mailboxes (dispatches one fetch message per new
@@ -46,9 +46,16 @@ final class GraphSweepCommand extends Command
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
         $profile = $input->getOption('mailbox-profile');
+        $profile = $profile === null ? null : (string) $profile;
+        if ($profile !== null && trim($profile) === '') {
+            $output->writeln('<error>--mailbox-profile needs a profile name.</error>');
+
+            return Command::INVALID;
+        }
 
         try {
-            $this->handler->sweep(new SweepGraphMailbox(is_string($profile) && $profile !== '' ? $profile : null));
+            // An explicit profile must be an inbound one (the handler throws GraphException otherwise).
+            $this->handler->sweep(new SweepGraphMailbox($profile));
         } catch (Throwable $exception) {
             $output->writeln(sprintf('<error>%s</error>', $exception instanceof GraphException ? $exception->getMessage() : 'Sweep failed: ' . $exception::class));
 

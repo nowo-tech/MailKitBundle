@@ -98,8 +98,8 @@ composer update nowo-tech/mail-kit-bundle
 
 `nowo:mail-kit:graph:sweep` and `nowo:mail-kit:graph:subscriptions` took `--profile=<name>` (only that mailbox profile).
 That name is also a global option of FrameworkBundle's console `Application`, so under a Symfony app console both
-commands failed at start with `An option named "profile" already exists` and could never run. The option is now
-`--mailbox-profile=<name>`; it has no shortcut and the same meaning and default (all inbound profiles).
+commands have failed at start since 1.9.0 with `An option named "profile" already exists` and could never run. The
+option is now `--mailbox-profile=<name>`; it has no shortcut and the same meaning and default (all inbound profiles).
 
 In practice this is BC-free: the old name could never be used under FrameworkBundle's console, so no working cron line,
 script or Scheduler job can depend on it. Nothing to change unless you wrote `--profile=...` somewhere that never ran.

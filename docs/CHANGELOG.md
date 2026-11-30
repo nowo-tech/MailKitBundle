@@ -46,13 +46,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **`--mailbox-profile` of `nowo:mail-kit:graph:sweep` and `nowo:mail-kit:graph:subscriptions` must be an inbound profile.**
+  An explicit profile outside `inboundProfiles()` (an outbound-only or an offboarded profile) used to be swept or
+  subscribed; it is now refused (`GraphInboundMessageHandler` throws `GraphException`; `graph:subscriptions` answers
+  `<name>: not an inbound profile.`), exit 1. `graph:subscriptions --delete` still accepts any profile, because
+  offboarding removes the profile from the inbound list first.
+- **An empty `--mailbox-profile=` no longer means "every profile".** Both commands now fail with exit 2 (invalid input)
+  and `--mailbox-profile needs a profile name.`, with or without `--delete` (an unset shell variable in a cron line
+  could remove every inbound subscription).
+- **Docs:** the Microsoft Graph troubleshooting row for "Notifications answered 403" now uses
+  `--mailbox-profile=<name> --delete` and warns that `--delete` alone removes every inbound subscription.
+- **CI:** the matrix cells labelled "Symfony 8.1" now install Symfony 8.1.x (`~8.1.0`); `^8.1` had resolved 8.2.0.
+
 ## [2.10.2] - 2026-11-30
 
 ### Fixed
 
 - **`nowo:mail-kit:graph:sweep` and `nowo:mail-kit:graph:subscriptions` run under the Symfony console again.** Both
   declared an option named `--profile`, which clashes with the global `--profile` option that FrameworkBundle's console
-  `Application` always adds, so the command died at start with `LogicException: An option named "profile" already
+  `Application` always adds, so the command has died at start since 1.9.0 with `LogicException: An option named "profile" already
   exists` (found by Beacon). The option is now `--mailbox-profile` (no shortcut; same meaning, still optional). A new
   kernel test boots every `nowo:mail-kit:*` command through FrameworkBundle's `Application` and fails when one declares
   a global option or shortcut (`--profile`, `--env`/`-e`, `--no-debug`, `--verbose`/`-v`, `--quiet`/`-q`,

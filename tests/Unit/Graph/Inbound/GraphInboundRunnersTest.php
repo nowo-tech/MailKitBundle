@@ -40,6 +40,7 @@ use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
+use function sprintf;
 use function str_contains;
 use function strtok;
 
@@ -72,7 +73,10 @@ final class GraphInboundRunnersTest extends TestCase
         $this->logger = new RecordingLogger();
     }
 
-    private function handler(?string $url = 'https://app.example.com/hooks/mail-kit/v1/graph'): GraphInboundMessageHandler
+    /**
+     * @param list<string> $inbound
+     */
+    private function handler(?string $url = 'https://app.example.com/hooks/mail-kit/v1/graph', array $inbound = ['acme', 'globex']): GraphInboundMessageHandler
     {
         $client    = $this->mock->client();
         $api       = new GraphApiClient($client, new GraphTokenProvider($client, new ArrayAdapter()));
@@ -82,7 +86,7 @@ final class GraphInboundRunnersTest extends TestCase
             new GraphInboundProcessor($mailboxes, $api, $this->store, $this->host, new GraphMessageNormalizer(new InboundHtmlSanitizer())),
             new GraphDeltaSweeper($mailboxes, $api, $this->store, $this->bus, 'P1D', 10, 'inbox', $this->clock),
             new GraphSubscriptionManager($mailboxes, $api, $this->store, $url, 4320, 1440, 'inbox', $this->clock),
-            new ConfiguredInboundProfiles(['acme', 'globex'], $mailboxes),
+            new ConfiguredInboundProfiles($inbound, $mailboxes),
             $this->store,
             5,
             30,
@@ -154,14 +158,14 @@ final class GraphInboundRunnersTest extends TestCase
         self::assertSame(0, $command->execute(['--delete' => true, '--mailbox-profile' => 'acme']));
         self::assertSame("acme: none\n", $command->getDisplay());
         self::assertSame(1, $command->execute(['--mailbox-profile' => 'initech']));
-        self::assertStringContainsString('initech: Unknown organization.', $command->getDisplay());
+        self::assertSame("initech: not an inbound profile.\n", $command->getDisplay());
 
         $sweep                = new CommandTester(new GraphSweepCommand($handler));
         $this->mock->override = static fn (string $method, string $url): ?MockResponse => str_contains($url, 'delta') ? GraphApiMock::json(['value' => [], '@odata.deltaLink' => strtok($url, '?') . '?$deltatoken=1']) : null;
         self::assertSame(0, $sweep->execute(['--mailbox-profile' => 'acme']));
         self::assertSame("Sweep done.\n", $sweep->getDisplay());
         self::assertSame(1, $sweep->execute(['--mailbox-profile' => 'initech']));
-        self::assertStringContainsString('Unknown organization.', $sweep->getDisplay());
+        self::assertStringContainsString('not an inbound profile', $sweep->getDisplay());
         $this->inboundConnection?->executeStatement('DROP TABLE mail_kit_graph_inbound');
         self::assertSame(1, $sweep->execute([]));
         self::assertStringContainsString('Sweep failed: ', $sweep->getDisplay());
@@ -174,6 +178,83 @@ final class GraphInboundRunnersTest extends TestCase
         self::assertSame("Created the inbound tables.\n", $schema->getDisplay());
         self::assertSame(0, $schema->execute([]));
         self::assertSame("The inbound tables exist.\n", $schema->getDisplay());
+    }
+
+    /**
+     * 2.10.3 (ZFB-L1): an explicit profile outside `inboundProfiles()` (unknown, outbound-only, offboarded) is refused by
+     * both commands and by the handler; `--delete` still accepts it.
+     */
+    public function testAnExplicitProfileMustBeAnInboundOne(): void
+    {
+        // 'globex' resolves to a mailbox but is no longer inbound (outbound-only / offboarded); 'initech' is unknown.
+        $handler       = $this->handler('https://app.example.com/h', ['acme']);
+        $mailboxes     = new HostGraphMailboxProvider();
+        $client        = $this->mock->client();
+        $subscriptions = new GraphSubscriptionManager($mailboxes, new GraphApiClient($client, new GraphTokenProvider($client, new ArrayAdapter())), $this->store, 'https://app.example.com/h', 4320, 1440, 'inbox', $this->clock);
+        $command       = new CommandTester(new GraphSubscriptionsCommand($subscriptions, new ConfiguredInboundProfiles(['acme'], $mailboxes)));
+        $sweep         = new CommandTester(new GraphSweepCommand($handler));
+
+        self::assertSame(0, $command->execute(['--mailbox-profile' => 'acme']));
+        self::assertSame("acme: created\n", $command->getDisplay());
+        foreach (['globex', 'initech'] as $profile) {
+            self::assertSame(1, $command->execute(['--mailbox-profile' => $profile]));
+            self::assertSame(sprintf("%s: not an inbound profile.\n", $profile), $command->getDisplay());
+            self::assertNull($this->store->subscription($profile), 'Nothing was subscribed.');
+            self::assertSame(1, $sweep->execute(['--mailbox-profile' => $profile]));
+            self::assertSame("The mailbox profile is not an inbound profile.\n", $sweep->getDisplay());
+        }
+        self::assertCount(0, $this->bus->messages, 'Nothing was swept.');
+
+        $this->expectException(GraphException::class);
+        $this->expectExceptionMessage('not an inbound profile');
+        $handler->renew(new RenewGraphSubscriptions('globex'));
+    }
+
+    /**
+     * 2.10.3: `--delete` accepts a profile that is no longer inbound (offboarding removes it from the list first).
+     */
+    public function testDeleteAcceptsAProfileOutsideTheInboundList(): void
+    {
+        $mailboxes     = new HostGraphMailboxProvider();
+        $client        = $this->mock->client();
+        $subscriptions = new GraphSubscriptionManager($mailboxes, new GraphApiClient($client, new GraphTokenProvider($client, new ArrayAdapter())), $this->store, 'https://app.example.com/h', 4320, 1440, 'inbox', $this->clock);
+        self::assertSame('created', $subscriptions->ensure('globex'));
+
+        $command = new CommandTester(new GraphSubscriptionsCommand($subscriptions, new ConfiguredInboundProfiles(['acme'], $mailboxes)));
+        self::assertSame(0, $command->execute(['--delete' => true, '--mailbox-profile' => 'globex']));
+        self::assertSame("globex: deleted\n", $command->getDisplay());
+        self::assertNull($this->store->subscription('globex'));
+
+        // A Graph failure of one profile is still reported per profile (exit 1).
+        $this->mock->override = static fn (string $method, string $url): ?MockResponse => $method === 'POST' && str_contains($url, '/subscriptions') ? GraphApiMock::json(['error' => ['code' => 'ErrorAccessDenied']], 403) : null;
+        self::assertSame(1, $command->execute(['--mailbox-profile' => 'acme']));
+        self::assertStringContainsString('acme: ', $command->getDisplay());
+    }
+
+    /**
+     * 2.10.3 (ZFB-L2): a given but empty `--mailbox-profile=` is invalid input (exit 2), never "every profile" — with
+     * or without `--delete`.
+     */
+    public function testAnEmptyProfileIsInvalidInput(): void
+    {
+        $mailboxes     = new HostGraphMailboxProvider();
+        $client        = $this->mock->client();
+        $subscriptions = new GraphSubscriptionManager($mailboxes, new GraphApiClient($client, new GraphTokenProvider($client, new ArrayAdapter())), $this->store, 'https://app.example.com/h', 4320, 1440, 'inbox', $this->clock);
+        self::assertSame('created', $subscriptions->ensure('acme'));
+        $command = new CommandTester(new GraphSubscriptionsCommand($subscriptions, new ConfiguredInboundProfiles(['acme', 'globex'], $mailboxes)));
+        $sweep   = new CommandTester(new GraphSweepCommand($this->handler()));
+
+        foreach (['', '  '] as $empty) {
+            foreach ([[], ['--delete' => true]] as $extra) {
+                self::assertSame(2, $command->execute(['--mailbox-profile' => $empty] + $extra));
+                self::assertSame("--mailbox-profile needs a profile name.\n", $command->getDisplay());
+            }
+            self::assertSame(2, $sweep->execute(['--mailbox-profile' => $empty]));
+            self::assertSame("--mailbox-profile needs a profile name.\n", $sweep->getDisplay());
+        }
+        self::assertNotNull($this->store->subscription('acme'), 'Nothing was deleted.');
+        self::assertNull($this->store->subscription('globex'), 'Nothing was created.');
+        self::assertCount(0, $this->bus->messages, 'Nothing was swept.');
     }
 
     public function testSchemaListenerOnlyForItsEntityManager(): void

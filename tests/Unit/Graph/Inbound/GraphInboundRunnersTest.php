@@ -147,20 +147,20 @@ final class GraphInboundRunnersTest extends TestCase
         $command = new CommandTester(new GraphSubscriptionsCommand($subscriptions, new ConfiguredInboundProfiles(['acme', 'globex'], $mailboxes)));
         self::assertSame(0, $command->execute([]));
         self::assertSame("acme: created\nglobex: created\n", $command->getDisplay());
-        self::assertSame(0, $command->execute(['--profile' => 'acme']));
+        self::assertSame(0, $command->execute(['--mailbox-profile' => 'acme']));
         self::assertSame("acme: current\n", $command->getDisplay());
-        self::assertSame(0, $command->execute(['--delete' => true, '--profile' => 'acme']));
+        self::assertSame(0, $command->execute(['--delete' => true, '--mailbox-profile' => 'acme']));
         self::assertSame("acme: deleted\n", $command->getDisplay());
-        self::assertSame(0, $command->execute(['--delete' => true, '--profile' => 'acme']));
+        self::assertSame(0, $command->execute(['--delete' => true, '--mailbox-profile' => 'acme']));
         self::assertSame("acme: none\n", $command->getDisplay());
-        self::assertSame(1, $command->execute(['--profile' => 'initech']));
+        self::assertSame(1, $command->execute(['--mailbox-profile' => 'initech']));
         self::assertStringContainsString('initech: Unknown organization.', $command->getDisplay());
 
         $sweep                = new CommandTester(new GraphSweepCommand($handler));
         $this->mock->override = static fn (string $method, string $url): ?MockResponse => str_contains($url, 'delta') ? GraphApiMock::json(['value' => [], '@odata.deltaLink' => strtok($url, '?') . '?$deltatoken=1']) : null;
-        self::assertSame(0, $sweep->execute(['--profile' => 'acme']));
+        self::assertSame(0, $sweep->execute(['--mailbox-profile' => 'acme']));
         self::assertSame("Sweep done.\n", $sweep->getDisplay());
-        self::assertSame(1, $sweep->execute(['--profile' => 'initech']));
+        self::assertSame(1, $sweep->execute(['--mailbox-profile' => 'initech']));
         self::assertStringContainsString('Unknown organization.', $sweep->getDisplay());
         $this->inboundConnection?->executeStatement('DROP TABLE mail_kit_graph_inbound');
         self::assertSame(1, $sweep->execute([]));

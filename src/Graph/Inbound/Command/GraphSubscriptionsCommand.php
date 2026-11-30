@@ -39,13 +39,13 @@ final class GraphSubscriptionsCommand extends Command
     protected function configure(): void
     {
         $this
-            ->addOption('profile', null, InputOption::VALUE_REQUIRED, 'Only this mailbox profile')
+            ->addOption('mailbox-profile', null, InputOption::VALUE_REQUIRED, 'Only this mailbox profile')
             ->addOption('delete', null, InputOption::VALUE_NONE, 'Delete the subscriptions instead (offboarding a mailbox)');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $profile = $input->getOption('profile');
+        $profile = $input->getOption('mailbox-profile');
         $status  = Command::SUCCESS;
         foreach (is_string($profile) && $profile !== '' ? [$profile] : $this->profiles->inboundProfiles() as $name) {
             try {

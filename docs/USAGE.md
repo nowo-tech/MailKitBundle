@@ -1026,6 +1026,9 @@ URL): [MICROSOFT-GRAPH-SETUP.md](MICROSOFT-GRAPH-SETUP.md#webhook-url-requiremen
    public URL. The first run reads back `sweep.initial_window` only. `--mailbox-profile=<name>` limits the command to
    one inbound profile (the global `--profile` of the Symfony console is not ours; before 2.10.2 the clash made the
    command fail at start).
+   Since 2.10.3 the profile must be an inbound one (exit 1 otherwise; the `SweepGraphMailbox` / `RenewGraphSubscriptions`
+   messages throw `GraphException`), and an empty `--mailbox-profile=` is invalid input (exit 2). Only
+   `graph:subscriptions --delete` accepts a profile outside the inbound list.
 3. **Fetch** (your Messenger worker) — `GraphInboundProcessor` reads the message (capped), **claims** it by
    internetMessageId (a message seen by both paths is processed once), reads the attachments into capped temporary
    streams (type detected from the bytes), builds a `GraphInboundMessage` and calls your handler. The decision is

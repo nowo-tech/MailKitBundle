@@ -3,6 +3,8 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.10.3](#to-2103)
+  - [`--mailbox-profile` and the sweep / renew messages only accept inbound profiles](#--mailbox-profile-and-the-sweep--renew-messages-only-accept-inbound-profiles)
 - [To 2.10.2](#to-2102)
   - [`--profile` renamed `--mailbox-profile` on the Graph inbound commands](#--profile-renamed---mailbox-profile-on-the-graph-inbound-commands)
 - [To 2.10.1](#to-2101)
@@ -85,6 +87,30 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.10.3
+
+From **2.10.2**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+### `--mailbox-profile` and the sweep / renew messages only accept inbound profiles
+
+A profile outside `inboundProfiles()` (unknown, outbound-only, offboarded) or an empty one is now refused, in the CLI
+and in the messages:
+
+- `nowo:mail-kit:graph:sweep` and `nowo:mail-kit:graph:subscriptions` (without `--delete`): a non-inbound profile exits
+  **1**; an empty `--mailbox-profile=` exits **2** (invalid input), with or without `--delete`.
+- `SweepGraphMailbox` and `RenewGraphSubscriptions` messages carrying such a profile make the handler throw
+  `GraphException`: Messenger retries them, then moves them to the failure transport. Dispatch them with an inbound
+  profile or with `null` (all inbound profiles).
+- `graph:subscriptions --delete --mailbox-profile=<name>` still accepts any profile, because offboarding removes the
+  profile from the inbound list first.
+
+Check cron lines and Scheduler jobs that pass `--mailbox-profile=$VAR`: an unset variable now fails instead of meaning
+every profile.
 
 ## To 2.10.2
 

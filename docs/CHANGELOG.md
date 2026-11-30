@@ -53,6 +53,8 @@ All notable changes to this project are documented here. The format follows
   subscribed; it is now refused (`GraphInboundMessageHandler` throws `GraphException`; `graph:subscriptions` answers
   `<name>: not an inbound profile.`), exit 1. `graph:subscriptions --delete` still accepts any profile, because
   offboarding removes the profile from the inbound list first.
+  The `SweepGraphMailbox` and `RenewGraphSubscriptions` messages with a non-inbound profile make the handler throw
+  `GraphException` (Messenger retries, then the failure transport). See [UPGRADING](UPGRADING.md#to-2103).
 - **An empty `--mailbox-profile=` no longer means "every profile".** Both commands now fail with exit 2 (invalid input)
   and `--mailbox-profile needs a profile name.`, with or without `--delete` (an unset shell variable in a cron line
   could remove every inbound subscription).

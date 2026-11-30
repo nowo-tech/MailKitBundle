@@ -47,6 +47,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Demo: Symfony 8.2.
+
+
 ## [2.10.3] - 2026-11-30
 
 ### Fixed

@@ -88,6 +88,56 @@
 
 ## Unreleased
 
+Target **2.11.0**, from **2.10.3**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No BC break. Two **new tables** when `mailboxes.enabled: true`: `mail_kit_mailbox_send_writer` (writers of sends made on
+the owner's behalf) and `mail_kit_mailbox_send_link` (tracked links of tracked mailbox sends, restored on their sent
+copy). Create them before you pass `OutgoingMailboxMail::$onBehalfOf` or set `mailboxes.tracking_policy`:
+
+- with the Doctrine ORM: `bin/console doctrine:migrations:diff` (or `doctrine:schema:update --dump-sql`) picks it up;
+- without it: `bin/console nowo:mail-kit:mailbox:schema --force` creates the missing table.
+
+Until the writer table exists, a send that names a writer fails before anything reaches the provider (its key is
+released; retry with the same key once the table exists). Without the link table a tracked send goes out untracked
+(logged). Everything else (sends without a writer, untracked sends, purge, disconnect, the GDPR port) works without
+them.
+
+- `send.writer_retention: null` keeps writers indefinitely for Gmail mailboxes, Outlook mailboxes that do not follow
+  Sent Items and soft deletes; set a fixed value (e.g. `P365D`) there. The container build logs a warning when it is null
+  with Gmail enabled.
+- With `mailboxes.tracking_policy`, `nowo:mail-kit:mailbox:purge` also deletes tracked links older than
+  `tracking.retention`, and erasing a tracking recipient deletes the tracked links of their sends.
+
+- **Only new idempotency keys should carry a writer**: the writer is part of the fingerprint, so a key first used by
+  2.10 (or without a writer) and retried with `onBehalfOf` is refused as `MailboxSendKeyConflict`.
+- **Writer ids must be unique in the whole application** (a user UUID, not a per-tenant number): the GDPR port matches
+  them across every mailbox and tenant. Erase a person's writer rows after their sends in flight have settled.
+- `send.on_behalf_header_on_replies` (default false) gates the header on Graph reply / forward drafts; new messages
+  always carry it. `nowo:migrations:check-key-collations` (MigrationsKit) reports its three key columns.
+
+New, all optional (see [USAGE — Sending on behalf, signature and tracking](USAGE.md#sending-on-behalf-signature-and-tracking-2110)):
+
+- `OutgoingMailboxMail` gains two optional trailing constructor arguments, `onBehalfOf` and `templateId`.
+- `SentMessage` gains `idempotencyKey` and `trackingSendId` (optional trailing constructor arguments; code that builds a
+  `SentMessage` keeps working). `send()` keeps its signature and return type: `SentMessage::$id` already is the provider
+  message id of the sent item.
+- `SyncedMessage` gains `onBehalfOf` (optional trailing argument) and `withOnBehalfOf()`.
+- New config keys `mailboxes.tracking_policy`, `mailboxes.signature_provider`, `mailboxes.writer_resolver` (service ids),
+  `mailboxes.send.on_behalf_header` and `mailboxes.send.writer_retention` (both default null).
+  `mailboxes.tracking_policy` needs `tracking.enabled: true`.
+- Writer retention is independent of `send.retention`: with `writer_retention: null` a writer is kept while its sent
+  message exists (erasure, `disconnect()`, or the sweep finding the message deleted remove it). Set a duration (e.g.
+  `P365D`) if your processing register needs a fixed limit; `nowo:mail-kit:mailbox:purge` then prints a second line.
+- With `personal_data.enabled` and UserKit installed, the `mailbox_writers` export section and eraser are registered
+  (writer ids from `mailboxes.writer_resolver`, default `getId()`).
+- For code that used internal classes: `MailboxGatewayInterface::createDraft()` / `updateDraft()` and
+  `SendOnlyMailboxGatewayInterface::prepare()` take an optional trailing `?OutgoingExtras $extras`; `MailboxSender` takes
+  five optional trailing constructor arguments; `MailKitExactKeyColumns` declares three more columns.
+
 ## To 2.10.3
 
 From **2.10.2**:

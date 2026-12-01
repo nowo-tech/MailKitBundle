@@ -142,6 +142,24 @@ when not every admin may change the transport.
   retention purge and the erasure command. Limit it with `web_ui.export.access_roles`, keep `include_bodies` off, and
   record in your processing register who may export and how long files are kept. Bodies need three explicit opt-ins
   (`log.store_bodies`, `web_ui.export.include_bodies`, `?bodies=1`). Errors are scrubbed again on export.
+- **Writers of delegated-mailbox sends** (2.11.0): a send made on the owner's behalf stores the writer's host user id,
+  display name and the sent message's provider id (`mail_kit_mailbox_send_writer`). Retention is its own:
+  `mailboxes.send.writer_retention` (default null = kept while the message exists; **not** tied to `send.retention`).
+  It is deleted by an erasure (`MailboxWriterPersonalDataInterface`, or the UserKit `mailbox_writers` eraser / export
+  section with `personal_data.enabled`), by `disconnect()`, when the sweep finds the sent message deleted from the
+  mailbox, by the writer retention when set, and with the send row of a send that never left. With null retention,
+  writers of Gmail sends, of mailboxes that do not follow Sent Items and of soft-deleted messages are kept indefinitely:
+  set a fixed retention there (e.g. P365D). Record the chosen retention in your processing register. The UserKit
+  `mailbox_writers` eraser runs in UserKit's transaction; on a separate mailbox connection it is not atomic with the
+  rest of the erasure (run it again after a failure).
+- **Tracked links of mailbox sends** (2.11.0): `mail_kit_mailbox_send_link` keeps tracked URL => original URL for
+  `tracking.retention`, deleted with the tracking erasure of the recipient (`eraseRecipient()`), by the purge and by
+  `disconnect()`. The
+  signature and the optional `on_behalf_header` (display name only, never the host id) are part of the sent message and
+  cannot be recalled. Tracking of mailbox sends is opt-in per message through the host's `MailboxTrackingPolicyInterface`
+  and stores the same row as a Mailer send (see below). Writer ids are matched across mailboxes and tenants: use
+  application-wide unique ids. The sent copy and Sent Items messages reach the sink without MailKit's pixel and with
+  the original links (ZFX-M2), so the team's own reading or clicking is never recorded as the recipient's.
 - **Stored e-mail templates** (2.7.0, `templates.enabled`): a person's personal templates and snippets are personal
   data; shared ones carry their author. `TemplatePersonalDataInterface` / UserKit `email_templates` exports them and
   deletes the personal ones, clearing the authorship of shared ones ([details](#stored-e-mail-templates-270)).

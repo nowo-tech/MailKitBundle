@@ -613,6 +613,10 @@ that is useless without the bearer token; it is never logged.
   logged, the existing unlink rule (owner, 2026-11-11) applies: erasing an address removes it from shared rows, a row is
   deleted only when no other recipient remains, and the sender address is masked, not deleted.
 - **Send rows** keep ids only and are purged after 7 days.
+- **Writers** (2.11.0, spec 007): a send made on the owner's behalf also stores the writer's host user id and display
+  name (`mail_kit_mailbox_send_writer`), kept while the message exists (`send.writer_retention`, default null) and
+  removed by disconnect, the sweep finding the message deleted, or `MailboxWriterPersonalDataInterface` / the UserKit
+  `mailbox_writers` bridge. Tracking of mailbox sends (opt-in, host policy) stores the usual tracking row, never an address.
 
 ## 19. Questions for the owner (Q-MB)
 

@@ -47,9 +47,49 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Delegated-mailbox send on behalf** (D-20261129-15, Beacon "sent on behalf", spec 007). `OutgoingMailboxMail` takes an
+  optional `onBehalfOf` (`Mailbox\Value\OnBehalfOf`: host user id + display name, at most 128 / 120 characters, no
+  control characters). The From stays the mailbox; MailKit never sends the writer as `From` or `Sender`. The writer is:
+  - recorded with the send in the new table `mail_kit_mailbox_send_writer`;
+  - passed to the new optional port `Mailbox\Port\MailboxSignatureProviderInterface`
+    (`mailboxes.signature_provider`), whose signature MailKit appends after the text and, escaped, in a `<p>` at the
+    end of the HTML;
+  - written as a header when `mailboxes.send.on_behalf_header` names one (`X-…`, display name only, RFC 2047 encoded;
+    default null = none);
+  - returned on the sent copy: `SyncedMessage::$onBehalfOf` (`MessageOrigin::SentCopy` only).
+  GDPR: `Mailbox\Service\MailboxWriterPersonalDataInterface` (`eraseWriter()` / `exportWriter()`, exact match), and
+  the UserKit `mailbox_writers` export section and eraser (with `personal_data.enabled`; writer ids from the new
+  `MailboxWriterResolverInterface`, `mailboxes.writer_resolver`, default `getId()`).
+  Retention of its own (owner answer Q4): `mailboxes.send.writer_retention` (default null = kept while the message
+  exists). The send purge keeps the writer of a sent message (with its provider id); the sweep finding the sent message
+  deleted, `disconnect()` and an erasure remove it.
+- **Send receipt**: `SentMessage` (already returned by `MailboxSenderInterface::send()` with the provider message id since
+  2.5.0) gains `idempotencyKey` and `trackingSendId` (optional constructor arguments).
+- **Open / click tracking of delegated-mailbox sends** (Beacon spec 254 FR-022, spec 007), off by default. With
+  `tracking.enabled` and the new optional port `Mailbox\Port\MailboxTrackingPolicyInterface`
+  (`mailboxes.tracking_policy`, answers the existing `TrackingDecision` for a `MailboxTrackingCandidate`), a message with
+  an HTML body and exactly one recipient gets MailKit's link rewriting and open pixel before the draft is created; the
+  never-track templates still apply (`OutgoingMailboxMail::$templateId`, new, optional). The tracking row lives in the
+  existing `mail_kit_tracking_send` (opens, `MailOpenedEvent`, erasure and export by recipient id as for Mailer sends);
+  its send id derives from the mailbox and the idempotency key, so a retry of a key never stores a second row.
+  Every message MailKit delivers to the sink (sent copy, Sent Items, replies quoting the send, any folder) reaches it
+  without MailKit's pixel and with its original links, looked up by tracked URL in `mail_kit_mailbox_send_link` (kept
+  for `tracking.retention`, erased with the tracking recipient), so the team's own reading never counts as the
+  recipient's (audits ZFX-M2, ZFX-V-M1). A container-build warning names `writer_retention: null` with Gmail enabled
+  (ZFX-V-M2).
+- Audit ZFX fixes before release: the writer header is one unfolded line in Graph JSON and is set on reply / forward
+  drafts only with `mailboxes.send.on_behalf_header_on_replies` (default false); a key that fails for good forgets its
+  tracking row and the receipt names the body actually sent; a retried tracking row takes the decision of the attempt
+  sent; rotated tracking secrets are honoured; the HTML signature is appended after the sanitiser; signed and tracked
+  bodies keep the send limits (tracking falls back to untracked).
+
 ### Changed
 
 - Demo: Symfony 8.2.
+- `OutgoingMailboxMail::fingerprint()` covers the writer and the template id **when they are set**; a message without
+  them keeps its 2.10 fingerprint (keys in flight across the upgrade are unaffected).
 
 
 ## [2.10.3] - 2026-11-30

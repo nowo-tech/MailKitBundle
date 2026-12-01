@@ -102,12 +102,12 @@ interface MailboxGatewayInterface
      *
      * @param string $messageId Message-ID of a new message, without angle brackets
      */
-    public function createDraft(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId): DraftRef;
+    public function createDraft(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId, ?OutgoingExtras $extras = null): DraftRef;
 
     /**
      * Puts the host's recipients, subject and body on a reply / forward draft, or the Bcc on a new one (Q-MB-7).
      */
-    public function updateDraft(MailboxSession $session, DraftRef $draft, OutgoingMailboxMail $mail): void;
+    public function updateDraft(MailboxSession $session, DraftRef $draft, OutgoingMailboxMail $mail, ?OutgoingExtras $extras = null): void;
 
     /**
      * Adds one attachment to a draft, streamed (an upload session in chunks from the provider's threshold).

@@ -1344,6 +1344,100 @@ try {
 - **The fingerprint** of a message includes the SHA-256 of each attachment's bytes (streamed), so a key reused with
   other attachment content is refused.
 
+### Sending on behalf, signature and tracking (2.11.0)
+
+A team member who answers from a shared mailbox through the owner's connection is the **writer**; the From stays the
+mailbox (MailKit never sets `From` or `Sender` to the writer). Name the writer, and optionally the template, on the
+message:
+
+```php
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
+
+$mail = new OutgoingMailboxMail(
+    kind: OutgoingKind::Reply,
+    inResponseTo: new ProviderMessageId($stored->providerId),
+    to: [new MailAddress('pedro@example.org', 'Pedro')], cc: [], bcc: [],
+    subject: null, text: $plain, html: $html, attachments: [],
+    idempotencyKey: 'team-reply-' . $reply->id(),
+    onBehalfOf: new OnBehalfOf($user->id(), $user->displayName()), // host user id ≤ 128, name ≤ 120, no control characters
+    templateId: 'crm_reply',                                         // optional: tracking policy and never-track patterns
+);
+
+$sent = $mailboxSender->send($mailboxId, $mail);
+$sent->id;              // provider message id of the sent item: store it to match the sent copy later
+$sent->idempotencyKey;  // the key
+$sent->trackingSendId;  // tracking row of a tracked send, else null
+```
+
+What MailKit does with the writer:
+
+- **Records it** with the send (`mail_kit_mailbox_send_writer`) and keeps it while the message may exist: the send
+  purge keeps the writer of a sent (or unknown) message with its provider id; an erasure, `disconnect()`, the sweep
+  finding the message deleted, or `mailboxes.send.writer_retention` (default null) remove it. **With null, "while the
+  message exists" can mean indefinitely** (audit ZFX-V-M2): Gmail mailboxes (send-only, never swept), Outlook mailboxes
+  that do not follow Sent Items, and sent messages only moved to Deleted Items are never seen deleted. Set a fixed
+  `writer_retention` (e.g. `P365D`) there; the container build logs a warning when it is null and Gmail is enabled. It gives it back on the **sent copy**: `SyncedMessage::$onBehalfOf` (origin `SentCopy` only; the
+  Sent Items sweep does not carry it). The writer and the template id are part of the fingerprint, so the same key with
+  another writer is a `MailboxSendKeyConflict`.
+- **Signature hook** (`mailboxes.signature_provider`): `MailboxSignatureProviderInterface::signatureFor(MailboxId,
+  OnBehalfOf): ?string`, asked before the key is claimed. The plain signature (at most 1 000 characters, line breaks
+  allowed) is appended after a blank line to the text and, escaped, as a `<p>` before `</body>` of the HTML. An
+  unacceptable answer fails the send before anything is claimed. Drop your own appended signature when you use it.
+- **Header** (`mailboxes.send.on_behalf_header`, e.g. `X-Sent-On-Behalf-Of`): the writer's display name (never the
+  host id), RFC 2047 encoded on one line. On a new message (Graph, Gmail) it is in the MIME. On Graph replies and
+  forwards it is set on `createReply` / `createReplyAll` / `createForward` (`internetMessageHeaders`) only with
+  `mailboxes.send.on_behalf_header_on_replies: true`: check it on your tenant first, a refusal (HTTP 400) fails the
+  send for good (`MailboxSendFailed`, nothing sent).
+- **GDPR**: `MailboxWriterPersonalDataInterface::exportWriter($userId)` / `eraseWriter($userId)` (exact id, idempotent;
+  ids are matched across every mailbox and tenant, so use application-wide unique ids; erase after the person's sends in
+  flight have settled).
+  With `personal_data.enabled` and UserKit installed, the `mailbox_writers` export section and eraser call them with the
+  ids of your `MailboxWriterResolverInterface` (`mailboxes.writer_resolver`, default `getId()`).
+  What was sent stays in the mailbox and at the recipients (the signature and the header are part of the message).
+
+**Tracking** (off by default; Beacon spec 254 FR-022). With `tracking.enabled: true` (see
+[Open and click tracking](#open-and-click-tracking)) and `mailboxes.tracking_policy`, MailKit asks your
+`MailboxTrackingPolicyInterface` about a message with an HTML body and exactly one recipient (To + Cc + Bcc) whose
+`templateId` matches no never-track pattern (the security templates are never tracked):
+
+```php
+final class CrmMailboxTrackingPolicy implements MailboxTrackingPolicyInterface
+{
+    public function decide(MailboxTrackingCandidate $candidate): TrackingDecision
+    {
+        // $candidate->mailbox, ->kind, ->recipient (lower-cased), ->templateId, ->onBehalfOf
+        $contact = $this->contacts->trackableContact($candidate->mailbox, $candidate->recipient); // consent granted, switch on
+        if ($contact === null || in_array($candidate->templateId, ['billing', 'security'], true)) {
+            return TrackingDecision::none();
+        }
+
+        return TrackingDecision::track($contact->id(), $contact->tenant());
+    }
+}
+```
+
+A tracked message gets the same link rewriting (your `tracking.link_rewriter`, the allow-list, never credential links)
+and open pixel as a Mailer message, applied **after** MailKit's outgoing sanitiser, so the pixel is kept even with
+`html.remote_images: dropped`. Its row is the usual `mail_kit_tracking_send` row (opens, `MailOpenedEvent`,
+`MailMachineOpenedEvent`, `EmailTrackingReaderInterface`, erasure and export by recipient id, purge). The tracking steps
+run after the key is claimed and before the draft is created; the send id derives from the mailbox and the key (under the
+tracking secret), so a retry with the same key reuses its row and never stores a second one, and a retry the policy no
+longer tracks removes it; a key that fails for good removes it too. A policy exception sends the message untracked
+(logged); a lock conflict of the tracking store releases the key (retry with the same key). A tracked body that would
+exceed `send.max_html_bytes` / `max_text_bytes` is sent untracked; the signature counts towards the limits. The
+signature is appended after MailKit's sanitiser output, so the host's markup cannot hide it.
+
+**The team never counts as the recipient** (audit ZFX-M2 / V-M1, Beacon request item 4): with
+`mailboxes.tracking_policy`, **every** message MailKit delivers to your sink, whatever its folder or origin (the sent
+copy, a Sent Items sweep, the recipient's reply quoting the message, a copy filed in another folder), loses MailKit's
+own pixel (in every `html.remote_images` mode, also `allowed`) and gets the original URL back for each tracked link a
+send of that mailbox rewrote. The links are looked up by the tracked URL itself in `mail_kit_mailbox_send_link`, kept
+for `tracking.retention` like their tracking row (`nowo:mail-kit:mailbox:purge` deletes them after it) and deleted by the
+tracking erasure of the recipient and by `disconnect()`. Other images and links are left to your sink. A colleague who
+is also a connected mailbox and receives the message is therefore not counted when reading it in your UI.
+**Outside MailKit:** a person who opens the sent message in Outlook / OWA (Sent Items) loads the pixel and may click the
+tracked links; MailKit cannot change the mailbox's own copy. Gmail mailboxes have no copy.
+
 ### Wiring
 
 ```yaml

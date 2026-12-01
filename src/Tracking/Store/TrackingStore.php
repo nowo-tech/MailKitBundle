@@ -11,6 +11,8 @@ use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Persistence\ManagerRegistry;
+use InvalidArgumentException;
+use Nowo\MailKitBundle\Concurrency\SavepointWrites;
 use Nowo\MailKitBundle\Concurrency\StorageConflicts;
 use Nowo\MailKitBundle\Doctrine\ExactCollation;
 use Nowo\MailKitBundle\Tracking\EmailTrackingPersonalDataInterface;
@@ -92,6 +94,50 @@ final class TrackingStore implements EmailTrackingReaderInterface, EmailTracking
             'open_count'         => 0,
             'machine_open_count' => 0,
         ])) === 1;
+    }
+
+    /**
+     * Stores the send row of a derived send id once (2.11.0, delegated-mailbox sends): true when it is stored now or was
+     * stored by an earlier attempt of the same key (a caught duplicate key, never check-then-insert); false when it
+     * cannot be stored (the message then goes out untracked). On a duplicate the row takes this attempt's template,
+     * recipient id, tenant and time (audit ZFX-L2): only the attempt that reaches the provider is ever opened (an earlier
+     * one sent nothing), so the row must describe the decision of the attempt actually sent. A row that vanished between
+     * the two statements (purged or erased) counts as no row: the message goes out untracked (MySQL counts an update
+     * that changes nothing as 0 rows, so the row is read before that conclusion). A lock conflict is rethrown (the claim is released and
+     * the caller retries with the same key).
+     */
+    public function ensureSend(string $sendId, ?string $templateId, ?string $recipientId, ?string $tenant): bool
+    {
+        return $this->guarded('create', true, fn (Connection $connection): int => SavepointWrites::insertOnce($connection, self::SAVEPOINT . '_once', $this->table(), [
+            'send_id'            => $sendId,
+            'log_id'             => null,
+            'template_id'        => $templateId,
+            'recipient_id'       => $recipientId,
+            'tenant'             => $tenant,
+            'sent_at'            => $this->now(),
+            'open_count'         => 0,
+            'machine_open_count' => 0,
+        ]) || SavepointWrites::write($connection, self::SAVEPOINT . '_once', 'UPDATE ' . $this->table() . ' SET template_id = ?, recipient_id = ?, tenant = ?, sent_at = ? WHERE send_id = ?', [$templateId, $recipientId, $tenant, $this->now(), $sendId]) > 0 || $connection->fetchOne('SELECT 1 FROM ' . $this->table() . ' WHERE send_id = ?', [$sendId]) !== false ? 1 : 0) !== 0;
+    }
+
+    /**
+     * The send ids stored for a host recipient id (2.11.0: the tracked links of those sends are erased with them).
+     *
+     * @throws InvalidArgumentException for an unacceptable id ({@see TrackingIds::recipient()})
+     *
+     * @return list<string>
+     */
+    public function sendIdsOfRecipient(string $recipientId): array
+    {
+        $recipientId = (string) TrackingIds::recipient($recipientId);
+        $ids         = [];
+        foreach ($this->connection()->fetchAllAssociative('SELECT send_id, recipient_id FROM ' . $this->table() . ' WHERE recipient_id = ?', [$recipientId]) as $row) {
+            if ($row['recipient_id'] === $recipientId) {
+                $ids[] = (string) $row['send_id'];
+            }
+        }
+
+        return $ids;
     }
 
     /**

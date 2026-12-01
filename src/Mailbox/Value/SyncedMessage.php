@@ -6,7 +6,11 @@ namespace Nowo\MailKitBundle\Mailbox\Value;
 
 use DateTimeImmutable;
 use Nowo\MailKitBundle\Graph\Inbound\AuthenticationResults;
+use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Sender\MailAddress;
+
+use function array_replace;
+use function mb_substr;
 
 /**
  * One message of a delegated mailbox, normalised for the host's sink (2.5.0, design section 5.3).
@@ -43,6 +47,9 @@ final readonly class SyncedMessage
      * @param string|null $listId List-Id without angle brackets, or null
      * @param list<AttachmentRef> $attachments
      * @param bool $oversized over `limits.max_message_bytes`: no body, headers or attachments were read
+     * @param OnBehalfOf|null $onBehalfOf 2.11.0: the writer recorded with the send, on a {@see MessageOrigin::SentCopy}
+     *                                    only (null for every other message, and once the send row was purged or the
+     *                                    writer erased)
      */
     public function __construct(
         public MailboxId $mailbox,
@@ -73,6 +80,64 @@ final readonly class SyncedMessage
         public AuthenticationResults $authentication,
         public bool $oversized,
         public MessageOrigin $origin,
+        public ?OnBehalfOf $onBehalfOf = null,
     ) {
+    }
+
+    /**
+     * The same message with the writer of its send (2.11.0, sent copy only).
+     */
+    public function withOnBehalfOf(?OnBehalfOf $onBehalfOf): self
+    {
+        return $this->copy(['onBehalfOf' => $onBehalfOf]);
+    }
+
+    /**
+     * The same message with other bodies (2.11.0, audit ZFX-M2: a sent copy without MailKit's own tracking); the count of
+     * blocked remote images follows the new HTML.
+     */
+    public function withBodies(string $text, ?string $html, string $snippet): self
+    {
+        return $this->copy(['text' => $text, 'html' => $html, 'snippet' => mb_substr($snippet, 0, self::MAX_SNIPPET), 'remoteImagesBlocked' => $html !== null ? MailHtmlSanitizer::blockedImages($html) : 0]);
+    }
+
+    /**
+     * @param array<string, mixed> $changes constructor argument name => value
+     */
+    private function copy(array $changes): self
+    {
+        $arguments = [
+            'mailbox'             => $this->mailbox,
+            'provider'            => $this->provider,
+            'folder'              => $this->folder,
+            'id'                  => $this->id,
+            'providerThreadId'    => $this->providerThreadId,
+            'threadKey'           => $this->threadKey,
+            'internetMessageId'   => $this->internetMessageId,
+            'inReplyTo'           => $this->inReplyTo,
+            'references'          => $this->references,
+            'from'                => $this->from,
+            'sender'              => $this->sender,
+            'replyTo'             => $this->replyTo,
+            'to'                  => $this->to,
+            'cc'                  => $this->cc,
+            'bcc'                 => $this->bcc,
+            'subject'             => $this->subject,
+            'snippet'             => $this->snippet,
+            'text'                => $this->text,
+            'html'                => $this->html,
+            'remoteImagesBlocked' => $this->remoteImagesBlocked,
+            'receivedAt'          => $this->receivedAt,
+            'sentAt'              => $this->sentAt,
+            'fromMailbox'         => $this->fromMailbox,
+            'listId'              => $this->listId,
+            'attachments'         => $this->attachments,
+            'authentication'      => $this->authentication,
+            'oversized'           => $this->oversized,
+            'origin'              => $this->origin,
+            'onBehalfOf'          => $this->onBehalfOf,
+        ];
+
+        return new self(...array_replace($arguments, $changes));
     }
 }

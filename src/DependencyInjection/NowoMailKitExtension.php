@@ -76,6 +76,8 @@ use Nowo\MailKitBundle\Integration\UserKit\EmailTemplatesPersonalDataEraser;
 use Nowo\MailKitBundle\Integration\UserKit\EmailTemplatesPersonalDataExportProvider;
 use Nowo\MailKitBundle\Integration\UserKit\EmailTrackingPersonalDataEraser;
 use Nowo\MailKitBundle\Integration\UserKit\EmailTrackingPersonalDataExportProvider;
+use Nowo\MailKitBundle\Integration\UserKit\MailboxWritersPersonalDataEraser;
+use Nowo\MailKitBundle\Integration\UserKit\MailboxWritersPersonalDataExportProvider;
 use Nowo\MailKitBundle\Log\DefaultSentMailPersonalDataSubjectResolver;
 use Nowo\MailKitBundle\Log\NullSentMailErasure;
 use Nowo\MailKitBundle\Log\NullSentMailPersonalDataExporter;
@@ -111,19 +113,25 @@ use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\RenewMailboxSubscription
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxSchemaListener;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Tracking\LinkErasingTrackingPersonalData;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Webhook\MailboxGraphWebhookController;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Webhook\MailboxWebhookRouteLoader;
+use Nowo\MailKitBundle\Mailbox\Port\DefaultMailboxWriterResolver;
 use Nowo\MailKitBundle\Mailbox\Port\KeepAllExclusionPolicy;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxCallObserverInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxDirectoryInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxExclusionPolicyInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageIndexInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageSinkInterface;
+use Nowo\MailKitBundle\Mailbox\Port\MailboxSignatureProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxTokenProviderInterface;
+use Nowo\MailKitBundle\Mailbox\Port\MailboxTrackingPolicyInterface;
+use Nowo\MailKitBundle\Mailbox\Port\MailboxWriterResolverInterface;
 use Nowo\MailKitBundle\Mailbox\Port\NullMailboxCallObserver;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxAttachmentReaderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSenderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSyncInterface;
+use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailer\MailKitMailer;
 use Nowo\MailKitBundle\Mailer\RuntimeTransport;
@@ -272,6 +280,9 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
 
     /** Parameter: `mailboxes.graph.outbound_url_guard` when the Graph provider is on (2.5.0), read by the pass. */
     public const MAILBOX_URL_GUARD_PARAMETER = 'nowo_mail_kit.mailboxes.graph.outbound_url_guard';
+
+    /** Container parameter (2.11.0): true when `send.writer_retention` is null while Gmail mailboxes are enabled. */
+    public const MAILBOX_WRITER_RETENTION_WARNING_PARAMETER = 'nowo_mail_kit.mailboxes.writer_retention_warning';
 
     /** Container parameter: true when the configuration is read from Instance Settings (1.6). */
     public const INSTANCE_SETTINGS_PARAMETER = 'nowo_mail_kit.instance_settings';
@@ -442,7 +453,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         $this->registerWebUi($container, $config, $settings);
         $this->registerBrand($container, $config['brand']);
         $this->registerGraph($container, $config['graph'], $config['doctrine'], $hasOrm);
-        $this->registerMailboxes($container, $config['mailboxes'], $config['doctrine'], $hasDoctrine, $hasOrm);
+        $this->registerMailboxes($container, $config['mailboxes'], $config['doctrine'], $hasDoctrine, $hasOrm, $config['tracking']['enabled'] === true, $config['personal_data']['enabled'], $config['tracking']['retention']);
         $this->registerTracking($container, $config['tracking'], $config['doctrine'], $config['personal_data']['enabled'], $hasDoctrine, $hasOrm);
         $this->registerTemplates($container, $config['templates'], $config['doctrine'], $config['personal_data']['enabled'], $hasDoctrine, $hasOrm);
         $this->registerConflictResponse($container, $config['conflict_response']);
@@ -699,10 +710,13 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      * @param array{table_prefix: string, entity_manager: string|null} $doctrine
      * @param bool $hasDoctrine DoctrineBundle registered
      * @param bool $hasOrm the Doctrine ORM is installed and configured (else `nowo:mail-kit:mailbox:schema` creates the tables)
+     * @param bool $tracking `tracking.enabled` (2.11.0: the mailbox tracking policy reuses MailKit's tracker)
+     * @param bool $personalData `personal_data.enabled` (2.11.0: the UserKit `mailbox_writers` bridge)
+     * @param string $trackingRetention `tracking.retention` (2.11.0: life of the tracked links)
      */
-    private function registerMailboxes(ContainerBuilder $container, array $mailboxes, array $doctrine, bool $hasDoctrine, bool $hasOrm): void
+    private function registerMailboxes(ContainerBuilder $container, array $mailboxes, array $doctrine, bool $hasDoctrine, bool $hasOrm, bool $tracking = false, bool $personalData = false, string $trackingRetention = 'P90D'): void
     {
-        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}} $mailboxes */
+        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, tracking_policy: string|null, writer_resolver: string|null, signature_provider: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, writer_retention: string|null, on_behalf_header: string|null, on_behalf_header_on_replies: bool, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}} $mailboxes */
         if (!$mailboxes['enabled']) {
             return;
         }
@@ -720,6 +734,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         $container->setParameter(self::MAILBOX_CONNECTION_PARAMETER, $mailboxes['connection']);
         $container->setParameter(self::MAILBOX_HTTP_CLIENT_PARAMETER, $mailboxes['http_client']);
         $container->setDefinition(MailboxStore::class, new Definition(MailboxStore::class, [new Reference('doctrine'), $mailboxes['connection'], $doctrine['table_prefix'], $clock, $logger]));
+        $container->setAlias(MailboxWriterPersonalDataInterface::class, MailboxStore::class)->setPublic(true);
         if ($hasOrm) {
             $container->setDefinition(MailboxSchemaListener::class, (new Definition(MailboxSchemaListener::class, [new Reference(MailboxStore::class), new Reference('doctrine'), $doctrine['entity_manager']]))
                 ->addTag('doctrine.event_listener', ['event' => 'postGenerateSchema']));
@@ -747,6 +762,28 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             $container->setAlias(MailboxMessageIndexInterface::class, $index);
         }
         $send = $mailboxes['send'];
+        // Outgoing HTML: no remote image is sent unless html.remote_images is "allowed" (one sanitiser for the gateways
+        // and the sender, which sanitises a tracked body before its pixel is added).
+        $outgoing       = new Definition(MailHtmlSanitizer::class, [RemoteImages::from($mailboxes['html']['remote_images']) === RemoteImages::Allowed ? RemoteImages::Allowed : RemoteImages::Dropped, $send['max_html_bytes']]);
+        $trackingPolicy = $mailboxes['tracking_policy'];
+        $trackingPolicy = $tracking && is_string($trackingPolicy) && $trackingPolicy !== '' ? $trackingPolicy : null;
+        if ($trackingPolicy !== null) {
+            $container->setAlias(MailboxTrackingPolicyInterface::class, $trackingPolicy);
+            // Audit ZFX-V-L2: erasing a recipient's tracking rows also deletes the tracked links of those sends.
+            $container->setDefinition(LinkErasingTrackingPersonalData::class, (new Definition(LinkErasingTrackingPersonalData::class, [
+                new Reference(LinkErasingTrackingPersonalData::class . '.inner'),
+                new Reference(TrackingStore::class),
+                new Reference(MailboxStore::class),
+            ]))->setDecoratedService(EmailTrackingPersonalDataInterface::class));
+        }
+        // Audit ZFX-V-M2: writers of Gmail sends are never seen again by a sweep; without a writer retention they are
+        // kept until an erasure or disconnect (logged by MailboxWriterRetentionPass).
+        $container->setParameter(self::MAILBOX_WRITER_RETENTION_WARNING_PARAMETER, $mailboxes['send']['writer_retention'] === null && $mailboxes['gmail']['enabled']);
+        $signatures = $mailboxes['signature_provider'];
+        $signatures = is_string($signatures) && $signatures !== '' ? $signatures : null;
+        if ($signatures !== null) {
+            $container->setAlias(MailboxSignatureProviderInterface::class, $signatures);
+        }
 
         $gateways = [];
         if ($graph['enabled']) {
@@ -767,8 +804,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
                 new Reference(self::MAILBOX_NORMALIZER_ID),
                 $mailboxes['limits']['max_message_bytes'],
                 $logger,
-                // Outgoing HTML: no remote image is sent unless html.remote_images is "allowed".
-                new Definition(MailHtmlSanitizer::class, [RemoteImages::from($mailboxes['html']['remote_images']) === RemoteImages::Allowed ? RemoteImages::Allowed : RemoteImages::Dropped, $send['max_html_bytes']]),
+                $outgoing,
             ]));
             $gateways[MailboxProvider::Graph->value] = new Reference(GraphMailboxGateway::class);
         }
@@ -781,7 +817,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             ]));
             $container->setDefinition(GmailMailboxGateway::class, new Definition(GmailMailboxGateway::class, [
                 new Reference(GmailApiClient::class),
-                new Definition(MailHtmlSanitizer::class, [RemoteImages::from($mailboxes['html']['remote_images']) === RemoteImages::Allowed ? RemoteImages::Allowed : RemoteImages::Dropped, $send['max_html_bytes']]),
+                $outgoing,
                 $logger,
             ]));
             $gateways[MailboxProvider::Gmail->value] = new Reference(GmailMailboxGateway::class);
@@ -814,6 +850,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             $clock,
             $logger,
             is_string($index) && $index !== '' ? new Reference(MailboxMessageIndexInterface::class) : null,
+            $trackingPolicy !== null ? new Reference(EmailTracker::class) : null,
         ]))->setPublic(true));
         $container->setAlias(MailboxSyncInterface::class, MailboxSyncEngine::class)->setPublic(true);
         $container->setDefinition(MailboxSender::class, (new Definition(MailboxSender::class, [
@@ -835,6 +872,12 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             ]),
             $clock,
             $logger,
+            $trackingPolicy !== null ? new Reference(EmailTracker::class) : null,
+            $trackingPolicy !== null ? new Reference(MailboxTrackingPolicyInterface::class) : null,
+            $outgoing,
+            $signatures !== null ? new Reference(MailboxSignatureProviderInterface::class) : null,
+            $send['on_behalf_header'],
+            $send['on_behalf_header_on_replies'],
         ]))->setPublic(true));
         $container->setAlias(MailboxSenderInterface::class, MailboxSender::class)->setPublic(true);
         $container->setDefinition(MailboxAttachmentReader::class, (new Definition(MailboxAttachmentReader::class, [
@@ -887,8 +930,27 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             ->addTag('console.command', ['command' => MailboxSubscriptionsCommand::NAME]));
         $container->setDefinition(MailboxStatusCommand::class, (new Definition(MailboxStatusCommand::class, [new Reference(MailboxSyncInterface::class)]))
             ->addTag('console.command', ['command' => MailboxStatusCommand::NAME]));
-        $container->setDefinition(MailboxPurgeCommand::class, (new Definition(MailboxPurgeCommand::class, [new Reference(MailboxStore::class), $send['retention'], $clock, new Reference(MailboxSender::class)]))
+        $container->setDefinition(MailboxPurgeCommand::class, (new Definition(MailboxPurgeCommand::class, [new Reference(MailboxStore::class), $send['retention'], $clock, new Reference(MailboxSender::class), $send['writer_retention'], $trackingPolicy !== null ? $trackingRetention : null]))
             ->addTag('console.command', ['command' => MailboxPurgeCommand::NAME]));
+
+        if (!$personalData || !interface_exists(PersonalDataEraserInterface::class)) {
+            return;
+        }
+        $resolver = $mailboxes['writer_resolver'];
+        if (is_string($resolver) && $resolver !== '') {
+            $container->setAlias(MailboxWriterResolverInterface::class, $resolver);
+        } else {
+            $container->setDefinition(DefaultMailboxWriterResolver::class, new Definition(DefaultMailboxWriterResolver::class));
+            $container->setAlias(MailboxWriterResolverInterface::class, DefaultMailboxWriterResolver::class);
+        }
+        $container->setDefinition(MailboxWritersPersonalDataEraser::class, (new Definition(MailboxWritersPersonalDataEraser::class, [
+            new Reference(MailboxWriterPersonalDataInterface::class),
+            new Reference(MailboxWriterResolverInterface::class),
+        ]))->addTag('nowo_user_kit.personal_data.eraser', ['priority' => MailboxWritersPersonalDataEraser::PRIORITY]));
+        $container->setDefinition(MailboxWritersPersonalDataExportProvider::class, (new Definition(MailboxWritersPersonalDataExportProvider::class, [
+            new Reference(MailboxWriterPersonalDataInterface::class),
+            new Reference(MailboxWriterResolverInterface::class),
+        ]))->addTag('nowo_user_kit.personal_data.export_provider', ['priority' => MailboxWritersPersonalDataExportProvider::PRIORITY]));
     }
 
     /**

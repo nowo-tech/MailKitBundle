@@ -34,8 +34,10 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxSyncStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MessageEnvelope;
 use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Mailbox\Value\RemovalReason;
+use Nowo\MailKitBundle\Tracking\EmailTracker;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerInterface;
@@ -48,6 +50,7 @@ use function count;
 use function in_array;
 use function preg_match;
 use function random_bytes;
+use function strtr;
 use function substr;
 
 /**
@@ -70,7 +73,10 @@ use function substr;
  *   asks the host once which of its messages it already stores in that folder and enqueues no fetch for them.
  * - **Sent copy** (send path, Q-MB-6): {@see deliverSentCopy()} fetches a sent message from Sent Items whether or not
  *   that folder is followed and stores it with `MessageOrigin::SentCopy`, without the exclusion policy (the mailbox's
- *   own send).
+ *   own send). 2.11.0: the writer recorded with the send travels on it; with the mailbox tracking policy (an
+ *   {@see EmailTracker} given), every message delivered to the sink, whatever its folder or origin, loses this
+ *   application's pixel and gets its tracked links back as the original ones (audit ZFX-M2 / V-M1), and a message the
+ *   sweep finds deleted (not moved) forgets its writer.
  * - **Send-only providers** (phase B2, Gmail, {@see SendOnlyMailboxGatewayInterface}): start / resume only check the
  *   account (and bind it); no cursor, subscription, sweep, renewal or sent copy ever runs for such a mailbox.
  */
@@ -78,6 +84,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
 {
     /**
      * @param array<string, MailboxGatewayInterface> $gateways enabled providers by {@see MailboxProvider} value
+     * @param EmailTracker|null $tracker 2.11.0: with `mailboxes.tracking_policy`, removes MailKit's tracking from sent copies
      */
     public function __construct(
         private readonly MailboxStore $store,
@@ -93,6 +100,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         private readonly ?ClockInterface $clock = null,
         private readonly ?LoggerInterface $logger = null,
         private readonly ?MailboxMessageIndexInterface $index = null,
+        private readonly ?EmailTracker $tracker = null,
     ) {
     }
 
@@ -345,16 +353,19 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         }
         [$settings, $gateway, $session] = $context;
 
-        return $this->deliver($settings, $gateway, $session, FolderRef::sentItems(), $message, MessageOrigin::SentCopy, false);
+        // 2.11.0: the writer recorded with the send travels on the copy (`SyncedMessage::$onBehalfOf`).
+        return $this->deliver($settings, $gateway, $session, FolderRef::sentItems(), $message, MessageOrigin::SentCopy, false, $this->store->writerOfSentMessage($mailbox, $message->value));
     }
 
     /**
      * Fetch, exclusion (when `$exclude`), normalisation and sink; false when the message is gone.
      *
+     * @param OnBehalfOf|null $writer the writer of a sent copy (2.11.0)
+     *
      * @throws MailboxGrantFailure the mailbox was paused
      * @throws MailboxProviderFailure
      */
-    private function deliver(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, FolderRef $folder, ProviderMessageId $message, MessageOrigin $origin, bool $exclude): bool
+    private function deliver(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, FolderRef $folder, ProviderMessageId $message, MessageOrigin $origin, bool $exclude, ?OnBehalfOf $writer = null): bool
     {
         $mailbox = $settings->id;
 
@@ -371,6 +382,16 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                 return true;
             }
             $synced = $gateway->normalize($session, $fetched, $gateway->attachments($session, $fetched), $origin);
+            if ($writer instanceof OnBehalfOf) {
+                $synced = $synced->withOnBehalfOf($writer);
+            }
+            if ($this->tracker instanceof EmailTracker) {
+                // Audit ZFX-M2 / V-M1: whatever the folder or origin (a sent copy, a reply quoting the send, a message filed
+                // elsewhere), the team reading it never counts as the recipient's open or click.
+                $links  = $this->store->linksFor($mailbox, $this->tracker->linkCandidates($synced->html, $synced->text));
+                $clean  = $this->tracker->untrack($synced->html, $synced->text, $links);
+                $synced = $clean['html'] === $synced->html && $clean['text'] === $synced->text ? $synced : $synced->withBodies($clean['text'], $clean['html'], $links === [] ? $synced->snippet : strtr($synced->snippet, $links));
+            }
         } catch (MailboxGrantFailure $failure) {
             $this->grantFailed($mailbox, $settings->provider, $failure->reason);
 
@@ -528,6 +549,10 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                     $reason = $gateway->stillExists($session, $item->id) ? RemovalReason::MovedOut : RemovalReason::Deleted;
                     if (!$this->store->extendLease($mailbox, $folder->key, $owner, $this->options->leaseSeconds)) {
                         return false;
+                    }
+                    if ($reason === RemovalReason::Deleted) {
+                        // 2.11.0: the writer of a message sent on behalf is kept while the message exists.
+                        $this->store->forgetWriterOfMessage($mailbox, $item->id->value);
                     }
                     $this->sink->removed($mailbox, $item->id, $folder, $reason);
 

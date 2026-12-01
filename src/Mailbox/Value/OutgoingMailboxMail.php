@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Mailbox\Value;
 use InvalidArgumentException;
 use LogicException;
 use Nowo\MailKitBundle\Sender\MailAddress;
+use Nowo\MailKitBundle\Tracking\TrackingIds;
 
 use function count;
 use function filter_var;
@@ -38,6 +39,14 @@ use const JSON_UNESCAPED_UNICODE;
  *   sanitises it), else `$text`.
  * - `$idempotencyKey` is mandatory (Q-MB-20): `[A-Za-z0-9_.:-]{16,128}`, unique per mailbox. A second send() with the same
  *   key never sends again; with the same key and another message it is refused.
+ * - `$onBehalfOf` (2.11.0, optional): who wrote the message on the owner's behalf ({@see OnBehalfOf}). Never the From
+ *   or Sender (the From stays the mailbox); recorded with the send, given to the host's signature hook and, when
+ *   `mailboxes.send.on_behalf_header` names a header, written there (display name only).
+ * - `$templateId` (2.11.0, optional): the host's template id or tag, given to the mailbox tracking policy and matched
+ *   against the never-track patterns (security templates are never tracked); at most 64 characters, no control
+ *   characters.
+ *
+ * Both are part of the fingerprint only when set, so a message without them keeps the fingerprint of 2.10.
  */
 final readonly class OutgoingMailboxMail
 {
@@ -61,6 +70,8 @@ final readonly class OutgoingMailboxMail
      * @param list<MailAddress> $cc
      * @param list<MailAddress> $bcc
      * @param list<OutgoingAttachment> $attachments
+     * @param OnBehalfOf|null $onBehalfOf 2.11.0: the writer, when someone writes on the owner's behalf
+     * @param string|null $templateId 2.11.0: template id or tag (tracking policy, never-track patterns)
      *
      * @throws InvalidArgumentException on any rule of the class description
      */
@@ -75,7 +86,10 @@ final readonly class OutgoingMailboxMail
         public ?string $html,
         public array $attachments,
         public string $idempotencyKey,
+        public ?OnBehalfOf $onBehalfOf = null,
+        public ?string $templateId = null,
     ) {
+        TrackingIds::template($templateId);
         if (preg_match(self::KEY_PATTERN, $idempotencyKey) !== 1) {
             throw new InvalidArgumentException('The idempotency key must be 16 to 128 characters among letters, digits, "_", ".", ":" and "-".');
         }
@@ -128,7 +142,8 @@ final readonly class OutgoingMailboxMail
 
     /**
      * SHA-256 of the message as the host described it (attachments by name, type, size, Content-ID and the SHA-256 of
-     * their bytes, streamed; audit ZAV-I1): a second send() with the same key must describe the same message.
+     * their bytes, streamed; audit ZAV-I1; 2.11.0: the writer and the template id when set): a second send() with the
+     * same key must describe the same message.
      */
     public function fingerprint(): string
     {
@@ -145,7 +160,7 @@ final readonly class OutgoingMailboxMail
             $attachments[] = [$attachment->filename, $attachment->contentType, $attachment->size, $attachment->inline, $attachment->contentId, $attachment->contentHash()];
         }
 
-        return hash('sha256', json_encode([
+        $described = [
             $this->kind->value,
             $this->inResponseTo?->value,
             $addresses($this->to),
@@ -155,7 +170,16 @@ final readonly class OutgoingMailboxMail
             hash('sha256', $this->text),
             $this->html !== null ? hash('sha256', $this->html) : null,
             $attachments,
-        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        ];
+        // 2.11.0: only when set, so a key in flight across the upgrade keeps its fingerprint.
+        if ($this->onBehalfOf instanceof OnBehalfOf) {
+            $described['on_behalf_of'] = [$this->onBehalfOf->id, $this->onBehalfOf->name];
+        }
+        if ($this->templateId !== null) {
+            $described['template'] = $this->templateId;
+        }
+
+        return hash('sha256', json_encode($described, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
     }
 
     /**

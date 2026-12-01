@@ -28,10 +28,11 @@ interface SendOnlyMailboxGatewayInterface
      * grant cannot read.
      *
      * @param string $messageId Message-ID without angle brackets (derived from the idempotency key)
+     * @param OutgoingExtras|null $extras 2.11.0: final tracked HTML and the writer header
      *
      * @throws MailboxProviderFailure a message that cannot be built or is too large (nothing was sent)
      */
-    public function prepare(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId): PreparedMessage;
+    public function prepare(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId, ?OutgoingExtras $extras = null): PreparedMessage;
 
     /**
      * Hands the prepared message to the provider with one request (never retried here).

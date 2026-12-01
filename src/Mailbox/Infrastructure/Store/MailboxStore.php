@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Infrastructure\Store;
 
+use DateTimeImmutable;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Persistence\ManagerRegistry;
@@ -13,17 +16,21 @@ use InvalidArgumentException;
 use Nowo\MailKitBundle\Concurrency\SavepointWrites;
 use Nowo\MailKitBundle\Doctrine\ExactCollation;
 use Nowo\MailKitBundle\Mailbox\Engine\SendState;
+use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
 use Nowo\TransactionDoctrine\DoctrineTransactionRunner;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use SensitiveParameter;
 use Symfony\Component\Clock\NativeClock;
 
+use function array_chunk;
 use function array_fill;
+use function array_keys;
 use function assert;
 use function count;
 use function hash;
@@ -35,6 +42,8 @@ use function is_string;
 use function strlen;
 use function substr;
 
+use const DATE_ATOM;
+
 /**
  * Sync state of the delegated mailboxes (2.5.0, design section 16), through DBAL on the configured connection
  * (resolved per call; never the host's entity manager, never a flush):
@@ -45,15 +54,25 @@ use function substr;
  * - `<prefix>mail_kit_mailbox_subscription`: change-notification subscriptions per folder with the **SHA-256 of the
  *   client state** only;
  * - `<prefix>mail_kit_mailbox_send` (2.5.0 part 2): one row per idempotency key of a send ({@see SendState}), with the
- *   SHA-256 of the message description, the claim token of the current holder and the provider ids once known.
+ *   SHA-256 of the message description, the claim token of the current holder and the provider ids once known;
+ * - `<prefix>mail_kit_mailbox_send_writer` (2.11.0): the writer of a send made on the owner's behalf (host user id,
+ *   display name and, once the send is purged, the provider id of the sent message), only written when a send names a
+ *   writer. Kept while the message exists: the send purge keeps the writer of a sent message (it copies the provider id
+ *   onto the writer row first) and deletes only the writers of sends that never got one; the writer goes with an
+ *   erasure ({@see MailboxWriterPersonalDataInterface}), `disconnect()`, the message reported deleted from the mailbox
+ *   ({@see forgetWriterOfMessage()}) or `mailboxes.send.writer_retention` ({@see purgeWriters()});
+ * - `<prefix>mail_kit_mailbox_send_link` (2.11.0, audit ZFX-M2 / V-M1): the tracked URL (and its SHA-256), the original
+ *   URL and the tracking send id of each link a tracked send rewrote, so any synced message quoting it reaches the sink
+ *   with the original links; kept for `tracking.retention` (as its tracking row), deleted by the tracking erasure of
+ *   the recipient and by `disconnect()`.
  *
- * No table holds an address, a subject, a body, a token or a recipient. Every state change is one conditional
+ * No table holds an address, a subject, a body, a token or a recipient (the writer table holds the writer's id and name). Every state change is one conditional
  * statement (REQ-RUNTIME-003): first rows are inserted with a caught duplicate key, status transitions and the lease
  * are conditional updates, the cursor advances by compare-and-set on its version and the lease owner. Inside an open
  * host transaction each statement runs in a savepoint ({@see SavepointWrites}); multi-statement swaps run through
  * transaction-doctrine. Times are UNIX seconds (BIGINT).
  */
-final class MailboxStore
+final class MailboxStore implements MailboxWriterPersonalDataInterface
 {
     /** Unprefixed table names. */
     public const MAILBOX_TABLE = 'mail_kit_mailbox';
@@ -63,6 +82,12 @@ final class MailboxStore
     public const SUBSCRIPTION_TABLE = 'mail_kit_mailbox_subscription';
 
     public const SEND_TABLE = 'mail_kit_mailbox_send';
+
+    /** 2.11.0: writers of sends made on behalf. */
+    public const WRITER_TABLE = 'mail_kit_mailbox_send_writer';
+
+    /** 2.11.0 (audit ZFX-M2): tracked link => original link of a tracked send, to restore its sent copy. */
+    public const LINK_TABLE = 'mail_kit_mailbox_send_link';
 
     /** Width of the cursor's `sync_error` column since 2.10.1: the longest folder sync error stored. */
     public const SYNC_ERROR_LENGTH = 128;
@@ -118,6 +143,122 @@ final class MailboxStore
     public function sendTable(): string
     {
         return $this->tablePrefix . self::SEND_TABLE;
+    }
+
+    /**
+     * Prefixed name of the writer table (2.11.0).
+     */
+    public function writerTable(): string
+    {
+        return $this->tablePrefix . self::WRITER_TABLE;
+    }
+
+    /**
+     * Prefixed name of the tracked-link table (2.11.0).
+     */
+    public function linkTable(): string
+    {
+        return $this->tablePrefix . self::LINK_TABLE;
+    }
+
+    /**
+     * Replaces the tracked links of a key (2.11.0, audit ZFX-M2) in one transaction: every attempt of a key rewrites its
+     * links again, and only the attempt actually sent must be restorable. Called only with links (audit ZFX-V-L3): an
+     * earlier attempt's rows name tracking URLs that were never delivered, so they are harmless until the retention.
+     *
+     * @param string $sendId tracking send id of the body (the tracking erasure deletes its links, audit ZFX-V-L2)
+     * @param non-empty-array<string, string> $links tracked URL => original URL
+     */
+    public function recordTrackedLinks(MailboxId $mailbox, string $key, string $sendId, array $links): void
+    {
+        $connection = $this->connection();
+        $now        = $this->now();
+        // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+        DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, $key, $sendId, $links, $now): void {
+            $connection->executeStatement('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ?', [$mailbox->value, $key]);
+            $position = 0;
+            foreach ($links as $tracked => $original) {
+                $connection->insert($this->linkTable(), [
+                    'mailbox_id'      => $mailbox->value,
+                    'idempotency_key' => $key,
+                    'position'        => ++$position,
+                    'tracked_hash'    => hash('sha256', (string) $tracked),
+                    'tracked_url'     => (string) $tracked,
+                    'original_url'    => $original,
+                    'send_id'         => $sendId,
+                    'recorded_at'     => $now,
+                ]);
+            }
+        });
+    }
+
+    /**
+     * The original URL of each of `$urls` that a tracked send of this mailbox rewrote (2.11.0, audit ZFX-V-M1: looked up
+     * by the tracked URL itself, so any message that quotes or files the send is restored while the rows are kept);
+     * tracked URL => original URL. Empty without URLs or without the table (one table check per call).
+     *
+     * @param list<string> $urls candidate URLs found in a message
+     *
+     * @return array<string, string>
+     */
+    public function linksFor(MailboxId $mailbox, array $urls): array
+    {
+        if ($urls === [] || !$this->tableExists($this->linkTable())) {
+            return [];
+        }
+        $wanted = [];
+        foreach ($urls as $url) {
+            $wanted[hash('sha256', $url)] = $url;
+        }
+        $links = [];
+        foreach (array_chunk(array_keys($wanted), 500) as $chunk) {
+            foreach ($this->connection()->fetchAllAssociative(
+                'SELECT tracked_url, original_url FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND tracked_hash IN (?)',
+                [$mailbox->value, $chunk],
+                [ParameterType::STRING, ArrayParameterType::STRING],
+            ) as $row) {
+                // Exact match re-checked in PHP (the hash only narrows the rows).
+                if (in_array($row['tracked_url'], $wanted, true)) {
+                    $links[(string) $row['tracked_url']] = (string) $row['original_url'];
+                }
+            }
+        }
+
+        return $links;
+    }
+
+    /**
+     * Deletes the tracked links of these tracking send ids (2.11.0, audit ZFX-V-L2: the tracking erasure of a
+     * recipient); returns how many. 0 without the table.
+     *
+     * @param list<string> $sendIds
+     */
+    public function forgetTrackedLinks(array $sendIds): int
+    {
+        if ($sendIds === [] || !$this->tableExists($this->linkTable())) {
+            return 0;
+        }
+        $deleted = 0;
+        foreach (array_chunk($sendIds, 500) as $chunk) {
+            $deleted += (int) $this->connection()->executeStatement('DELETE FROM ' . $this->linkTable() . ' WHERE send_id IN (?)', [$chunk], [ArrayParameterType::STRING]);
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Deletes the tracked links recorded before `$before` (2.11.0: `tracking.retention`, the life of their tracking
+     * row, audit ZFX-V-M1); returns how many. 0 without the table.
+     *
+     * @param int $before UNIX seconds
+     */
+    public function purgeTrackedLinks(int $before): int
+    {
+        if (!$this->tableExists($this->linkTable())) {
+            return 0;
+        }
+
+        return $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE recorded_at < ?', [$before]);
     }
 
     /**
@@ -493,6 +634,121 @@ final class MailboxStore
     }
 
     /**
+     * Records the writer of a send (2.11.0) once: a caught duplicate key keeps the first row (every attempt of one key
+     * has the same writer, the fingerprint covers it).
+     */
+    public function recordWriter(MailboxId $mailbox, string $key, OnBehalfOf $writer): void
+    {
+        SavepointWrites::insertOnce($this->connection(), self::SAVEPOINT, $this->writerTable(), [
+            'mailbox_id'          => $mailbox->value,
+            'idempotency_key'     => $key,
+            'writer_id'           => $writer->id,
+            'writer_name'         => $writer->name,
+            'recorded_at'         => $this->now(),
+            'provider_message_id' => null,
+        ]);
+    }
+
+    /**
+     * The writer recorded for the `sent` send of this mailbox with this provider message id (2.11.0, the sent copy), or
+     * null (none recorded, the table does not exist, or the row is gone).
+     */
+    public function writerOfSentMessage(MailboxId $mailbox, string $providerMessageId): ?OnBehalfOf
+    {
+        if (!$this->writerTableExists()) {
+            return null;
+        }
+        $writer = $this->writerTable();
+        $send   = $this->sendTable();
+        $row    = $this->connection()->fetchAssociative(
+            'SELECT ' . $writer . '.writer_id, ' . $writer . '.writer_name FROM ' . $writer . ' INNER JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key WHERE ' . $send . '.mailbox_id = ? AND ' . $send . '.provider_message_id = ? AND ' . $send . '.status = ?',
+            [$mailbox->value, $providerMessageId, SendState::Sent->value],
+        );
+        if ($row === false || !is_string($row['writer_id'] ?? null) || !is_string($row['writer_name'] ?? null)) {
+            return null;
+        }
+
+        try {
+            return new OnBehalfOf($row['writer_id'], $row['writer_name']);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    /**
+     * Deletes the writers recorded before `$before` (2.11.0, `mailboxes.send.writer_retention`); returns how many. 0
+     * without the table.
+     *
+     * @param int $before UNIX seconds
+     */
+    public function purgeWriters(int $before): int
+    {
+        if (!$this->writerTableExists()) {
+            return 0;
+        }
+
+        return $this->write('DELETE FROM ' . $this->writerTable() . ' WHERE recorded_at < ?', [$before]);
+    }
+
+    /**
+     * Deletes the writer of a message the mailbox no longer holds (2.11.0: the sweep found it deleted, not moved), by the
+     * provider id kept on the writer row or on its send row; returns how many. 0 without the table.
+     */
+    public function forgetWriterOfMessage(MailboxId $mailbox, string $providerMessageId): int
+    {
+        if (!$this->writerTableExists()) {
+            return 0;
+        }
+        $writer = $this->writerTable();
+        $send   = $this->sendTable();
+
+        return $this->write(
+            'DELETE FROM ' . $writer . ' WHERE mailbox_id = ? AND (provider_message_id = ? OR EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key AND ' . $send . '.provider_message_id = ?))',
+            [$mailbox->value, $providerMessageId, $providerMessageId],
+        );
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function eraseWriter(string $writerId): int
+    {
+        $writerId = OnBehalfOf::validId($writerId);
+        if (!$this->writerTableExists()) {
+            return 0;
+        }
+        $deleted = 0;
+        foreach ($this->writerRows($writerId) as $row) {
+            $deleted += $this->write('DELETE FROM ' . $this->writerTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND writer_id = ?', [$row['mailbox_id'], $row['idempotency_key'], $writerId]);
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function exportWriter(string $writerId): array
+    {
+        $writerId = OnBehalfOf::validId($writerId);
+        if (!$this->writerTableExists()) {
+            return [];
+        }
+        $rows = [];
+        foreach ($this->writerRows($writerId) as $row) {
+            $rows[] = [
+                'mailbox_id'          => $row['mailbox_id'],
+                'idempotency_key'     => $row['idempotency_key'],
+                'name'                => $row['name'],
+                'recorded_at'         => (new DateTimeImmutable('@' . $row['recorded_at']))->format(DATE_ATOM),
+                'provider_message_id' => $row['provider_message_id'],
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
      * The send row of a key, or null.
      *
      * @return array{status: SendState, token: string, payload_hash: string, message_id: string|null, internet_message_id: string, thread_id: string|null, reason: string|null, attempts: int, updated_at: int, sent_at: int|null}|null
@@ -642,6 +898,17 @@ final class MailboxStore
         $keep       = $keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '';
         $keepArgs   = $keepDrafts ? [SendState::Released->value, SendState::Failed->value] : [];
         $deleted    = 0;
+        $writers    = $this->writerTableExists();
+        $writer     = $this->writerTable();
+        $send       = $this->sendTable();
+        if ($writers) {
+            // 2.11.0: a writer outlives its send row while the message may exist (sent, or unknown: audit ZFX-V-L1), so it
+            // keeps the message's id; the writer of a send that never left (failed, released) goes with its row.
+            $sentOrUnknown = $send . '.status IN (?, ?) AND ' . $send . '.provider_message_id IS NOT NULL';
+            $same          = $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key';
+            $this->write('UPDATE ' . $writer . ' SET provider_message_id = (SELECT ' . $send . '.provider_message_id FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ') WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ' AND ' . $send . '.updated_at < ?)', [SendState::Sent->value, SendState::Unknown->value, SendState::Sent->value, SendState::Unknown->value, $before]);
+            $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (?, ?) AND ' . $send . '.updated_at < ?)', [SendState::Failed->value, SendState::Released->value, $before]);
+        }
         do {
             $rows = $connection->fetchAllAssociative(
                 $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->sendTable() . ' WHERE updated_at < ? AND status IN (' . $in . ')' . $keep . ' ORDER BY updated_at', $batch),
@@ -667,6 +934,10 @@ final class MailboxStore
         DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, &$deleted): void {
             $deleted = 0;
             foreach ($this->tables() as $table) {
+                if (($table === $this->writerTable() || $table === $this->linkTable()) && !$this->tableExists($table)) {
+                    // 2.11.0: a host that never sends on behalf may not have created it.
+                    continue;
+                }
                 $deleted += (int) $connection->executeStatement('DELETE FROM ' . $table . ' WHERE mailbox_id = ?', [$mailbox->value]);
             }
         });
@@ -739,6 +1010,33 @@ final class MailboxStore
             $table->addIndex(['updated_at'], $this->tablePrefix . 'idx_mail_kit_mailbox_send_updated');
             $table->addIndex(['mailbox_id', 'provider_message_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_send_message');
         }
+        if (!$schema->hasTable($this->writerTable())) {
+            $table = $schema->createTable($this->writerTable());
+            $table->addColumn('mailbox_id', 'string', ['length' => 128] + $exact);
+            $table->addColumn('idempotency_key', 'string', ['length' => 128] + $exact);
+            $table->addColumn('writer_id', 'string', ['length' => OnBehalfOf::MAX_ID] + $exact);
+            $table->addColumn('writer_name', 'string', ['length' => OnBehalfOf::MAX_NAME]);
+            $table->addColumn('recorded_at', 'bigint');
+            $table->addColumn('provider_message_id', 'string', ['length' => 512, 'notnull' => false]);
+            $table->setPrimaryKey(['mailbox_id', 'idempotency_key']);
+            $table->addIndex(['writer_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_writer');
+            $table->addIndex(['mailbox_id', 'provider_message_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_writer_message');
+        }
+        if (!$schema->hasTable($this->linkTable())) {
+            $table = $schema->createTable($this->linkTable());
+            $table->addColumn('mailbox_id', 'string', ['length' => 128] + $exact);
+            $table->addColumn('idempotency_key', 'string', ['length' => 128] + $exact);
+            $table->addColumn('position', 'integer');
+            $table->addColumn('tracked_hash', 'string', ['length' => 64]);
+            $table->addColumn('tracked_url', 'text');
+            $table->addColumn('original_url', 'text');
+            $table->addColumn('send_id', 'string', ['length' => 32]);
+            $table->addColumn('recorded_at', 'bigint');
+            $table->setPrimaryKey(['mailbox_id', 'idempotency_key', 'position']);
+            $table->addIndex(['mailbox_id', 'tracked_hash'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_hash');
+            $table->addIndex(['send_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_send');
+            $table->addIndex(['recorded_at'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_recorded');
+        }
     }
 
     /**
@@ -795,7 +1093,60 @@ final class MailboxStore
      */
     private function tables(): array
     {
-        return [$this->sendTable(), $this->subscriptionTable(), $this->cursorTable(), $this->mailboxTable()];
+        return [$this->linkTable(), $this->writerTable(), $this->sendTable(), $this->subscriptionTable(), $this->cursorTable(), $this->mailboxTable()];
+    }
+
+    /**
+     * A non-empty string, else null.
+     */
+    private function text(mixed $value): ?string
+    {
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
+     * True when the writer table exists (2.11.0; asked per call, never memoised: worker mode).
+     */
+    private function writerTableExists(): bool
+    {
+        return $this->tableExists($this->writerTable());
+    }
+
+    /**
+     * True when the table exists (asked per call, never memoised: worker mode).
+     */
+    private function tableExists(string $table): bool
+    {
+        return $this->connection()->createSchemaManager()->tablesExist([$table]);
+    }
+
+    /**
+     * The writer's rows, oldest first, with the provider id of their send; exact match re-checked in PHP (case /
+     * accent-insensitive collations).
+     *
+     * @return list<array{mailbox_id: string, idempotency_key: string, name: string, recorded_at: int, provider_message_id: string|null}>
+     */
+    private function writerRows(string $writerId): array
+    {
+        $writer = $this->writerTable();
+        $send   = $this->sendTable();
+        $rows   = [];
+        foreach ($this->connection()->fetchAllAssociative(
+            'SELECT ' . $writer . '.mailbox_id, ' . $writer . '.idempotency_key, ' . $writer . '.writer_id, ' . $writer . '.writer_name, ' . $writer . '.recorded_at, ' . $writer . '.provider_message_id AS kept_message_id, ' . $send . '.provider_message_id FROM ' . $writer . ' LEFT JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key WHERE ' . $writer . '.writer_id = ? ORDER BY ' . $writer . '.recorded_at, ' . $writer . '.idempotency_key',
+            [$writerId],
+        ) as $row) {
+            if ($row['writer_id'] === $writerId) {
+                $rows[] = [
+                    'mailbox_id'          => (string) $row['mailbox_id'],
+                    'idempotency_key'     => (string) $row['idempotency_key'],
+                    'name'                => (string) $row['writer_name'],
+                    'recorded_at'         => (int) $row['recorded_at'],
+                    'provider_message_id' => $this->text($row['kept_message_id'] ?? null) ?? $this->text($row['provider_message_id'] ?? null),
+                ];
+            }
+        }
+
+        return $rows;
     }
 
     /**

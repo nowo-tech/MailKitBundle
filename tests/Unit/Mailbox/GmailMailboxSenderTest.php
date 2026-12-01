@@ -27,22 +27,34 @@ use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxAccessToken;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingKind;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingMailboxMail;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderCall;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Sender\MailAddress;
+use Nowo\MailKitBundle\Tests\Support\HostTrackingPolicy;
 use Nowo\MailKitBundle\Tests\Support\MailboxGmailFake;
+use Nowo\MailKitBundle\Tests\Support\MailboxTeamPorts;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RecordingBus;
 use Nowo\MailKitBundle\Tests\Support\RecordingEventDispatcher;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
+use Nowo\MailKitBundle\Tracking\ConfiguredTrackableLinkFilter;
+use Nowo\MailKitBundle\Tracking\CredentialLinkDetector;
+use Nowo\MailKitBundle\Tracking\EmailTracker;
+use Nowo\MailKitBundle\Tracking\HtmlLinkTracker;
+use Nowo\MailKitBundle\Tracking\NullEmailLinkRewriter;
+use Nowo\MailKitBundle\Tracking\Store\TrackingStore;
+use Nowo\MailKitBundle\Tracking\TrackingTokenSigner;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 use function array_map;
+use function quoted_printable_decode;
+use function str_repeat;
 
 /**
  * Phase B2: sending from a send-only Gmail mailbox on SQLite with the fake Google endpoints. One submit per key, decided
@@ -479,6 +491,43 @@ final class GmailMailboxSenderTest extends TestCase
         $this->connection->executeStatement("CREATE TRIGGER lose_unknown BEFORE UPDATE ON mail_kit_mailbox_send WHEN NEW.status = 'unknown' BEGIN SELECT RAISE(IGNORE); END");
         self::assertFalse($this->sender->reconcile($this->ana, 'stale-key-0000002'));
         self::assertSame([], $this->google->to(GmailApiClient::SEND_URL));
+    }
+
+    public function testASendOnBehalfCarriesTheWriterHeaderAndTheTrackedBody(): void
+    {
+        $tracking = new TrackingStore($this->registry(), null, '', $this->clock, $this->log);
+        $tracking->execute($tracking->missingTablesSql());
+        $tracker = new EmailTracker(
+            new HostTrackingPolicy(),
+            new NullEmailLinkRewriter(),
+            new ConfiguredTrackableLinkFilter(['app.example.com']),
+            new CredentialLinkDetector(),
+            new TrackingTokenSigner(str_repeat('g', 40)),
+            $tracking,
+            new HtmlLinkTracker(),
+            'https://app.example.com',
+            pathPrefix: '/e/o',
+        );
+        $team   = new MailboxTeamPorts();
+        $sender = new MailboxSender($this->engine, $this->store, $this->bus, new MailboxSendOptions(staleClaimSeconds: 120), $this->clock, $this->log, $tracker, $team, null, $team, 'X-Sent-On-Behalf-Of');
+        $mail   = new OutgoingMailboxMail(OutgoingKind::New, null, [new MailAddress('pedro@example.org')], [], [], 'Plan', 'Hello', '<p>Hello</p>', [], self::KEY, new OnBehalfOf('u-9', 'Ana Ruiz'), 'crm_reply');
+
+        $sent = $sender->send($this->ana, $mail);
+        self::assertNotNull($sent->trackingSendId);
+        $raw = quoted_printable_decode($this->google->sent[0]);
+        self::assertStringContainsString('X-Sent-On-Behalf-Of: Ana Ruiz', $raw);
+        self::assertStringContainsString('From: ana@example.com', $raw);
+        self::assertStringContainsString('Ana Ruiz (mbx-ana)', $raw);
+        self::assertStringContainsString('<img src="https://app.example.com/e/o/', $raw);
+        self::assertSame(['pedro@example.org'], $team->asked);
+    }
+
+    private function registry(): ManagerRegistry
+    {
+        $registry = $this->createStub(ManagerRegistry::class);
+        $registry->method('getConnection')->willReturn($this->connection);
+
+        return $registry;
     }
 
     /**

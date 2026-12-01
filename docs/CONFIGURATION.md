@@ -309,6 +309,9 @@ changes. Microsoft 365 setup: [MICROSOFT-GRAPH-SETUP.md](MICROSOFT-GRAPH-SETUP.m
 | `profiles.<name>.client_id` | — | Application (client) id (GUID). Required. |
 | `profiles.<name>.client_secret` | — | Client secret. Required. Use `%env(…)%` (resolved at runtime); never commit it. |
 | `profiles.<name>.mailbox` | — | Shared mailbox address; the From of every message. Required. |
+| `tracking_policy` | `null` | 2.11.0. Optional `MailboxTrackingPolicyInterface`: decides per message sent from a mailbox whether MailKit's open pixel and link rewriting apply (answers a `TrackingDecision`). Needs `tracking.enabled: true` (the build fails otherwise). Without it no mailbox send is ever tracked. Only messages with an HTML body and exactly one recipient whose `templateId` matches no never-track pattern reach it. |
+| `signature_provider` | `null` | 2.11.0. Optional `MailboxSignatureProviderInterface`: the signature of a message written on the owner's behalf (`OutgoingMailboxMail::$onBehalfOf`), appended by MailKit to the text and, escaped, to the HTML. |
+| `writer_resolver` | `null` | 2.11.0. Optional `MailboxWriterResolverInterface`: the writer ids (`OnBehalfOf::$id`) of a UserKit user, for the `mailbox_writers` export section and eraser (registered with `personal_data.enabled` when UserKit is installed). Null: `DefaultMailboxWriterResolver` (`getId()`). |
 | `http_client` | `http_client` | HTTP client service. Keep the default (decorated by HttpLog when installed): the calls are counted under the outbound provider **you declare** for `graph.microsoft.com`, `login.microsoftonline.com` and the upload hosts (e.g. `microsoft_graph`). HttpLog never records bodies, query strings or headers. Every call uses `max_redirects: 0` and the timeout below. |
 | `token_cache` | `cache.app` | PSR-6 pool of the access tokens, key = SHA-256 of tenant, client id and secret fingerprint; stored until 5 minutes before expiry (the expiry is also checked on read). Tokens are bearer credentials valid for about an hour: on a shared or persistent cache, use a pool with an encrypting marshaller (`SodiumMarshaller`) or `cache.adapter.array` per worker. |
 | `timeout` | `30.0` | Idle deadline of one call (the total per call is 4×, the token request 2×). 1 … 300 s. |
@@ -371,6 +374,9 @@ nowo_mail_kit:
         exclusion_policy: ~      # optional: MailboxExclusionPolicyInterface (default: keep all)
         call_observer: ~         # optional: MailboxCallObserverInterface (default: none)
         message_index: ~         # optional: MailboxMessageIndexInterface (default: fetch every changed message)
+        tracking_policy: ~       # 2.11.0, optional: MailboxTrackingPolicyInterface (needs tracking.enabled; default: never tracked)
+        signature_provider: ~    # 2.11.0, optional: MailboxSignatureProviderInterface (default: no signature)
+        writer_resolver: ~       # 2.11.0, optional: MailboxWriterResolverInterface for the UserKit bridge (default: getId())
         http_client: http_client
         connection: ~            # DBAL connection of the mailbox tables (null = default)
         bus: messenger.default_bus
@@ -399,6 +405,9 @@ nowo_mail_kit:
             max_html_bytes: 1048576
             max_text_bytes: 1048576
             max_attempts: 5
+            writer_retention: ~      # 2.11.0: e.g. P365D; null = writers kept while the message exists
+            on_behalf_header_on_replies: false # 2.11.0: also on Graph reply / forward drafts (check your tenant first)
+            on_behalf_header: ~      # 2.11.0: e.g. X-Sent-On-Behalf-Of (writer's display name); null = none
             sent_copy: { delay_ms: 5000, attempts: 3 }
         graph:
             enabled: false
@@ -444,6 +453,9 @@ nowo_mail_kit:
 | `send.max_message_bytes` | `36700160` | Bodies plus attachments (Exchange applies its own limit, 35 MB by default). |
 | `send.max_html_bytes` / `send.max_text_bytes` | `1048576` / `1048576` | Largest HTML and text body (at most 2 000 000; a new message's MIME stays under 2.9 MB). The HTML is sanitised; remote images are dropped unless `html.remote_images: allowed`. |
 | `send.max_attempts` | `5` | Reconcile takeovers of one key before its outcome is reported unknown (it is never sent again). |
+| `send.writer_retention` | `null` | 2.11.0. Writers of sends made on behalf recorded longer ago than this ISO 8601 duration (days / hours) are deleted by `nowo:mail-kit:mailbox:purge`. **Null keeps a writer indefinitely when the message is never seen deleted**: Gmail mailboxes (send-only, no sweep), Outlook mailboxes that do not follow Sent Items, soft deletes (moved to Deleted Items); set a fixed value such as `P365D` there (the container build logs a warning when it is null and `gmail.enabled` is on; Sent Items following is only known at run time). Null: kept while the message exists — the send purge (`send.retention`) does **not** delete the writer of a sent message (it keeps the provider id on the writer row); the writer goes with an erasure, `disconnect()`, or when the sweep finds the sent message deleted from the mailbox (only reported while Sent Items is followed). Writers of sends that never left (failed, released) go with their send row; those of `unknown` sends are kept like sent ones. |
+| `send.on_behalf_header_on_replies` | `false` | 2.11.0 (audit ZFX-M1). Also set `on_behalf_header` on Microsoft Graph reply / reply all / forward drafts (`internetMessageHeaders` of `createReply` / `createReplyAll` / `createForward`). Off by default because it is not verified on every tenant: if Graph refuses it (HTTP 400), the send fails for good (`MailboxSendFailed`, reason `refused:<code>`) and nothing was sent; check it on your tenant before you enable it. Needs `on_behalf_header`. New messages always carry the header in their MIME. |
+| `send.on_behalf_header` | `null` | 2.11.0. Header (`X-` + 1 – 64 letters, digits or dashes) that carries the writer's display name of a message sent on the owner's behalf; set when the draft is created (MIME of a new message, `internetMessageHeaders` of a reply / forward draft on Graph). The From stays the mailbox; MailKit never sets `Sender`. Null: no header. |
 | `send.sent_copy.delay_ms` / `attempts` | `5000` / `3` | Delay of `DeliverSentCopy` after a send and between its tries while Graph has not filed the message yet. |
 | `graph.enabled` | `false` | The Microsoft Graph delegated provider; needs `mailboxes.enabled`. |
 | `graph.upload_hosts` | `outlook.office.com`, `outlook.office365.com` | Hosts accepted for attachment upload session URLs of the send path (exact, HTTPS on 443, lower case). The upload URL is pre-authenticated and never receives the token. With `outbound_url_guard` the upload host is pinned like Graph, so a guard with a host allow-list must allow these hosts too. |

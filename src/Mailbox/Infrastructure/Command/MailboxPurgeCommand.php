@@ -24,6 +24,10 @@ use function sprintf;
  * first deletes the drafts those `released` / `failed` rows still name, each only after Graph reads it as a draft
  * (audit ZAV-I4; one Graph call or two per draft); a row whose draft could not be dealt with is kept, so the next run
  * retries it.
+ *
+ * 2.11.0: the writers of sends made on behalf outlive their send row while the message exists; with
+ * `mailboxes.send.writer_retention` set, writers recorded before it are deleted too; with `mailboxes.tracking_policy`,
+ * the tracked links older than `tracking.retention`.
  */
 #[AsCommand(name: self::NAME, description: 'Delete settled delegated-mailbox send rows older than the retention.')]
 final class MailboxPurgeCommand extends Command
@@ -33,12 +37,18 @@ final class MailboxPurgeCommand extends Command
 
     /**
      * @param string $retention `mailboxes.send.retention` (ISO 8601 days / hours)
+     * @param string|null $writerRetention `mailboxes.send.writer_retention` (ISO 8601 days / hours), null = kept while the
+     *                                     message exists
+     * @param string|null $linkRetention `tracking.retention` with `mailboxes.tracking_policy` (the tracked links of mailbox
+     *                                   sends live as long as their tracking row), null = none recorded
      */
     public function __construct(
         private readonly MailboxStore $store,
         private readonly string $retention = 'P7D',
         private readonly ?ClockInterface $clock = null,
         private readonly ?MailboxSender $sender = null,
+        private readonly ?string $writerRetention = null,
+        private readonly ?string $linkRetention = null,
     ) {
         parent::__construct(self::NAME);
     }
@@ -58,6 +68,14 @@ final class MailboxPurgeCommand extends Command
         $drafts  = $input->getOption('drafts') === true && $this->sender instanceof MailboxSender;
         $deleted = $this->store->purgeSends($before, 500, $drafts);
         $output->writeln(sprintf('%d send row(s) deleted.', $deleted));
+        if ($this->writerRetention !== null) {
+            $now = ($this->clock ?? new NativeClock())->now()->getTimestamp();
+            $output->writeln(sprintf('%d writer row(s) deleted.', $this->store->purgeWriters($now - MailboxSyncOptions::seconds($this->writerRetention))));
+        }
+        if ($this->linkRetention !== null) {
+            $now = ($this->clock ?? new NativeClock())->now()->getTimestamp();
+            $output->writeln(sprintf('%d tracked link row(s) deleted.', $this->store->purgeTrackedLinks($now - MailboxSyncOptions::seconds($this->linkRetention))));
+        }
 
         return Command::SUCCESS;
     }

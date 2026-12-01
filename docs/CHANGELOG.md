@@ -61,16 +61,21 @@ All notable changes to this project are documented here. The format follows
   design: an `alt` text or a query parameter naming it counts too); on other elements such attributes are removed; a
   tag that still names the pixel however it is split is removed as a whole. CSS the `url()` clean-up cannot reach
   (`image-set('…')`, an unclosed `url(`, `@import "…"`, CSS escapes such as `app\.example\.com`) drops the whole `style`
-  attribute or empties the `<style>` element, also an unterminated one (audit ZGM-L2). A base preceded by `_`
-  (`my_app.example.com`) is another host (ZGM-I2). Tracked links are also restored in unquoted `href` attributes.
+  attribute or empties the `<style>` element, also an unterminated one (audit ZGM-L2). Each tag is rebuilt in one
+  forward pass, so the time stays linear however many attributes name the pixel (audit ZGQ-M1). Numeric character
+  references without `;` (`&#47e`) and references inside `<svg><style>` are decoded (ZGQ-L1). Comments are read as one
+  unit whose content is cleaned (MSO conditional comments), the content of raw-text elements (`script`, `textarea`,
+  `title`, …) runs to its end tag, and a tag holding markup only loses the base, so no `-->` or end tag is ever removed
+  with it (ZGQ-L2). A base preceded by `_` (`my_app.example.com`) is another host (ZGM-I2). URLs are not normalised
+  (documented in SECURITY, ZGQ-I1). Tracked links are also restored in unquoted `href` attributes.
 - **Tracked-link candidates in text bodies** (audit ZGA-I5): a URL followed by sentence punctuation
   (`see https://app/s/TOKEN.`) is also looked up without it, so its original URL is restored. The 500-URL cap per
   message is documented.
 - **Tracked links outlive a removed tracking policy** (audit ZGA-L3): `nowo:mail-kit:mailbox:purge` now deletes the
   tracked links older than `tracking.retention` whatever `mailboxes.tracking_policy` / `tracking.enabled` say, so rows
   recorded before the policy was removed are still purged (nothing happens without the table). The retention purge
-  deletes them per send, in batches of 500 sends (audit ZGM-I4: it was one `DELETE` over the whole table, while
-  CONCURRENCY already said per batch).
+  deletes them per send, in batches of the 500 oldest rows (audit ZGM-I4: it was one `DELETE` over the whole table,
+  while CONCURRENCY already said per batch; ZGQ-I2 / I3: a batch below 1 counts as 1, oldest first).
 - **Writers of sends without a provider id** (audit ZGA-L4): the send purge kept the writer of an `unknown` (or `sent`)
   send without a provider message id forever with `writer_retention: null` — nothing could ever match or delete it. It
   is now deleted with its send row; writers of sends with a provider id are kept as before. CONFIGURATION wording fixed.

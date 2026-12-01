@@ -286,6 +286,10 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         self::assertSame(6, $this->mailboxStore->purgeTrackedLinks(50, 2));
         self::assertSame(['k-4'], $this->mailboxConnection->fetchFirstColumn('SELECT DISTINCT idempotency_key FROM mail_kit_mailbox_send_link'));
         self::assertSame(0, $this->mailboxStore->purgeTrackedLinks(50, 2));
+        // ZGQ-I2: a batch of 0 (or less) is one row at a time, never an endless loop; ZGQ-I3: oldest first.
+        $this->mailboxConnection->insert('mail_kit_mailbox_send_link', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => 'k-5', 'position' => 1, 'tracked_hash' => 'h', 'tracked_url' => 'u', 'original_url' => 'o', 'send_id' => 's-k-5', 'recorded_at' => 20]);
+        self::assertSame(3, $this->mailboxStore->purgeTrackedLinks(100, 0));
+        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_link'));
     }
 
     public function testUntrackHandlesEveryRemoteImagesMode(): void

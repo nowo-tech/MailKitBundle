@@ -4,22 +4,22 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Tracking;
 
-use function array_reverse;
 use function chr;
 use function hexdec;
 use function html_entity_decode;
 use function htmlspecialchars;
 use function in_array;
 use function is_string;
+use function ltrim;
 use function min;
 use function parse_url;
 use function preg_replace_callback;
 use function rawurldecode;
 use function str_contains;
+use function str_ireplace;
 use function str_replace;
 use function str_starts_with;
 use function strcspn;
-use function stripos;
 use function strlen;
 use function strpos;
 use function strspn;
@@ -38,16 +38,22 @@ use const PHP_URL_SCHEME;
  * reads the message never counts as the recipient. Stateless (worker mode).
  *
  * The tags are read by a linear, hand-written HTML-like scanner (audit ZGM-L1: no regular expression, so no PCRE limit
- * can make it give up on a huge or hostile message and keep the pixel): quoted, single-quoted or unquoted attribute
- * values, a `>` inside a quoted value, attributes without a space between them; a tag or a quoted value left open runs
- * to the end of the input. It is not a DOM: the rest of the message is kept byte for byte.
+ * can make it give up on a huge or hostile message and keep the pixel; audit ZGQ-M1: every tag is rebuilt in one
+ * forward pass): quoted, single-quoted or unquoted attribute values, a `>` inside a quoted value, attributes without a
+ * space between them; a tag or a quoted value left open runs to the end of the input. A comment (`<!--…-->`, also
+ * `--!>`) is one unit whose content is cleaned on its own (MSO conditional comments), and the content of raw-text
+ * elements (`style`, `script`, `textarea`, `title`, `xmp`, `iframe`, `noembed`, `noframes`) runs to their end tag
+ * (audit ZGQ-L2), as in a browser. It is not a DOM: the rest of the message is kept byte for byte. The time is linear in
+ * the length of the input.
  *
- * A value is compared after decoding character references (and CSS escapes in CSS), removing the tab / line breaks a
- * browser ignores in a URL, lower-casing and up to three rounds of percent-decoding; it **names** the pixel when it
- * contains the pixel base without its scheme (`host[:port]/path/`) not preceded by a host character (letter, digit,
- * `.`, `-`, `_`), so proxy-wrapped URLs (Gmail's `https://…googleusercontent.com/…#https://app/…/TOKEN.gif`,
- * `?url=app%2F…`) are recognised too. Over-stripping is by design: a value that merely mentions the base (an `alt`
- * text, a query parameter of another image) counts as well.
+ * A value is compared after decoding character references (numeric ones also without `;`, audit ZGQ-L1; and CSS
+ * escapes in CSS), removing the tab / line breaks a browser ignores in a URL, lower-casing and up to three rounds of
+ * percent-decoding; it **names** the pixel when it contains the pixel base without its scheme (`host[:port]/path/`) not
+ * preceded by a host character (letter, digit, `.`, `-`, `_`), so proxy-wrapped URLs (Gmail's
+ * `https://…googleusercontent.com/…#https://app/…/TOKEN.gif`, `?url=app%2F…`) are recognised too. Over-stripping is by
+ * design: a value that merely mentions the base (an `alt` text, a query parameter of another image) counts as well.
+ * URLs are not normalised: a base written differently (trailing dot, default port, backslashes, dot segments, a
+ * partial `<base href>`, full-width characters) is not recognised; see docs/SECURITY.md.
  *
  * - `img`, `image`, `source` (`<picture>`, `<video>`) and `input` elements that name the pixel in **any attribute**
  *   (`src`, `srcset`, `data-*-src`, `lowsrc`, `alt`, …) are removed;
@@ -55,8 +61,11 @@ use const PHP_URL_SCHEME;
  *   becomes `none`, and the whole attribute is removed when the CSS still names it (`image-set('…')`, an unclosed
  *   `url(`; audit ZGM-L2);
  * - in `<style>` elements (also one left unterminated), each CSS `url(…)` naming it becomes `none`, and the content is
- *   emptied when it still names it (`@import "…"`, `image-set()`, …; audit ZGM-L2);
- * - a tag that still names the pixel after that (the base split across attribute names, …) is removed as a whole.
+ *   emptied when it still names it, also once its character references are decoded (`@import "…"`, `image-set()`,
+ *   `<svg><style>`; audits ZGM-L2, ZGQ-L1); other raw text naming it is emptied;
+ * - a tag that still names the pixel after that (the base split across attribute names, …) is removed as a whole; one
+ *   that holds markup (`<`, `-->`) only loses the plain occurrences of the base, so nothing after it is hidden, and is
+ *   removed when the base is still there in another form. A raw-text start tag is replaced by a bare one.
  *
  * @internal
  */
@@ -64,6 +73,12 @@ final readonly class OwnPixelStripper
 {
     /** Elements that only load an image: removed when one of their attributes names the pixel. */
     private const IMAGE_ELEMENTS = ['img', 'image', 'source', 'input'];
+
+    /** Elements whose content is raw text (or escapable raw text) up to their end tag. */
+    private const RAW_TEXT = ['style', 'script', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes'];
+
+    /** Hexadecimal digits. */
+    private const HEX = '0123456789abcdefABCDEF';
 
     /** White space between attributes (as the regular expression `\s` of the first 2.11.1 tokenizer: vertical tab included). */
     private const SPACE = " \t\n\r\x0B\x0C";
@@ -99,25 +114,48 @@ final readonly class OwnPixelStripper
     public static function strip(string $html, string $base): string
     {
         $needle = self::needle($base);
-        if ($needle === null) {
-            return $html;
-        }
+
+        return $needle === null ? $html : self::scan($html, $needle, false);
+    }
+
+    /**
+     * One forward pass over `$html`. Outside a comment (`$inComment` false), `<!--…-->` is read as one unit (audit
+     * ZGQ-L2) and only its content is cleaned, once, so MSO conditional comments lose the pixel too; raw-text elements
+     * (`style`, `script`, `textarea`, …) are read up to their end tag.
+     */
+    private static function scan(string $html, string $needle, bool $inComment): string
+    {
         $length   = strlen($html);
         $lower    = strtolower($html);
         $next     = [-1, -1];
+        $bang     = -1;
         $out      = '';
         $copied   = 0;
         $position = 0;
         while (($open = strpos($html, '<', $position)) !== false) {
             $position = $open + 1;
+            if (!$inComment && substr($html, $position, 3) === '!--') {
+                [$from, $to, $position] = self::comment($html, $open + 4, $bang);
+                if (self::mayName($html, $lower, $needle, $from, $to, $next)) {
+                    $content = substr($html, $from, $to - $from);
+                    $clean   = self::scan($content, $needle, true);
+                    if ($clean !== $content) {
+                        $out .= substr($html, $copied, $from - $copied) . $clean;
+                        $copied = $to;
+                    }
+                }
+
+                continue;
+            }
             if (strspn($html, self::LETTERS, $position, 1) === 0) {
                 continue;
             }
             $nameLength = strcspn($html, self::TAG_NAME_END, $position);
             $name       = strtolower(substr($html, $position, $nameLength));
+            $raw        = in_array($name, self::RAW_TEXT, true);
             // Fast path: a tag without quotes ends at its first `>`; skip it when it cannot name the pixel.
             $stop = $position + $nameLength + strcspn($html, '"\'>', $position + $nameLength);
-            if ($name !== 'style' && $stop < $length && $html[$stop] === '>' && !self::mayName($html, $lower, $needle, $open, $stop + 1, $next)) {
+            if (!$raw && $stop < $length && $html[$stop] === '>' && !self::mayName($html, $lower, $needle, $open, $stop + 1, $next)) {
                 $position = $stop + 1;
 
                 continue;
@@ -125,8 +163,10 @@ final readonly class OwnPixelStripper
             [$end, $tag] = self::scanTag($html, $lower, $open, $position + $nameLength, $name, $needle, $next);
             $position    = $end;
             $content     = null;
-            if ($name === 'style') {
-                [$position, $content] = self::styleContent($html, $end, $needle);
+            if ($raw) {
+                // Never turn raw text into markup: a raw-text start tag that has to go is replaced by a bare one.
+                $tag                  = $tag === '' ? '<' . $name . '>' : $tag;
+                [$position, $content] = self::rawContent($html, $lower, $end, $name, $needle);
             }
             if ($content !== null || $tag !== null) {
                 $out .= substr($html, $copied, $open - $copied) . ($tag ?? substr($html, $open, $end - $open)) . ($content ?? '');
@@ -135,6 +175,35 @@ final readonly class OwnPixelStripper
         }
 
         return $copied === 0 ? $html : $out . substr($html, $copied);
+    }
+
+    /**
+     * The comment whose content starts at `$from` (after `<!--`): its content start and end and the position after it.
+     * It ends at the first `-->` or `--!>` (`<!-->` and `<!--->` are empty), or at the end of the input. `$bang` caches the
+     * next `--!>` so that the input is read once.
+     *
+     * @return array{int, int, int}
+     */
+    private static function comment(string $html, int $from, int &$bang): array
+    {
+        $length = strlen($html);
+        if (($html[$from] ?? '') === '>') {
+            return [$from, $from, $from + 1];
+        }
+        if (substr($html, $from, 2) === '->') {
+            return [$from, $from, $from + 2];
+        }
+        if ($bang < $from) {
+            $at   = strpos($html, '--!>', $from);
+            $bang = $at === false ? PHP_INT_MAX : $at;
+        }
+        $close = strpos($html, '-->', $from);
+        $close = $close === false ? $length : $close;
+        if ($bang < $close) {
+            return [$from, $bang, $bang + 4];
+        }
+
+        return [$from, $close, min($close + 3, $length)];
     }
 
     /**
@@ -204,13 +273,12 @@ final readonly class OwnPixelStripper
             if ($drop || ($next[0] >= $to && $next[1] >= $to) || !self::mayName($html, $lower, $needle, $from, $to, $next)) {
                 continue;
             }
-            $value = substr($html, $from, $to - $from);
-            $value = str_contains($value, '&') ? html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8') : $value;
+            $value = self::decode(substr($html, $from, $to - $from));
             if (!self::names($value, $needle, $style)) {
                 continue;
             }
             $drop    = $image;
-            $edits[] = [$start - $open, $at - $start, $style ? self::cleanStyle($value, $needle) : ''];
+            $edits[] = [$start, $at - $start, $style ? self::cleanStyle($value, $needle) : ''];
         }
         if ($drop) {
             return [$end, ''];
@@ -218,19 +286,26 @@ final readonly class OwnPixelStripper
         if ($edits === [] && $tagEncoded >= $end && $tagNeedle >= $end) {
             return [$end, null];
         }
-        $tag = substr($html, $open, $end - $open);
-        foreach (array_reverse($edits) as [$from, $span, $replacement]) {
-            $tag = substr($tag, 0, $from) . $replacement . substr($tag, $from + $span);
+        // One forward pass over the edits (audit ZGQ-M1: rebuilding the tag per edit was quadratic).
+        $tag  = '';
+        $kept = $open;
+        foreach ($edits as [$from, $span, $replacement]) {
+            $tag .= substr($html, $kept, $from - $kept) . $replacement;
+            $kept = $from + $span;
         }
-        // Fail closed (audit ZGM-L1): a tag that still names the pixel however it was split (`<a x="…"https://app/…>`)
-        // goes as a whole.
-        $text = str_contains($tag, '&') ? html_entity_decode($tag, ENT_QUOTES | ENT_HTML5, 'UTF-8') : $tag;
-
-        if (self::contains($text, $needle)) {
+        $tag .= substr($html, $kept, $end - $kept);
+        if (!self::contains(self::decode($tag), $needle)) {
+            return [$end, $edits === [] ? null : $tag];
+        }
+        // Fail closed (audit ZGM-L1): a tag that still names the pixel however it was split (`<a x=\"…\"https://app/…>`)
+        // goes as a whole; one holding markup (`<`, `-->`) only loses the base, so no following markup is hidden
+        // (audit ZGQ-L2), unless the base is still there in another form.
+        if (strpos($tag, '<', 1) === false && !str_contains($tag, '-->')) {
             return [$end, ''];
         }
+        $neutral = str_ireplace($needle, '', $tag);
 
-        return [$end, $edits === [] ? null : $tag];
+        return [$end, self::contains(self::decode($neutral), $needle) ? '' : $neutral];
     }
 
     /**
@@ -265,27 +340,35 @@ final readonly class OwnPixelStripper
     }
 
     /**
-     * The end of the content of the `<style>` element starting at `$from` (its `</style` end tag, or the end of the input
-     * when it is unterminated) and the cleaned content, or null when it does not name the pixel: its CSS `url()` naming
-     * the pixel become `none`, and the content is emptied when it still names it (audit ZGM-L2).
+     * The end of the content of the raw-text element `$name` starting at `$from` (its end tag, or the end of the input
+     * when it is unterminated) and the cleaned content, or null when it does not name the pixel. In `<style>`, CSS
+     * `url()` naming the pixel become `none` and the content is emptied when it still names it (audit ZGM-L2), also
+     * once its character references are decoded (`<svg><style>`, audit ZGQ-L1); any other raw text naming the pixel is
+     * emptied.
      *
      * @return array{int, string|null}
      */
-    private static function styleContent(string $html, int $from, string $needle): array
+    private static function rawContent(string $html, string $lower, int $from, string $name, string $needle): array
     {
         $length = strlen($html);
+        $endTag = '</' . $name;
+        $after  = strlen($endTag);
         $close  = $from;
-        while (($close = stripos($html, '</style', $close)) !== false && $close + 7 < $length && strspn($html, self::TAG_NAME_END, $close + 7, 1) === 0) {
-            $close += 7;
+        while (($close = strpos($lower, $endTag, $close)) !== false && $close + $after < $length && strspn($html, self::TAG_NAME_END, $close + $after, 1) === 0) {
+            $close += $after;
         }
-        $close = $close === false ? $length : $close;
-        $css   = substr($html, $from, $close - $from);
-        if (!self::names($css, $needle, true)) {
+        $close   = $close === false ? $length : $close;
+        $content = substr($html, $from, $close - $from);
+        $css     = $name === 'style';
+        if (!self::names($content, $needle, $css) && !self::names(self::decode($content), $needle, $css)) {
             return [$close, null];
         }
-        $clean = self::cleanCss($css, $needle);
+        if (!$css) {
+            return [$close, ''];
+        }
+        $clean = self::cleanCss($content, $needle);
 
-        return [$close, self::names($clean, $needle, true) ? '' : $clean];
+        return [$close, self::names($clean, $needle, true) || self::names(self::decode($clean), $needle, true) ? '' : $clean];
     }
 
     /**
@@ -328,6 +411,48 @@ final readonly class OwnPixelStripper
     }
 
     /**
+     * The value with its character references decoded, also numeric ones without `;` (`&#47e`, `&#x2f`) and with
+     * leading zeros, as browsers read them (audit ZGQ-L1), twice (a document in `srcdoc` is decoded again). Linear.
+     */
+    private static function decode(string $value, bool $again = true): string
+    {
+        if (!str_contains($value, '&')) {
+            return $value;
+        }
+        $out    = '';
+        $offset = 0;
+        while (($amp = strpos($value, '&#', $offset)) !== false) {
+            $first = $amp + 2;
+            $hex   = ($value[$first] ?? '') === 'x' || ($value[$first] ?? '') === 'X';
+            $first += $hex ? 1 : 0;
+            $digits = strspn($value, $hex ? self::HEX : '0123456789', $first);
+            if ($digits === 0) {
+                $out .= substr($value, $offset, $first - $offset);
+                $offset = $first;
+
+                continue;
+            }
+            $number = ltrim(substr($value, $first, $digits), '0');
+            $code   = strlen($number) > 7 ? 0xFFFD : (int) ($hex ? hexdec($number) : $number);
+            $out .= substr($value, $offset, $amp - $offset) . self::character($code);
+            $offset = $first + $digits;
+            $offset += ($value[$offset] ?? '') === ';' ? 1 : 0;
+        }
+
+        $decoded = html_entity_decode($out . substr($value, $offset), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+
+        return $again ? self::decode($decoded, false) : $decoded;
+    }
+
+    /**
+     * The UTF-8 character of a code point (an invalid one stays a character reference, which never names the pixel).
+     */
+    private static function character(int $code): string
+    {
+        return $code < 0x80 ? chr($code) : html_entity_decode('&#' . $code . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+    }
+
+    /**
      * The CSS with its escapes decoded: `\` and up to six hexadecimal digits (and one white space after them), `\` and any
      * other character, an escaped line break (removed). Linear.
      */
@@ -341,7 +466,7 @@ final readonly class OwnPixelStripper
             $hex = strspn($css, '0123456789abcdefABCDEF', $slash + 1, 6);
             if ($hex > 0) {
                 $code = (int) hexdec(substr($css, $slash + 1, $hex));
-                $out .= $code < 0x80 ? chr($code) : html_entity_decode('&#' . $code . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+                $out .= self::character($code);
                 $offset = $slash + 1 + $hex;
                 $offset += strspn($css, self::SPACE, $offset, 1);
                 continue;

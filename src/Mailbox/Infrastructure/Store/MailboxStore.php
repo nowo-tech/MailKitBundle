@@ -39,6 +39,7 @@ use function implode;
 use function in_array;
 use function is_numeric;
 use function is_string;
+use function max;
 use function strlen;
 use function substr;
 
@@ -248,8 +249,9 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /**
      * Deletes the tracked links recorded before `$before` (2.11.0: `tracking.retention`, the life of their tracking
-     * row, audit ZFX-V-M1); returns how many. 0 without the table. 2.11.1 (audit ZGM-I4): in batches of `$batch` sends,
-     * one `DELETE` per send through the savepoint write path, so no single statement covers the whole table.
+     * row, audit ZFX-V-M1); returns how many. 0 without the table. 2.11.1 (audit ZGM-I4): in batches of the `$batch`
+     * oldest rows (at least 1, audit ZGQ-I2; by `recorded_at`, audit ZGQ-I3), one `DELETE` per send of the batch through
+     * the savepoint write path, so no single statement covers the whole table.
      *
      * @param int $before UNIX seconds
      */
@@ -258,17 +260,22 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         if (!$this->tableExists($this->linkTable())) {
             return 0;
         }
+        $batch      = max(1, $batch);
         $connection = $this->connection();
         $deleted    = 0;
         do {
-            $sends = $connection->fetchAllAssociative(
-                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT DISTINCT mailbox_id, idempotency_key FROM ' . $this->linkTable() . ' WHERE recorded_at < ?', $batch),
+            $rows = $connection->fetchAllAssociative(
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->linkTable() . ' WHERE recorded_at < ? ORDER BY recorded_at', $batch),
                 [$before],
             );
-            foreach ($sends as $send) {
-                $deleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$send['mailbox_id'], $send['idempotency_key'], $before]);
+            $sends = [];
+            foreach ($rows as $row) {
+                $sends[$row['mailbox_id'] . "\n" . $row['idempotency_key']] = [$row['mailbox_id'], $row['idempotency_key']];
             }
-        } while (count($sends) === $batch);
+            foreach ($sends as [$mailbox, $key]) {
+                $deleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$mailbox, $key, $before]);
+            }
+        } while (count($rows) === $batch);
 
         return $deleted;
     }

@@ -63,9 +63,34 @@ final class OwnPixelStripperTest extends TestCase
         yield 'unterminated quoted value' => ['<p>a<img alt="x" src="https://app.example.com/e/o/T.gif', '<p>a'];
         yield 'unterminated tag' => ['<p>a<img src=https://app.example.com/e/o/T.gif', '<p>a'];
         yield 'attribute after the pixel' => ['<img src="https://app.example.com/e/o/T.gif" alt="b" width=1 hidden>c', 'c'];
-        yield 'pixel split across attribute names' => ['<a x="<img src="https://app.example.com/e/o/T.gif">b</a>', 'b</a>'];
+        yield 'pixel split across attribute names' => ['<a x="<img src="https://app.example.com/e/o/T.gif">b</a>', '<a x="<img src="https://T.gif">b</a>'];
         yield 'base split by an entity in an attribute name' => ['<a https://app.example.com&sol;e/o/T.gif>b</a>', 'b</a>'];
         yield 'equals sign at the end of the input' => ['<p>a<img src=', '<p>a<img src='];
+        // ZGQ-L1: numeric character references without ";", with leading zeros or an upper-case X; <svg><style>.
+        yield 'decimal reference without a semicolon' => ['<p>a<img src="https://app.example.com&#47e&#47o&#47T.gif">b</p>', '<p>ab</p>'];
+        yield 'hexadecimal reference without a semicolon' => ['<p>a<img src="https://app.example.com&#x2F&#x65/o&#x2FT.gif">b</p>', '<p>ab</p>'];
+        yield 'upper-case X and leading zeros' => ['<p>a<img src="https://app.example.com&#X2F;e&#0000047;o/T.gif">b</p>', '<p>ab</p>'];
+        yield 'reference without a semicolon on another element' => ['<div data-x="https://app&#46example.com/e/o/T.gif" id=a>x</div>', '<div  id=a>x</div>'];
+        yield 'character reference in an svg style' => ['<svg><style>.a{background:url(https://app&#46;example.com/e/o/T.gif)}</style></svg><div class=a>x</div>', '<svg><style></style></svg><div class=a>x</div>'];
+        yield 'reference without a semicolon in an svg style' => ['<svg><style>.a{background:url(https://app.example.com&#47e/o/T.gif)}</style></svg>', '<svg><style></style></svg>'];
+        yield 'srcdoc encoded twice' => ['<iframe srcdoc="&lt;img src=&amp;quot;https://app.example.com&amp;#47;e/o/T.gif&amp;quot;&gt;"></iframe>', '<iframe ></iframe>'];
+        // ZGQ-L2: comments are units whose content is cleaned; raw text runs to its end tag; markup is never hidden.
+        yield 'quote inside a comment' => ['<!-- <a title=" --> <img src="https://app.example.com/e/o/T.gif"> <b title="q">tail</b>', '<!-- <a title=" -->  <b title="q">tail</b>'];
+        yield 'pixel inside a comment' => ['<!-- <img src="https://app.example.com/e/o/T.gif"> -->x', '<!--  -->x'];
+        yield 'MSO conditional comment' => ['<!--[if mso]><v:fill type="tile" src="https://app.example.com/e/o/T.gif" color="#fff" /><![endif]-->x', '<!--[if mso]><v:fill type="tile"  color="#fff" /><![endif]-->x'];
+        yield 'comment closed by --!>' => ['<!-- a --!><img src="https://app.example.com/e/o/T.gif">x<!-- b -->', '<!-- a --!>x<!-- b -->'];
+        yield 'empty comments' => ['<!--><img src="https://app.example.com/e/o/T.gif"><!---><img src="https://app.example.com/e/o/T.gif">x', '<!--><!--->x'];
+        yield 'unterminated comment' => ['x<!-- <img src="https://app.example.com/e/o/T.gif">', 'x<!-- '];
+        yield 'comment opened inside a comment' => ['<!-- <!-- <img src="https://app.example.com/e/o/T.gif"> -->x', '<!-- <!--  -->x'];
+        yield 'quote inside a textarea' => ['<textarea><a title="</textarea><img src="https://app.example.com/e/o/T.gif">after</p>', '<textarea><a title="</textarea>after</p>'];
+        yield 'textarea naming the pixel' => ['<textarea>see https://app.example.com/e/o/T.gif</textarea>x', '<textarea></textarea>x'];
+        yield 'script naming the pixel' => ["<script>var s='<img src=\"https://app.example.com/e/o/T.gif\">';</script>x", '<script></script>x'];
+        yield 'title naming the pixel with a reference' => ['<TITLE>app&#46;example.com/e/o/</Title >x', '<TITLE></Title >x'];
+        yield 'raw-text start tag naming the pixel' => ['<textarea title="https://app.example.com/e/o/T.gif">x</textarea>', '<textarea >x</textarea>'];
+        yield 'raw-text start tag removed as a whole' => ['<title https://app.example.com&sol;e/o/T.gif>t</title>', '<title>t</title>'];
+        yield 'tag holding markup loses the base only' => ['<a title="<b>" https://app.example.com/e/o/T.gif>x</a>', '<a title="<b>" https://T.gif>x</a>'];
+        yield 'tag holding a comment end loses the base only' => ['<a title="-->" HTTPS://APP.example.com/e/o/T.gif>x</a>', '<a title="-->" HTTPS://T.gif>x</a>'];
+        yield 'tag holding markup and an encoded base' => ['<a title="<b>" https://app.example.com/e/o/ app.example.com&sol;e/o/>x</a>', 'x</a>'];
     }
 
     #[DataProvider('references')]
@@ -84,6 +109,27 @@ final class OwnPixelStripperTest extends TestCase
         $escapes = "<p style=\"a\\\\b\\c\\e9 x\\\nd\\\">";
         self::assertSame($escapes, OwnPixelStripper::strip($escapes, self::BASE), 'CSS escapes that do not name the pixel are kept');
         self::assertSame('<p title="%25252525252570">', OwnPixelStripper::strip('<p title="%25252525252570">', self::BASE), 'percent-decoding stops after three rounds');
+        $raw = '<!-- <a title=" --> <b title="q">tail</b><!--><!---><!-- x --!><textarea><a title="</textarea><script>a<b</script><title>t</title><p title="&#;&#x;&#99999999;&#0;&#x110000">x</p><style>a{b:c}</style>';
+        self::assertSame($raw, OwnPixelStripper::strip($raw, self::BASE), 'ZGQ-L2: comments and raw text without the pixel are kept');
+        self::assertSame($raw, OwnPixelStripper::strip($raw . '<img src="https://app.example.com/e/o/T.gif">', self::BASE), 'only the pixel goes');
+        $news = <<<'HTML'
+            <!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:v="urn:schemas-microsoft-com:vml" xmlns:o="urn:schemas-microsoft-com:office:office">
+            <head><meta charset="utf-8"><!--[if gte mso 9]><xml><o:OfficeDocumentSettings><o:AllowPNG/></o:OfficeDocumentSettings></xml><![endif]-->
+            <style type="text/css">@media only screen and (max-width:600px){.col{width:100%!important}} .bg{background:url('https://cdn.mailer.example/bg.png') #fff}</style>
+            <!--[if mso]><style>table{border-collapse:collapse}</style><![endif]-->
+            </head><body style="margin:0;padding:0;background:#f4f4f4">
+            <div style="display:none;max-height:0">Preheader &nbsp;&zwnj; text</div>
+            <table role="presentation" width="100%" cellpadding=0 border=0 background="https://cdn.mailer.example/t.png"><tr><td align=center>
+            <!--[if mso]><v:rect fill="true" stroke="false" style="width:600px;"><v:fill type="tile" src="https://cdn.mailer.example/bg.png" color="#7bceeb" /><![endif]-->
+            <a href="https://app.example.com/s/ABC?utm=1&amp;x=2" style="color:#1a73e8">Read more &raquo;</a>
+            <img src="https://cdn.mailer.example/logo.png" alt="Logo > Brand" width="120" height=40 style="display:block;border:0">
+            <p>Price: 5 < 7 and 9 > 3 &amp; "quotes" 'single' <b>bold</b></p>
+            <script type="application/ld+json">{"@context":"http://schema.org","description":"<x>"}</script>
+            <p>Visit app.example.com/e/ in plain text.</p>
+            </td></tr></table>
+            HTML;
+        self::assertSame($news, OwnPixelStripper::strip($news . '<img src="https://app.example.com/e/o/T.gif" width="1" height="1" alt="" style="display:none">', self::BASE), 'a newsletter keeps everything but the pixel');
         self::assertSame('<a style="background:none" >x</a>', OwnPixelStripper::strip('<a style="background:url(https://app.example.com/e/o/T.gif)" href="https://app.example.com/e/o/T.gif">x</a>', self::BASE), 'on other elements every attribute naming the pixel goes, style is cleaned');
     }
 
@@ -105,11 +151,22 @@ final class OwnPixelStripperTest extends TestCase
             yield '1 MB of unclosed url( in a style element, jit ' . $jit => [$jit, '<style>' . str_repeat('url(', intdiv($mb, 4)) . 'https://app.example.com/e/o/T.gif</style>' . $pixel];
             yield '1 MB of unclosed url( in a style attribute, jit ' . $jit => [$jit, '<p style="' . str_repeat('url(', intdiv($mb, 4)) . 'url(https://app.example.com/e/o/T.gif)">'];
             yield '1 MB of percent signs, jit ' . $jit => [$jit, '<img alt="' . str_repeat('%25', intdiv($mb, 3)) . '">' . $pixel];
+            // ZGQ-M1: many attributes naming the pixel on another element (each one an edit).
+            yield '1 MB <p> with naming attributes, jit ' . $jit => [$jit, '<p ' . str_repeat('a="https://app.example.com/e/o/" ', intdiv($mb, 33) + 1) . '>x'];
+            yield '4 MB <p> with naming attributes, jit ' . $jit => [$jit, '<p ' . str_repeat('a="https://app.example.com/e/o/" ', intdiv(4 * $mb, 33) + 1) . '>x'];
+            yield '1 MB <p> with encoded naming attributes, jit ' . $jit => [$jit, '<p ' . str_repeat('a="x&amp;https://app.example.com&#47e/o/" ', intdiv($mb, 40) + 1) . '>x'];
+            // ZGQ-L1 / L2: references, comments and raw text.
+            yield '1 MB of character references, jit ' . $jit => [$jit, '<p title="' . str_repeat('&#&#x&#47', intdiv($mb, 9) + 1) . '">' . $pixel];
+            yield '1 MB of comments naming the pixel, jit ' . $jit => [$jit, str_repeat('<!--<img src="https://app.example.com/e/o/T.gif">-->', intdiv($mb, 52) + 1)];
+            yield '1 MB of comment openings, jit ' . $jit => [$jit, str_repeat('<!--', intdiv($mb, 4)) . $pixel];
+            yield '1 MB of look-alike end tags, jit ' . $jit => [$jit, '<textarea>' . str_repeat('</textareax', intdiv($mb, 11)) . '</textarea>' . $pixel];
+            yield '1 MB of raw-text elements, jit ' . $jit => [$jit, str_repeat('<script></script>', intdiv($mb, 17) + 1) . $pixel];
+            yield '1 MB of tags holding markup, jit ' . $jit => [$jit, str_repeat('<a title="<b>" https://app.example.com/e/o/T.gif>', intdiv($mb, 49) + 1)];
         }
     }
 
     /**
-     * ZGM-L1: no PCRE limit makes the clean-up give up and keep the pixel; linear time.
+     * ZGM-L1: no PCRE limit makes the clean-up give up and keep the pixel; ZGQ-M1: linear time.
      */
     #[DataProvider('hugeMessages')]
     public function testHugeMessagesNeverKeepThePixel(string $jit, string $html): void
@@ -126,6 +183,6 @@ final class OwnPixelStripperTest extends TestCase
 
         self::assertGreaterThanOrEqual(1 << 20, strlen($html));
         self::assertStringNotContainsStringIgnoringCase('app.example.com/e/o/', $clean);
-        self::assertLessThan(1.0, $time, 'linear in the length of the message');
+        self::assertLessThan(max(1.0, strlen($html) / (1 << 20)), $time, 'linear: under 1 s per MB');
     }
 }

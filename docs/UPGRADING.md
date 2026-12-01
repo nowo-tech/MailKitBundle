@@ -101,7 +101,9 @@ From **2.11.0** (no configuration change, no BC break):
   `image` or `input` element that names the pixel base in any attribute (also inside a proxy URL) is dropped; on other
   elements such attributes are removed and CSS `url()` naming it becomes `none`; a `style` attribute whose CSS still
   names it afterwards (`image-set()`, CSS escapes, an unclosed `url(`) is removed and such a `<style>` element is emptied
-  (ZGM-L2). The scan is linear and never gives up on a large message (ZGM-L1).
+  (ZGM-L2). The scan is linear and never gives up on a large message (ZGM-L1, ZGQ-M1); comments and raw-text elements
+  are read as units, and numeric character references without `;` are decoded (ZGQ-L1, ZGQ-L2). URLs are not
+  normalised (see SECURITY).
 
 ## To 2.11.0
 

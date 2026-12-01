@@ -25,10 +25,12 @@ use function strpos;
 use function strspn;
 use function strtolower;
 use function substr;
+use function substr_compare;
 
 use const ENT_HTML5;
 use const ENT_QUOTES;
 use const ENT_SUBSTITUTE;
+use const PHP_INT_MAX;
 use const PHP_URL_SCHEME;
 
 /**
@@ -66,11 +68,26 @@ final readonly class OwnPixelStripper
     /** White space between attributes (as the regular expression `\s` of the first 2.11.1 tokenizer: vertical tab included). */
     private const SPACE = " \t\n\r\x0B\x0C";
 
+    /** Between attributes. */
+    private const BETWEEN = self::SPACE . '/';
+
+    /** End of a tag name (and of an end-tag name). */
+    private const TAG_NAME_END = self::SPACE . '/>';
+
+    /** End of an attribute name. */
+    private const NAME_END = self::SPACE . '/>=';
+
+    /** End of an unquoted attribute value. */
+    private const VALUE_END = self::SPACE . '>';
+
     /** First character of a tag name. */
     private const LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
 
     /** Characters that make the base part of another host name when they precede it. */
     private const HOST_CHARACTERS = 'abcdefghijklmnopqrstuvwxyz0123456789.-_';
+
+    /** Characters that may hide the base from a plain search: character references, percent-encoding, CSS escapes, breaks. */
+    private const ENCODED = "%&\\\t\n\r";
 
     /** CSS `url()` with a quoted or unquoted argument. */
     private const CSS_URL = '~url\(\s*+(?:"[^"]*+"|\'[^\']*+\'|[^)]*+)\s*+\)~i';
@@ -85,6 +102,9 @@ final readonly class OwnPixelStripper
         if ($needle === null) {
             return $html;
         }
+        $length   = strlen($html);
+        $lower    = strtolower($html);
+        $next     = [-1, -1];
         $out      = '';
         $copied   = 0;
         $position = 0;
@@ -93,16 +113,23 @@ final readonly class OwnPixelStripper
             if (strspn($html, self::LETTERS, $position, 1) === 0) {
                 continue;
             }
-            $nameLength  = strcspn($html, self::SPACE . '/>', $position);
-            $name        = strtolower(substr($html, $position, $nameLength));
-            [$end, $tag] = self::scanTag($html, $open, $position + $nameLength, $name, $needle);
+            $nameLength = strcspn($html, self::TAG_NAME_END, $position);
+            $name       = strtolower(substr($html, $position, $nameLength));
+            // Fast path: a tag without quotes ends at its first `>`; skip it when it cannot name the pixel.
+            $stop = $position + $nameLength + strcspn($html, '"\'>', $position + $nameLength);
+            if ($name !== 'style' && $stop < $length && $html[$stop] === '>' && !self::mayName($html, $lower, $needle, $open, $stop + 1, $next)) {
+                $position = $stop + 1;
+
+                continue;
+            }
+            [$end, $tag] = self::scanTag($html, $lower, $open, $position + $nameLength, $name, $needle, $next);
             $position    = $end;
             $content     = null;
             if ($name === 'style') {
                 [$position, $content] = self::styleContent($html, $end, $needle);
             }
-            if ($content !== null || $tag !== substr($html, $open, $end - $open)) {
-                $out .= substr($html, $copied, $open - $copied) . $tag . ($content ?? '');
+            if ($content !== null || $tag !== null) {
+                $out .= substr($html, $copied, $open - $copied) . ($tag ?? substr($html, $open, $end - $open)) . ($content ?? '');
                 $copied = $content === null ? $end : $position;
             }
         }
@@ -125,21 +152,26 @@ final readonly class OwnPixelStripper
 
     /**
      * Reads the attributes of the tag opened at `$open`, from `$offset` to its `>` (or the end of the input), and returns
-     * the position after the tag and the tag without the pixel: '' for an image element naming it; on another element,
-     * each attribute naming it removed, except `style`, which is cleaned ({@see cleanStyle()}).
+     * the position after the tag and the tag without the pixel (null when unchanged): '' for an image element naming it;
+     * on another element, each attribute naming it removed, except `style`, which is cleaned ({@see cleanStyle()}).
+     * Values that cannot name the pixel ({@see mayName()}) are skipped without decoding them.
      *
-     * @return array{int, string}
+     * @param array{int, int} $next see {@see mayName()}
+     *
+     * @return array{int, string|null}
      */
-    private static function scanTag(string $html, int $open, int $offset, string $name, string $needle): array
+    private static function scanTag(string $html, string $lower, int $open, int $offset, string $name, string $needle, array &$next): array
     {
-        $length = strlen($html);
-        $image  = in_array($name, self::IMAGE_ELEMENTS, true);
-        $drop   = false;
-        $edits  = [];
-        $end    = $length;
-        $at     = $offset;
+        self::mayName($html, $lower, $needle, $open, $open, $next);
+        [$tagEncoded, $tagNeedle] = $next;
+        $length                   = strlen($html);
+        $image                    = in_array($name, self::IMAGE_ELEMENTS, true);
+        $drop                     = false;
+        $edits                    = [];
+        $end                      = $length;
+        $at                       = $offset;
         while (true) {
-            $at += strspn($html, self::SPACE . '/', $at);
+            $at += strspn($html, self::BETWEEN, $at);
             if ($at >= $length) {
                 break;
             }
@@ -148,26 +180,31 @@ final readonly class OwnPixelStripper
                 break;
             }
             $start = $at;
-            $at += 1 + strcspn($html, self::SPACE . '/>=', $at + 1);
-            $style  = strtolower(substr($html, $start, $at - $start)) === 'style';
-            $equals = $at + strspn($html, self::SPACE, $at);
-            if ($equals >= $length || $html[$equals] !== '=') {
+            $at += 1 + strcspn($html, self::NAME_END, $at + 1);
+            $style = $at - $start === 5 && substr_compare($html, 'style', $start, 5, true) === 0;
+            // White space is only looked for when the next byte may be some (every SPACE byte is <= ' ').
+            $equals = ($html[$at] ?? '=') <= ' ' ? $at + strspn($html, self::SPACE, $at) : $at;
+            if (($html[$equals] ?? '') !== '=') {
                 continue;
             }
-            $quote = $equals + 1 + strspn($html, self::SPACE, $equals + 1);
-            if ($quote < $length && ($html[$quote] === '"' || $html[$quote] === "'")) {
-                $close = strpos($html, $html[$quote], $quote + 1);
-                $close = $close === false ? $length : $close;
-                $value = substr($html, $quote + 1, $close - $quote - 1);
-                $at    = min($close + 1, $length);
+            $quote = $equals + 1;
+            $quote += ($html[$quote] ?? '=') <= ' ' ? strspn($html, self::SPACE, $quote) : 0;
+            $mark = $html[$quote] ?? '';
+            if ($mark === '"' || $mark === "'") {
+                $close = strpos($html, $mark, $quote + 1);
+                $from  = $quote + 1;
+                $to    = $close === false ? $length : $close;
+                $at    = min($to + 1, $length);
             } else {
-                $valueLength = strcspn($html, self::SPACE . '>', $quote);
-                $value       = substr($html, $quote, $valueLength);
-                $at          = $quote + $valueLength;
+                $from = $quote;
+                $to   = $quote + strcspn($html, self::VALUE_END, $quote);
+                $at   = $to;
             }
-            if ($drop) {
+            // The cached positions are checked inline first: most values are skipped without a call.
+            if ($drop || ($next[0] >= $to && $next[1] >= $to) || !self::mayName($html, $lower, $needle, $from, $to, $next)) {
                 continue;
             }
+            $value = substr($html, $from, $to - $from);
             $value = str_contains($value, '&') ? html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8') : $value;
             if (!self::names($value, $needle, $style)) {
                 continue;
@@ -178,6 +215,9 @@ final readonly class OwnPixelStripper
         if ($drop) {
             return [$end, ''];
         }
+        if ($edits === [] && $tagEncoded >= $end && $tagNeedle >= $end) {
+            return [$end, null];
+        }
         $tag = substr($html, $open, $end - $open);
         foreach (array_reverse($edits) as [$from, $span, $replacement]) {
             $tag = substr($tag, 0, $from) . $replacement . substr($tag, $from + $span);
@@ -186,7 +226,31 @@ final readonly class OwnPixelStripper
         // goes as a whole.
         $text = str_contains($tag, '&') ? html_entity_decode($tag, ENT_QUOTES | ENT_HTML5, 'UTF-8') : $tag;
 
-        return [$end, self::contains($text, $needle) ? '' : $tag];
+        if (self::contains($text, $needle)) {
+            return [$end, ''];
+        }
+
+        return [$end, $edits === [] ? null : $tag];
+    }
+
+    /**
+     * Whether `$html` between `$from` and `$to` may name the pixel: it holds the needle (in `$lower`, the lower-cased
+     * HTML) or a character that may hide it ({@see ENCODED}). `$next` caches the next such character and the next
+     * needle at or after an earlier `$from`, so that the calls, made with a non-decreasing `$from`, read the input once.
+     *
+     * @param array{int, int} $next
+     */
+    private static function mayName(string $html, string $lower, string $needle, int $from, int $to, array &$next): bool
+    {
+        if ($next[0] < $from) {
+            $next[0] = $from + strcspn($html, self::ENCODED, $from);
+        }
+        if ($next[1] < $from) {
+            $at      = strpos($lower, $needle, $from);
+            $next[1] = $at === false ? PHP_INT_MAX : $at;
+        }
+
+        return $next[0] < $to || $next[1] < $to;
     }
 
     /**
@@ -211,7 +275,7 @@ final readonly class OwnPixelStripper
     {
         $length = strlen($html);
         $close  = $from;
-        while (($close = stripos($html, '</style', $close)) !== false && $close + 7 < $length && strspn($html, self::SPACE . '/>', $close + 7, 1) === 0) {
+        while (($close = stripos($html, '</style', $close)) !== false && $close + 7 < $length && strspn($html, self::TAG_NAME_END, $close + 7, 1) === 0) {
             $close += 7;
         }
         $close = $close === false ? $length : $close;

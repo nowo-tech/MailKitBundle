@@ -99,7 +99,8 @@ final class OwnPixelStripperTest extends TestCase
             yield 'a 1 MB "<a " tail without ">", jit ' . $jit => [$jit, $pixel . str_repeat('<a ', intdiv($mb, 3)) . $pixel];
             yield 'a 1 MB "<a " tail before a quote, jit ' . $jit => [$jit, str_repeat('<a ', intdiv($mb, 3)) . 'x=">"' . $pixel];
             yield 'an open quote over 1 MB, jit ' . $jit => [$jit, '<a x="' . str_repeat('<a y=', intdiv($mb, 5)) . '>' . $pixel];
-            yield '<img a=b …> with 1 MB of attributes, jit ' . $jit => [$jit, '<img ' . str_repeat('a=b ', intdiv($mb, 4)) . 'src="https://app.example.com/e/o/T.gif">' . str_repeat('<img a=b c=d>', intdiv($mb, 13)) . $pixel];
+            yield '<img a=b …> with 1 MB of attributes, jit ' . $jit => [$jit, '<img ' . str_repeat('a=b ', intdiv($mb, 4)) . 'src="https://app.example.com/e/o/T.gif">' . $pixel];
+            yield '1 MB of <img a=b c=d> tags, jit ' . $jit => [$jit, str_repeat('<img a=b c=d>', intdiv($mb, 13) + 1) . $pixel];
             yield '1 MB of unclosed style elements, jit ' . $jit => [$jit, str_repeat('<style>', intdiv($mb, 7)) . $pixel];
             yield '1 MB of unclosed url( in a style element, jit ' . $jit => [$jit, '<style>' . str_repeat('url(', intdiv($mb, 4)) . 'https://app.example.com/e/o/T.gif</style>' . $pixel];
             yield '1 MB of unclosed url( in a style attribute, jit ' . $jit => [$jit, '<p style="' . str_repeat('url(', intdiv($mb, 4)) . 'url(https://app.example.com/e/o/T.gif)">'];

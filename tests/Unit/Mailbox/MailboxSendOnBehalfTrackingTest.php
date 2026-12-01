@@ -209,7 +209,7 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
 
         // ZFX-L4: unbalanced host markup cannot swallow the signature.
         $this->decision = TrackingDecision::none();
-        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<div><p>Hi <b>there', template: null, writer: true));
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<div><p>Hi <b>there', writer: true, template: null));
         self::assertMatchesRegularExpression('~</div><p>Ana Ruiz, Support team</p>~', quoted_printable_decode($this->graph->mime['DRAFT-1']));
     }
 

@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.11.1](#to-2111)
 - [To 2.11.0](#to-2110)
 - [To 2.10.3](#to-2103)
   - [`--mailbox-profile` and the sweep / renew messages only accept inbound profiles](#--mailbox-profile-and-the-sweep--renew-messages-only-accept-inbound-profiles)
@@ -88,6 +89,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.11.1
+
+From **2.11.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 From **2.11.0** (no configuration change, no BC break):
 

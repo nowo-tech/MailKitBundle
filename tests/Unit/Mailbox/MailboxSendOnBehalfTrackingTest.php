@@ -1,0 +1,477 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nowo\MailKitBundle\Tests\Unit\Mailbox;
+
+use Closure;
+use Doctrine\DBAL\Exception;
+use InvalidArgumentException;
+use Nowo\MailKitBundle\Mailbox\Engine\MailboxSender;
+use Nowo\MailKitBundle\Mailbox\Engine\MailboxSendOptions;
+use Nowo\MailKitBundle\Mailbox\Engine\OutgoingExtras;
+use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
+use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
+use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
+use Nowo\MailKitBundle\Mailbox\Port\MailboxSignatureProviderInterface;
+use Nowo\MailKitBundle\Mailbox\Port\MailboxTrackingPolicyInterface;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxTrackingCandidate;
+use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
+use Nowo\MailKitBundle\Mailbox\Value\OutgoingKind;
+use Nowo\MailKitBundle\Mailbox\Value\OutgoingMailboxMail;
+use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
+use Nowo\MailKitBundle\Mailbox\Value\SyncedMessage;
+use Nowo\MailKitBundle\Sender\MailAddress;
+use Nowo\MailKitBundle\Tests\Support\HostTrackingPolicy;
+use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
+use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
+use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
+use Nowo\MailKitBundle\Tests\Support\ShortLinkRewriter;
+use Nowo\MailKitBundle\Tests\Support\TrackingStoreTrait;
+use Nowo\MailKitBundle\Tracking\ConfiguredTrackableLinkFilter;
+use Nowo\MailKitBundle\Tracking\CredentialLinkDetector;
+use Nowo\MailKitBundle\Tracking\EmailTracker;
+use Nowo\MailKitBundle\Tracking\HtmlLinkTracker;
+use Nowo\MailKitBundle\Tracking\Store\TrackingStore;
+use Nowo\MailKitBundle\Tracking\TrackingDecision;
+use Nowo\MailKitBundle\Tracking\TrackingTokenSigner;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use Symfony\Component\HttpClient\Response\MockResponse;
+
+use function hash;
+use function json_decode;
+use function json_encode;
+use function preg_match;
+use function quoted_printable_decode;
+use function str_repeat;
+
+use const JSON_THROW_ON_ERROR;
+use const JSON_UNESCAPED_SLASHES;
+use const JSON_UNESCAPED_UNICODE;
+
+/**
+ * 2.11.0 (D-20261129-15, Beacon spec 254 FR-022): a delegated-mailbox send written on the owner's behalf (writer
+ * recorded, signature hook, writer header, the writer on the sent copy, GDPR export / erasure) and the opt-in open /
+ * click tracking of mailbox sends (host policy, MailKit's tracker, one tracking row per key). SQLite with the fake Graph;
+ * fake tokens and a runtime-built tracking key only.
+ */
+final class MailboxSendOnBehalfTrackingTest extends TestCase
+{
+    use MailboxHarness;
+    use TrackingStoreTrait;
+
+    private const KEY = 'team-reply-000001';
+
+    private const HTML = '<html><body><p>Hello</p><a href="https://app.example.com/issues/7">Issue</a></body></html>';
+
+    private MailboxId $ana;
+
+    private TrackingStore $tracking;
+
+    private TrackingTokenSigner $signer;
+
+    private ShortLinkRewriter $rewriter;
+
+    /** @var list<MailboxTrackingCandidate> */
+    private array $asked = [];
+
+    private ?TrackingDecision $decision = null;
+
+    private ?string $signature = 'Ana Ruiz, Support team';
+
+    protected function setUp(): void
+    {
+        $this->harness(sendOptions: new MailboxSendOptions(staleClaimSeconds: 120));
+        $this->ana = new MailboxId('mbx-ana');
+        $this->ports->add(MemoryMailboxPorts::settings('mbx-ana', 'ana@example.com', ['inbox']));
+        $this->mailboxStore->insertMailbox($this->ana, MailboxProvider::Graph);
+        $this->graph->messages['orig-1'] = MailboxGraphFake::message('orig-1');
+        $this->tracking                  = $this->trackingStore(logger: $this->log);
+        $this->signer                    = new TrackingTokenSigner(str_repeat('t', 40));
+        $this->rewriter                  = new ShortLinkRewriter();
+        $this->decision                  = TrackingDecision::track('contact-7', 'org-1');
+        $this->sender                    = $this->sender();
+    }
+
+    public function testANewMessageOnBehalfIsSignedTrackedRecordedAndCarriesTheWriterOnItsSentCopy(): void
+    {
+        $mail = $this->mail(html: self::HTML, text: 'See https://app.example.com/issues/7');
+        $sent = $this->sender->send($this->ana, $mail);
+
+        self::assertSame(self::KEY, $sent->idempotencyKey);
+        self::assertNotNull($sent->trackingSendId);
+        self::assertSame($this->signer->sendIdFor("mbx-ana\n" . self::KEY), $sent->trackingSendId);
+        $stats = $this->tracking->find($sent->trackingSendId);
+        self::assertSame(['contact-7', 'org-1', 'crm_reply'], [$stats?->recipientId, $stats?->tenant, $stats?->templateId]);
+
+        self::assertCount(1, $this->asked);
+        self::assertSame(['mbx-ana', OutgoingKind::New, 'pedro@example.org', 'crm_reply', 'u-1'], [$this->asked[0]->mailbox->value, $this->asked[0]->kind, $this->asked[0]->recipient, $this->asked[0]->templateId, $this->asked[0]->onBehalfOf?->id]);
+
+        $mime = quoted_printable_decode($this->graph->mime['DRAFT-1']);
+        self::assertStringContainsString('From: ana@example.com', $mime, 'the From stays the mailbox');
+        self::assertStringNotContainsString('Sender:', $mime);
+        self::assertStringContainsString('X-Sent-On-Behalf-Of: Ana Ruiz', $mime);
+        self::assertStringContainsString('See https://app.example.com/s/', $mime, 'the text gets the tracking URL');
+        self::assertStringContainsString("\r\n\r\nAna Ruiz, Support team\r\n--", $mime, 'the text signature');
+        self::assertStringContainsString('<p>Ana Ruiz, Support team</p>', $mime, 'the HTML signature');
+        self::assertSame(1, preg_match('~<img src="https://app\.example\.com/e/o/([A-Za-z0-9_-]{48})\.gif"~', $mime, $m), 'the pixel survives (added after the sanitiser)');
+        self::assertSame($sent->trackingSendId, $this->signer->verify($m[1]));
+        self::assertStringNotContainsString('href="https://app.example.com/issues/7"', $mime, 'the link is rewritten');
+
+        // The writer is recorded and travels on the sent copy.
+        self::assertSame([], $this->drain());
+        $copy = $this->ports->stored['mbx-ana' . "\n" . 'DRAFT-1'];
+        self::assertSame(MessageOrigin::SentCopy, $copy->origin);
+        self::assertEquals(new OnBehalfOf('u-1', 'Ana Ruiz'), $copy->onBehalfOf);
+
+        // A replay answers the same receipt and stores no second tracking row.
+        $again = $this->sender->send($this->ana, $mail);
+        self::assertTrue($again->replayed);
+        self::assertSame($sent->trackingSendId, $again->trackingSendId);
+        self::assertSame(1, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'));
+
+        // GDPR: export, then erasure (idempotent); the copy delivered later no longer names the writer.
+        $export = $this->mailboxStore->exportWriter('u-1');
+        self::assertSame([['mailbox_id' => 'mbx-ana', 'idempotency_key' => self::KEY, 'name' => 'Ana Ruiz', 'recorded_at' => '2026-11-23T12:00:00+00:00', 'provider_message_id' => 'DRAFT-1']], $export);
+        self::assertSame([], $this->mailboxStore->exportWriter('U-1'), 'exact match');
+        self::assertSame(1, $this->mailboxStore->eraseWriter('u-1'));
+        self::assertSame(0, $this->mailboxStore->eraseWriter('u-1'));
+        self::assertNull($this->mailboxStore->writerOfSentMessage($this->ana, 'DRAFT-1'));
+    }
+
+    public function testAReplyOnBehalfSetsTheHeaderAtCreationAndTheTrackedBodyOnTheDraft(): void
+    {
+        $sent = $this->sender->send($this->ana, $this->mail(OutgoingKind::Reply, html: '<p>Thanks</p>', name: 'Zoë Núñez'));
+
+        $create = $this->graph->matching('/createReply', 'POST')[0];
+        $body   = json_decode($create['raw'], true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame([['name' => 'X-Sent-On-Behalf-Of', 'value' => '=?utf-8?Q?Zo=C3=AB_N=C3=BA=C3=B1ez?=']], $body['message']['internetMessageHeaders']);
+        $patch = $this->graph->patches['DRAFT-1'][0]['body'];
+        self::assertSame('html', $patch['contentType']);
+        self::assertStringContainsString('<p>Thanks</p><p>Ana Ruiz, Support team</p><img src="https://app.example.com/e/o/', $patch['content']);
+        self::assertNotNull($sent->trackingSendId);
+    }
+
+    public function testWithoutAHeaderNameAReplyOnBehalfCreatesItsDraftAsBefore(): void
+    {
+        $this->sender = $this->sender(header: null, policy: false, signatures: false);
+        $sent         = $this->sender->send($this->ana, $this->mail(OutgoingKind::Reply, html: '<p>Thanks</p>'));
+
+        self::assertSame('{}', $this->graph->matching('/createReply', 'POST')[0]['raw']);
+        self::assertSame('<p>Thanks</p>', $this->graph->patches['DRAFT-1'][0]['body']['content']);
+        self::assertNull($sent->trackingSendId);
+        self::assertSame(self::KEY, $sent->idempotencyKey);
+        self::assertSame([], $this->asked);
+        self::assertSame('mbx-ana', $this->mailboxStore->exportWriter('u-1')[0]['mailbox_id']);
+    }
+
+    public function testAMessageWithoutWriterIsNeitherSignedNorRecorded(): void
+    {
+        $this->decision = TrackingDecision::none();
+        $sent           = $this->sender->send($this->ana, $this->mail(html: self::HTML, writer: false));
+
+        $mime = quoted_printable_decode($this->graph->mime['DRAFT-1']);
+        self::assertStringNotContainsString('X-Sent-On-Behalf-Of', $mime);
+        self::assertStringNotContainsString('Support team', $mime);
+        self::assertStringContainsString('href="https://app.example.com/issues/7"', $mime);
+        self::assertNull($sent->trackingSendId);
+        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_writer'));
+        self::assertSame([], $this->drain());
+        self::assertNull($this->ports->stored['mbx-ana' . "\n" . 'DRAFT-1']->onBehalfOf);
+    }
+
+    public function testOnlyOneRecipientWithAnHtmlBodyAndAnAllowedTemplateReachesThePolicy(): void
+    {
+        $two = $this->sender->send($this->ana, $this->mail(html: self::HTML, cc: [new MailAddress('boss@example.org')]));
+        self::assertNull($two->trackingSendId);
+        $text = $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002'));
+        self::assertNull($text->trackingSendId);
+        $security = $this->sender->send($this->ana, $this->mail(key: 'team-reply-000003', html: self::HTML, template: 'password_reset'));
+        self::assertNull($security->trackingSendId);
+        self::assertSame([], $this->asked, 'the policy is never asked for these');
+        self::assertSame(0, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'));
+    }
+
+    public function testAFailingPolicyOrAMissingTrackerSendsUntracked(): void
+    {
+        $this->sender = $this->sender(policy: static fn (): TrackingDecision => throw new RuntimeException('policy down'));
+        $sent         = $this->sender->send($this->ana, $this->mail(html: self::HTML));
+        self::assertNull($sent->trackingSendId);
+        self::assertStringContainsString('href="https://app.example.com/issues/7"', quoted_printable_decode($this->graph->mime['DRAFT-1']));
+        self::assertTrue($this->log->has('Mail tracking policy failed'));
+
+        $this->sender = new MailboxSender($this->engine, $this->mailboxStore, $this->bus, new MailboxSendOptions(), $this->clock, $this->log, null, $this->policy());
+        self::assertNull($this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: self::HTML))->trackingSendId);
+    }
+
+    public function testARetryOfAReleasedKeyReusesItsTrackingRowAndADecisionChangeRemovesIt(): void
+    {
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => $method === 'POST' && $path === '/v1.0/me/messages'
+            ? MailboxGraphFake::json(['error' => ['code' => 'ErrorServerBusy']], 503)
+            : null;
+
+        try {
+            $this->sender->send($this->ana, $this->mail(html: self::HTML));
+            self::fail('Transient.');
+        } catch (MailboxProviderFailure) {
+        }
+        $id = $this->signer->sendIdFor("mbx-ana\n" . self::KEY);
+        self::assertNotNull($this->tracking->find($id), 'stored by the first attempt');
+        $this->graph->override = null;
+
+        $sent = $this->sender->send($this->ana, $this->mail(html: self::HTML));
+        self::assertSame($id, $sent->trackingSendId);
+        self::assertSame(1, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'));
+        self::assertCount(2, $this->asked);
+
+        // Another key: tracked by its first attempt, then the policy says no on the retry: the row goes.
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => $method === 'POST' && $path === '/v1.0/me/messages'
+            ? MailboxGraphFake::json(['error' => ['code' => 'ErrorServerBusy']], 503)
+            : null;
+
+        try {
+            $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: self::HTML));
+            self::fail('Transient.');
+        } catch (MailboxProviderFailure) {
+        }
+        $other = $this->signer->sendIdFor("mbx-ana\nteam-reply-000002");
+        self::assertNotNull($this->tracking->find($other));
+        $this->graph->override = null;
+        $this->decision        = TrackingDecision::none();
+        self::assertNull($this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: self::HTML))->trackingSendId);
+        self::assertNull($this->tracking->find($other));
+    }
+
+    public function testThePixelOnlyDecisionKeepsTheTextAndTheLinks(): void
+    {
+        $this->decision = TrackingDecision::track('contact-7', null, true, false);
+        $sent           = $this->sender->send($this->ana, $this->mail(html: self::HTML, text: 'See https://app.example.com/issues/7'));
+        $mime           = quoted_printable_decode($this->graph->mime['DRAFT-1']);
+        self::assertNotNull($sent->trackingSendId);
+        self::assertStringContainsString('See https://app.example.com/issues/7', $mime);
+        self::assertStringContainsString('href="https://app.example.com/issues/7"', $mime);
+        self::assertStringContainsString('<img src="https://app.example.com/e/o/', $mime);
+    }
+
+    public function testTheSignatureHookIsValidatedBeforeTheClaim(): void
+    {
+        $this->signature = "Ana\r\nSupport <team> & co";
+        $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>', text: '', writer: true));
+        $mime = quoted_printable_decode($this->graph->mime['DRAFT-1']);
+        self::assertStringContainsString("Ana\r\nSupport <team> & co", $mime, 'the text is the signature alone');
+        self::assertMatchesRegularExpression('~<p>Ana<br\s*/?>\s*Support &lt;team&gt; &amp; co</p>~', $mime);
+
+        $this->signature = null;
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<p>Hi</p>'));
+        self::assertStringNotContainsString('Support', quoted_printable_decode($this->graph->mime['DRAFT-2']));
+
+        foreach (["bad\0signature", str_repeat('s', 1001), ''] as $bad) {
+            $this->signature = $bad;
+
+            try {
+                $this->sender->send($this->ana, $this->mail(key: 'team-reply-000003', html: '<p>Hi</p>'));
+                self::fail('Refused.');
+            } catch (InvalidArgumentException $e) {
+                self::assertStringContainsString('signature provider', $e->getMessage());
+            }
+        }
+        self::assertNull($this->mailboxStore->sendRow($this->ana, 'team-reply-000003'), 'nothing was claimed');
+    }
+
+    public function testWithoutTheWriterTableSendsOnBehalfFailBeforeTheProviderAndEverythingElseKeepsWorking(): void
+    {
+        $this->mailboxConnection->executeStatement('DROP TABLE mail_kit_mailbox_send_writer');
+        $sent = $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>', writer: false));
+        self::assertSame([], $this->drain());
+        self::assertNull($this->ports->stored['mbx-ana' . "\n" . 'DRAFT-1']->onBehalfOf);
+        self::assertFalse($sent->replayed);
+
+        try {
+            $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<p>Hi</p>'));
+            self::fail('No table.');
+        } catch (Exception $e) {
+        }
+        self::assertSame('released', $this->mailboxStore->sendRow($this->ana, 'team-reply-000002')['status']->value ?? null);
+        self::assertSame(['DRAFT-1'], $this->graph->drafts, 'nothing reached the provider');
+
+        self::assertSame(0, $this->mailboxStore->eraseWriter('u-1'));
+        self::assertSame([], $this->mailboxStore->exportWriter('u-1'));
+        self::assertSame(2, $this->mailboxStore->purgeSends($this->clock->now()->getTimestamp() + 1));
+        self::assertGreaterThan(0, $this->mailboxStore->deleteMailbox($this->ana));
+        self::assertStringContainsString('mail_kit_mailbox_send_writer', $this->mailboxStore->missingTablesSql()[0], 'the schema command creates it');
+    }
+
+    public function testPurgeAndDisconnectDeleteTheWriters(): void
+    {
+        $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>'));
+        $this->mailboxConnection->insert('mail_kit_mailbox_send_writer', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => 'orphan-key-000001', 'writer_id' => 'u-2', 'writer_name' => 'Old', 'recorded_at' => 1]);
+        self::assertSame(1, $this->mailboxStore->purgeSends($this->clock->now()->getTimestamp() + 1));
+        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_writer'));
+
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<p>Hi</p>'));
+        self::assertSame(1, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_writer'));
+        $this->mailboxStore->deleteMailbox($this->ana);
+        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_writer'));
+    }
+
+    public function testAnUnreadableStoredWriterIsIgnoredOnTheSentCopy(): void
+    {
+        $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>'));
+        $this->mailboxConnection->executeStatement("UPDATE mail_kit_mailbox_send_writer SET writer_name = ' padded '");
+        self::assertNull($this->mailboxStore->writerOfSentMessage($this->ana, 'DRAFT-1'));
+        self::assertNull($this->mailboxStore->writerOfSentMessage($this->ana, 'DRAFT-9'));
+        self::assertSame([], $this->drain());
+        self::assertNull($this->ports->stored['mbx-ana' . "\n" . 'DRAFT-1']->onBehalfOf);
+    }
+
+    public function testValueObjectsAndTheUnchangedFingerprint(): void
+    {
+        foreach ([['', 'Ana'], [' u', 'Ana'], ['u', ''], ['u', "Ana\nRuiz"], [str_repeat('i', 129), 'Ana'], ['u', str_repeat('n', 121)], ["\xC3", 'Ana']] as [$id, $name]) {
+            try {
+                new OnBehalfOf($id, $name);
+                self::fail('Refused: ' . $id . '/' . $name);
+            } catch (InvalidArgumentException) {
+            }
+        }
+        self::assertSame('u-1', OnBehalfOf::validId('u-1'));
+
+        $plain = $this->mail(html: '<p>x</p>', writer: false);
+        $old   = hash('sha256', json_encode([
+            'new', null, [['pedro@example.org', 'Pedro']], [], [], 'Plan', hash('sha256', 'Hello'), hash('sha256', '<p>x</p>'), [],
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+        self::assertSame($old, $plain->fingerprint(), 'a message without writer or template keeps its 2.10 fingerprint');
+        self::assertNotSame($plain->fingerprint(), $this->mail(html: '<p>x</p>', writer: false, template: 'a')->fingerprint());
+        self::assertNotSame($this->mail(html: '<p>x</p>')->fingerprint(), $this->mail(html: '<p>x</p>', name: 'Other')->fingerprint());
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('template id');
+        $this->mail(template: "bad\ntemplate");
+    }
+
+    public function testExtrasHeaderAndSyncedMessageCopy(): void
+    {
+        self::assertNull((new OutgoingExtras('<p>x</p>'))->header());
+        self::assertNull((new OutgoingExtras(null, 'Bad Header', 'Ana'))->header());
+        self::assertSame(['name' => 'X-Writer', 'value' => 'Ana'], (new OutgoingExtras(null, 'X-Writer', 'Ana'))->header());
+
+        $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>'));
+        self::assertSame([], $this->drain());
+        $copy = $this->ports->stored['mbx-ana' . "\n" . 'DRAFT-1'];
+        self::assertInstanceOf(SyncedMessage::class, $copy);
+        $plain = $copy->withOnBehalfOf(null);
+        self::assertNull($plain->onBehalfOf);
+        self::assertSame([$copy->id, $copy->subject, $copy->text, $copy->origin], [$plain->id, $plain->subject, $plain->text, $plain->origin]);
+    }
+
+    /**
+     * @param (Closure(MailboxTrackingCandidate): TrackingDecision)|false|null $policy false = none
+     */
+    private function sender(?string $header = 'X-Sent-On-Behalf-Of', Closure|false|null $policy = null, bool $signatures = true): MailboxSender
+    {
+        $tracker = new EmailTracker(
+            new HostTrackingPolicy(),
+            $this->rewriter,
+            new ConfiguredTrackableLinkFilter(['app.example.com']),
+            new CredentialLinkDetector(),
+            $this->signer,
+            $this->tracking,
+            new HtmlLinkTracker(),
+            'https://app.example.com',
+            logger: $this->log,
+            pathPrefix: '/e/o',
+        );
+
+        return new MailboxSender(
+            $this->engine,
+            $this->mailboxStore,
+            $this->bus,
+            new MailboxSendOptions(staleClaimSeconds: 120),
+            $this->clock,
+            $this->log,
+            $tracker,
+            $policy === false ? null : $this->policy($policy),
+            new MailHtmlSanitizer(RemoteImages::Dropped),
+            $signatures ? $this->signatures() : null,
+            $header,
+        );
+    }
+
+    /**
+     * @param (Closure(MailboxTrackingCandidate): TrackingDecision)|null $decide
+     */
+    private function policy(?Closure $decide = null): MailboxTrackingPolicyInterface
+    {
+        return new class($this, $decide) implements MailboxTrackingPolicyInterface {
+            public function __construct(
+                private MailboxSendOnBehalfTrackingTest $test,
+                private ?Closure $decide,
+            ) {
+            }
+
+            public function decide(MailboxTrackingCandidate $candidate): TrackingDecision
+            {
+                return $this->decide instanceof Closure ? ($this->decide)($candidate) : $this->test->decided($candidate);
+            }
+        };
+    }
+
+    /**
+     * Records the candidate and answers the current decision (called by the anonymous policy).
+     */
+    public function decided(MailboxTrackingCandidate $candidate): TrackingDecision
+    {
+        $this->asked[] = $candidate;
+
+        return $this->decision ?? TrackingDecision::none();
+    }
+
+    /**
+     * The current signature (called by the anonymous provider).
+     */
+    public function signatureOf(MailboxId $mailbox, OnBehalfOf $writer): ?string
+    {
+        self::assertSame('mbx-ana', $mailbox->value);
+
+        return $this->signature;
+    }
+
+    private function signatures(): MailboxSignatureProviderInterface
+    {
+        return new class($this) implements MailboxSignatureProviderInterface {
+            public function __construct(
+                private MailboxSendOnBehalfTrackingTest $test,
+            ) {
+            }
+
+            public function signatureFor(MailboxId $mailbox, OnBehalfOf $writer): ?string
+            {
+                return $this->test->signatureOf($mailbox, $writer);
+            }
+        };
+    }
+
+    /**
+     * @param list<MailAddress> $cc
+     */
+    private function mail(OutgoingKind $kind = OutgoingKind::New, string $key = self::KEY, ?string $html = null, string $text = 'Hello', array $cc = [], bool $writer = true, string $name = 'Ana Ruiz', ?string $template = 'crm_reply'): OutgoingMailboxMail
+    {
+        return new OutgoingMailboxMail(
+            $kind,
+            $kind === OutgoingKind::New ? null : new ProviderMessageId('orig-1'),
+            [new MailAddress('Pedro@Example.org', 'Pedro')],
+            $cc,
+            [],
+            $kind === OutgoingKind::New ? 'Plan' : null,
+            $text,
+            $html,
+            [],
+            $key,
+            $writer ? new OnBehalfOf('u-1', $name) : null,
+            $writer || $template !== 'crm_reply' ? $template : null,
+        );
+    }
+}

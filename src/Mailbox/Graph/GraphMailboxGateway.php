@@ -26,6 +26,7 @@ use Nowo\MailKitBundle\Mailbox\Engine\DraftState;
 use Nowo\MailKitBundle\Mailbox\Engine\FetchedMessage;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxGatewayInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSession;
+use Nowo\MailKitBundle\Mailbox\Engine\OutgoingExtras;
 use Nowo\MailKitBundle\Mailbox\Engine\ProviderAccount;
 use Nowo\MailKitBundle\Mailbox\Engine\RemoteSubscription;
 use Nowo\MailKitBundle\Mailbox\Engine\SubmitTokenRejected;
@@ -72,6 +73,7 @@ use function is_bool;
 use function is_numeric;
 use function is_resource;
 use function is_string;
+use function json_encode;
 use function max;
 use function mb_substr;
 use function min;
@@ -88,6 +90,8 @@ use function strtolower;
 use function trim;
 
 use const FILEINFO_MIME_TYPE;
+use const JSON_THROW_ON_ERROR;
+use const JSON_UNESCAPED_SLASHES;
 use const PHP_URL_PATH;
 
 /**
@@ -546,13 +550,13 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
     /**
      * {@inheritDoc}
      */
-    public function createDraft(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId): DraftRef
+    public function createDraft(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId, ?OutgoingExtras $extras = null): DraftRef
     {
         $prefer = ['Prefer' => 'IdType="ImmutableId"'];
         if (!$mail->inResponseTo instanceof ProviderMessageId) {
             $answer = $this->call($session, 'POST', '/me/messages', [
                 'headers' => ['Content-Type' => 'text/plain'] + $prefer,
-                'body'    => base64_encode($this->mime($session, $mail, $messageId)),
+                'body'    => base64_encode($this->mime($session, $mail, $messageId, $extras)),
             ], [201], 'create_draft', $this->maxMessageBytes);
         } else {
             $action = match ($mail->kind) {
@@ -560,10 +564,12 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
                 OutgoingKind::ReplyAll => 'createReplyAll',
                 default                => 'createForward',
             };
-            // The draft carries the original's quoted body (and, for a forward, its attachments' metadata).
+            // The draft carries the original's quoted body (and, for a forward, its attachments' metadata). Custom
+            // internet message headers can only be set when the item is created (2.11.0, writer header).
+            $header = $extras?->header();
             $answer = $this->call($session, 'POST', '/me/messages/' . rawurlencode($mail->inResponseTo->value) . '/' . $action, [
                 'headers' => ['Content-Type' => 'application/json'] + $prefer,
-                'body'    => '{}',
+                'body'    => $header !== null ? json_encode(['message' => ['internetMessageHeaders' => [$header]]], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES) : '{}',
             ], [201], 'create_draft', $this->maxMessageBytes);
         }
         $id = is_string($answer['id'] ?? null) ? $answer['id'] : '';
@@ -579,7 +585,7 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
     /**
      * {@inheritDoc}
      */
-    public function updateDraft(MailboxSession $session, DraftRef $draft, OutgoingMailboxMail $mail): void
+    public function updateDraft(MailboxSession $session, DraftRef $draft, OutgoingMailboxMail $mail, ?OutgoingExtras $extras = null): void
     {
         if ($mail->kind === OutgoingKind::New) {
             // The MIME draft carries To, Cc, subject and bodies; MIME never carries Bcc.
@@ -594,7 +600,7 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
             'toRecipients'  => $this->recipientsJson($mail->to),
             'ccRecipients'  => $this->recipientsJson($mail->cc),
             'bccRecipients' => $this->recipientsJson($mail->bcc),
-            'body'          => $mail->html !== null ? ['contentType' => 'html', 'content' => $this->outgoing->sanitize($mail->html)] : ['contentType' => 'text', 'content' => $mail->text],
+            'body'          => $mail->html !== null ? ['contentType' => 'html', 'content' => $extras->html ?? $this->outgoing->sanitize($mail->html)] : ['contentType' => 'text', 'content' => $mail->text],
         ];
         if ($mail->subject !== null) {
             $patch['subject'] = $mail->subject;
@@ -670,7 +676,7 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
      * The MIME of a new message from the mailbox's own address (the 1.8 rules: Symfony Mime builds every header from
      * validated values; Bcc is never in the MIME).
      */
-    private function mime(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId): string
+    private function mime(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId, ?OutgoingExtras $extras): string
     {
         try {
             $email = (new Email())->from(new Address((string) $session->address))->subject((string) $mail->subject)->text($mail->text);
@@ -681,9 +687,12 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
                 $email->addCc(new Address($recipient->email, $recipient->name ?? ''));
             }
             if ($mail->html !== null) {
-                $email->html($this->outgoing->sanitize($mail->html));
+                $email->html($extras->html ?? $this->outgoing->sanitize($mail->html));
             }
             $email->getHeaders()->addIdHeader('Message-ID', $messageId);
+            if ($extras?->header() !== null) {
+                $email->getHeaders()->addTextHeader((string) $extras->headerName, (string) $extras->headerValue);
+            }
             if ($mail->to === [] && $mail->cc === []) {
                 // Bcc-only: Mime renders no message without a To, Cc or Bcc header; toString() strips the Bcc again.
                 $email->addBcc(new Address($mail->bcc[0]->email));

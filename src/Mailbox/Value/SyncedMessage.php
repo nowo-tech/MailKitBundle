@@ -43,6 +43,9 @@ final readonly class SyncedMessage
      * @param string|null $listId List-Id without angle brackets, or null
      * @param list<AttachmentRef> $attachments
      * @param bool $oversized over `limits.max_message_bytes`: no body, headers or attachments were read
+     * @param OnBehalfOf|null $onBehalfOf 2.11.0: the writer recorded with the send, on a {@see MessageOrigin::SentCopy}
+     *                                    only (null for every other message, and once the send row was purged or the
+     *                                    writer erased)
      */
     public function __construct(
         public MailboxId $mailbox,
@@ -73,6 +76,45 @@ final readonly class SyncedMessage
         public AuthenticationResults $authentication,
         public bool $oversized,
         public MessageOrigin $origin,
+        public ?OnBehalfOf $onBehalfOf = null,
     ) {
+    }
+
+    /**
+     * The same message with the writer of its send (2.11.0, sent copy only).
+     */
+    public function withOnBehalfOf(?OnBehalfOf $onBehalfOf): self
+    {
+        return new self(
+            $this->mailbox,
+            $this->provider,
+            $this->folder,
+            $this->id,
+            $this->providerThreadId,
+            $this->threadKey,
+            $this->internetMessageId,
+            $this->inReplyTo,
+            $this->references,
+            $this->from,
+            $this->sender,
+            $this->replyTo,
+            $this->to,
+            $this->cc,
+            $this->bcc,
+            $this->subject,
+            $this->snippet,
+            $this->text,
+            $this->html,
+            $this->remoteImagesBlocked,
+            $this->receivedAt,
+            $this->sentAt,
+            $this->fromMailbox,
+            $this->listId,
+            $this->attachments,
+            $this->authentication,
+            $this->oversized,
+            $this->origin,
+            $onBehalfOf,
+        );
     }
 }

@@ -11,6 +11,7 @@ use Nowo\MailKitBundle\Mailbox\Engine\DraftState;
 use Nowo\MailKitBundle\Mailbox\Engine\FetchedMessage;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxGatewayInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSession;
+use Nowo\MailKitBundle\Mailbox\Engine\OutgoingExtras;
 use Nowo\MailKitBundle\Mailbox\Engine\PreparedMessage;
 use Nowo\MailKitBundle\Mailbox\Engine\ProviderAccount;
 use Nowo\MailKitBundle\Mailbox\Engine\RemoteSubscription;
@@ -158,7 +159,7 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
     /**
      * {@inheritDoc}
      */
-    public function prepare(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId): PreparedMessage
+    public function prepare(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId, ?OutgoingExtras $extras = null): PreparedMessage
     {
         if ($mail->kind !== OutgoingKind::New) {
             throw $this->sendOnly('reply or forward');
@@ -178,7 +179,7 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
                 $email->addCc(new Address($recipient->email, $recipient->name ?? ''));
             }
             if ($mail->html !== null) {
-                $email->html($this->outgoing->sanitize($mail->html));
+                $email->html($extras->html ?? $this->outgoing->sanitize($mail->html));
             }
             foreach ($mail->attachments as $attachment) {
                 $handle    = $attachment->open();
@@ -186,6 +187,9 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
                 $email->addPart($this->part($attachment, $handle));
             }
             $email->getHeaders()->addIdHeader('Message-ID', $messageId);
+            if ($extras?->header() !== null) {
+                $email->getHeaders()->addTextHeader((string) $extras->headerName, (string) $extras->headerValue);
+            }
             if ($mail->to === [] && $mail->cc === []) {
                 // Bcc-only: Mime renders no message without a To, Cc or Bcc header; toString() strips the Bcc again.
                 $email->addBcc(new Address($mail->bcc[0]->email));
@@ -344,7 +348,7 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
     /**
      * {@inheritDoc}
      */
-    public function createDraft(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId): DraftRef
+    public function createDraft(MailboxSession $session, OutgoingMailboxMail $mail, string $messageId, ?OutgoingExtras $extras = null): DraftRef
     {
         throw $this->sendOnly('draft');
     }
@@ -352,7 +356,7 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
     /**
      * {@inheritDoc}
      */
-    public function updateDraft(MailboxSession $session, DraftRef $draft, OutgoingMailboxMail $mail): void
+    public function updateDraft(MailboxSession $session, DraftRef $draft, OutgoingMailboxMail $mail, ?OutgoingExtras $extras = null): void
     {
         throw $this->sendOnly('draft');
     }

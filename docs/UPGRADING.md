@@ -88,6 +88,35 @@
 
 ## Unreleased
 
+Target **2.11.0**, from **2.10.3**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No BC break. One **new table** when `mailboxes.enabled: true`: `mail_kit_mailbox_send_writer` (writers of sends made on
+the owner's behalf). Create it before you pass `OutgoingMailboxMail::$onBehalfOf`:
+
+- with the Doctrine ORM: `bin/console doctrine:migrations:diff` (or `doctrine:schema:update --dump-sql`) picks it up;
+- without it: `bin/console nowo:mail-kit:mailbox:schema --force` creates the missing table.
+
+Until it exists, a send that names a writer fails before anything reaches the provider (its key is released; retry with
+the same key once the table exists). Everything else (sends without a writer, purge, disconnect, the GDPR port) works
+without the table. `nowo:migrations:check-key-collations` (MigrationsKit) reports its three key columns.
+
+New, all optional (see [USAGE — Sending on behalf, signature and tracking](USAGE.md#sending-on-behalf-signature-and-tracking-2110)):
+
+- `OutgoingMailboxMail` gains two optional trailing constructor arguments, `onBehalfOf` and `templateId`.
+- `SentMessage` gains `idempotencyKey` and `trackingSendId` (optional trailing constructor arguments; code that builds a
+  `SentMessage` keeps working). `send()` keeps its signature and return type: `SentMessage::$id` already is the provider
+  message id of the sent item.
+- `SyncedMessage` gains `onBehalfOf` (optional trailing argument) and `withOnBehalfOf()`.
+- New config keys `mailboxes.tracking_policy`, `mailboxes.signature_provider` (service ids) and
+  `mailboxes.send.on_behalf_header` (default null). `mailboxes.tracking_policy` needs `tracking.enabled: true`.
+- For code that used internal classes: `MailboxGatewayInterface::createDraft()` / `updateDraft()` and
+  `SendOnlyMailboxGatewayInterface::prepare()` take an optional trailing `?OutgoingExtras $extras`; `MailboxSender` takes
+  five optional trailing constructor arguments; `MailKitExactKeyColumns` declares three more columns.
+
 ## To 2.10.3
 
 From **2.10.2**:

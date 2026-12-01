@@ -45,6 +45,8 @@ final readonly class TrackingTokenSigner
 
     private const DOMAIN = 'nowo_mail_kit.tracking.open.v1';
 
+    private const SEND_ID_DOMAIN = 'nowo_mail_kit.tracking.mailbox_send.v1';
+
     private const DUMMY = "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
 
     /** @var non-empty-list<string> */
@@ -120,6 +122,15 @@ final readonly class TrackingTokenSigner
     public static function newSendId(): string
     {
         return bin2hex(random_bytes(16));
+    }
+
+    /**
+     * A send id derived from `$context` under the current key (2.11.0, delegated-mailbox sends: the mailbox id and the
+     * idempotency key), so every attempt of one key names the same tracking row; not guessable without the secret.
+     */
+    public function sendIdFor(string $context): string
+    {
+        return bin2hex(substr(hash_hmac('sha256', self::SEND_ID_DOMAIN . "\n" . $context, $this->keys[0], true), 0, 16));
     }
 
     /**

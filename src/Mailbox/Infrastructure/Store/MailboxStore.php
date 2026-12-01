@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Infrastructure\Store;
 
+use DateTimeImmutable;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
@@ -13,10 +14,12 @@ use InvalidArgumentException;
 use Nowo\MailKitBundle\Concurrency\SavepointWrites;
 use Nowo\MailKitBundle\Doctrine\ExactCollation;
 use Nowo\MailKitBundle\Mailbox\Engine\SendState;
+use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
 use Nowo\TransactionDoctrine\DoctrineTransactionRunner;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
@@ -35,6 +38,8 @@ use function is_string;
 use function strlen;
 use function substr;
 
+use const DATE_ATOM;
+
 /**
  * Sync state of the delegated mailboxes (2.5.0, design section 16), through DBAL on the configured connection
  * (resolved per call; never the host's entity manager, never a flush):
@@ -45,15 +50,18 @@ use function substr;
  * - `<prefix>mail_kit_mailbox_subscription`: change-notification subscriptions per folder with the **SHA-256 of the
  *   client state** only;
  * - `<prefix>mail_kit_mailbox_send` (2.5.0 part 2): one row per idempotency key of a send ({@see SendState}), with the
- *   SHA-256 of the message description, the claim token of the current holder and the provider ids once known.
+ *   SHA-256 of the message description, the claim token of the current holder and the provider ids once known;
+ * - `<prefix>mail_kit_mailbox_send_writer` (2.11.0): the writer of a send made on the owner's behalf (host user id and
+ *   display name, `OutgoingMailboxMail::$onBehalfOf`), deleted with its send row; only written when a send names a
+ *   writer (GDPR: {@see MailboxWriterPersonalDataInterface}).
  *
- * No table holds an address, a subject, a body, a token or a recipient. Every state change is one conditional
+ * No table holds an address, a subject, a body, a token or a recipient (the writer table holds the writer's id and name). Every state change is one conditional
  * statement (REQ-RUNTIME-003): first rows are inserted with a caught duplicate key, status transitions and the lease
  * are conditional updates, the cursor advances by compare-and-set on its version and the lease owner. Inside an open
  * host transaction each statement runs in a savepoint ({@see SavepointWrites}); multi-statement swaps run through
  * transaction-doctrine. Times are UNIX seconds (BIGINT).
  */
-final class MailboxStore
+final class MailboxStore implements MailboxWriterPersonalDataInterface
 {
     /** Unprefixed table names. */
     public const MAILBOX_TABLE = 'mail_kit_mailbox';
@@ -63,6 +71,9 @@ final class MailboxStore
     public const SUBSCRIPTION_TABLE = 'mail_kit_mailbox_subscription';
 
     public const SEND_TABLE = 'mail_kit_mailbox_send';
+
+    /** 2.11.0: writers of sends made on the owner's behalf. */
+    public const WRITER_TABLE = 'mail_kit_mailbox_send_writer';
 
     /** Width of the cursor's `sync_error` column since 2.10.1: the longest folder sync error stored. */
     public const SYNC_ERROR_LENGTH = 128;
@@ -118,6 +129,14 @@ final class MailboxStore
     public function sendTable(): string
     {
         return $this->tablePrefix . self::SEND_TABLE;
+    }
+
+    /**
+     * Prefixed name of the writer table (2.11.0).
+     */
+    public function writerTable(): string
+    {
+        return $this->tablePrefix . self::WRITER_TABLE;
     }
 
     /**
@@ -493,6 +512,87 @@ final class MailboxStore
     }
 
     /**
+     * Records the writer of a send (2.11.0) once: a caught duplicate key keeps the first row (every attempt of one key
+     * has the same writer, the fingerprint covers it).
+     */
+    public function recordWriter(MailboxId $mailbox, string $key, OnBehalfOf $writer): void
+    {
+        SavepointWrites::insertOnce($this->connection(), self::SAVEPOINT, $this->writerTable(), [
+            'mailbox_id'      => $mailbox->value,
+            'idempotency_key' => $key,
+            'writer_id'       => $writer->id,
+            'writer_name'     => $writer->name,
+            'recorded_at'     => $this->now(),
+        ]);
+    }
+
+    /**
+     * The writer recorded for the `sent` send of this mailbox with this provider message id (2.11.0, the sent copy), or
+     * null (none recorded, the table does not exist, or the row is gone).
+     */
+    public function writerOfSentMessage(MailboxId $mailbox, string $providerMessageId): ?OnBehalfOf
+    {
+        if (!$this->writerTableExists()) {
+            return null;
+        }
+        $writer = $this->writerTable();
+        $send   = $this->sendTable();
+        $row    = $this->connection()->fetchAssociative(
+            'SELECT ' . $writer . '.writer_id, ' . $writer . '.writer_name FROM ' . $writer . ' INNER JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key WHERE ' . $send . '.mailbox_id = ? AND ' . $send . '.provider_message_id = ? AND ' . $send . '.status = ?',
+            [$mailbox->value, $providerMessageId, SendState::Sent->value],
+        );
+        if ($row === false || !is_string($row['writer_id'] ?? null) || !is_string($row['writer_name'] ?? null)) {
+            return null;
+        }
+
+        try {
+            return new OnBehalfOf($row['writer_id'], $row['writer_name']);
+        } catch (InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function eraseWriter(string $writerId): int
+    {
+        $writerId = OnBehalfOf::validId($writerId);
+        if (!$this->writerTableExists()) {
+            return 0;
+        }
+        $deleted = 0;
+        foreach ($this->writerRows($writerId) as $row) {
+            $deleted += $this->write('DELETE FROM ' . $this->writerTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND writer_id = ?', [$row['mailbox_id'], $row['idempotency_key'], $writerId]);
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function exportWriter(string $writerId): array
+    {
+        $writerId = OnBehalfOf::validId($writerId);
+        if (!$this->writerTableExists()) {
+            return [];
+        }
+        $rows = [];
+        foreach ($this->writerRows($writerId) as $row) {
+            $rows[] = [
+                'mailbox_id'          => $row['mailbox_id'],
+                'idempotency_key'     => $row['idempotency_key'],
+                'name'                => $row['name'],
+                'recorded_at'         => (new DateTimeImmutable('@' . $row['recorded_at']))->format(DATE_ATOM),
+                'provider_message_id' => $row['provider_message_id'],
+            ];
+        }
+
+        return $rows;
+    }
+
+    /**
      * The send row of a key, or null.
      *
      * @return array{status: SendState, token: string, payload_hash: string, message_id: string|null, internet_message_id: string, thread_id: string|null, reason: string|null, attempts: int, updated_at: int, sent_at: int|null}|null
@@ -651,6 +751,12 @@ final class MailboxStore
                 $deleted += $this->write('DELETE FROM ' . $this->sendTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND updated_at < ? AND status IN (' . $in . ')' . $keep, [$row['mailbox_id'], $row['idempotency_key'], $before, ...$settled, ...$keepArgs]);
             }
         } while (count($rows) === $batch);
+        if ($this->writerTableExists()) {
+            // 2.11.0: writers whose send row is gone (purged above, or by an earlier run).
+            $writer = $this->writerTable();
+            $send   = $this->sendTable();
+            $this->write('DELETE FROM ' . $writer . ' WHERE recorded_at < ? AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key)', [$before]);
+        }
 
         return $deleted;
     }
@@ -667,6 +773,10 @@ final class MailboxStore
         DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, &$deleted): void {
             $deleted = 0;
             foreach ($this->tables() as $table) {
+                if ($table === $this->writerTable() && !$this->writerTableExists()) {
+                    // 2.11.0: a host that never sends on behalf may not have created it.
+                    continue;
+                }
                 $deleted += (int) $connection->executeStatement('DELETE FROM ' . $table . ' WHERE mailbox_id = ?', [$mailbox->value]);
             }
         });
@@ -739,6 +849,16 @@ final class MailboxStore
             $table->addIndex(['updated_at'], $this->tablePrefix . 'idx_mail_kit_mailbox_send_updated');
             $table->addIndex(['mailbox_id', 'provider_message_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_send_message');
         }
+        if (!$schema->hasTable($this->writerTable())) {
+            $table = $schema->createTable($this->writerTable());
+            $table->addColumn('mailbox_id', 'string', ['length' => 128] + $exact);
+            $table->addColumn('idempotency_key', 'string', ['length' => 128] + $exact);
+            $table->addColumn('writer_id', 'string', ['length' => OnBehalfOf::MAX_ID] + $exact);
+            $table->addColumn('writer_name', 'string', ['length' => OnBehalfOf::MAX_NAME]);
+            $table->addColumn('recorded_at', 'bigint');
+            $table->setPrimaryKey(['mailbox_id', 'idempotency_key']);
+            $table->addIndex(['writer_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_writer');
+        }
     }
 
     /**
@@ -795,7 +915,44 @@ final class MailboxStore
      */
     private function tables(): array
     {
-        return [$this->sendTable(), $this->subscriptionTable(), $this->cursorTable(), $this->mailboxTable()];
+        return [$this->writerTable(), $this->sendTable(), $this->subscriptionTable(), $this->cursorTable(), $this->mailboxTable()];
+    }
+
+    /**
+     * True when the writer table exists (2.11.0; asked per call, never memoised: worker mode).
+     */
+    private function writerTableExists(): bool
+    {
+        return $this->connection()->createSchemaManager()->tablesExist([$this->writerTable()]);
+    }
+
+    /**
+     * The writer's rows, oldest first, with the provider id of their send; exact match re-checked in PHP (case /
+     * accent-insensitive collations).
+     *
+     * @return list<array{mailbox_id: string, idempotency_key: string, name: string, recorded_at: int, provider_message_id: string|null}>
+     */
+    private function writerRows(string $writerId): array
+    {
+        $writer = $this->writerTable();
+        $send   = $this->sendTable();
+        $rows   = [];
+        foreach ($this->connection()->fetchAllAssociative(
+            'SELECT ' . $writer . '.mailbox_id, ' . $writer . '.idempotency_key, ' . $writer . '.writer_id, ' . $writer . '.writer_name, ' . $writer . '.recorded_at, ' . $send . '.provider_message_id FROM ' . $writer . ' LEFT JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key WHERE ' . $writer . '.writer_id = ? ORDER BY ' . $writer . '.recorded_at, ' . $writer . '.idempotency_key',
+            [$writerId],
+        ) as $row) {
+            if ($row['writer_id'] === $writerId) {
+                $rows[] = [
+                    'mailbox_id'          => (string) $row['mailbox_id'],
+                    'idempotency_key'     => (string) $row['idempotency_key'],
+                    'name'                => (string) $row['writer_name'],
+                    'recorded_at'         => (int) $row['recorded_at'],
+                    'provider_message_id' => is_string($row['provider_message_id'] ?? null) && $row['provider_message_id'] !== '' ? $row['provider_message_id'] : null,
+                ];
+            }
+        }
+
+        return $rows;
     }
 
     /**

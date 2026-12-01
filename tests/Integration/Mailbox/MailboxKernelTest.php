@@ -15,20 +15,25 @@ use Nowo\MailKitBundle\Mailbox\Infrastructure\Webhook\MailboxGraphWebhookControl
 use Nowo\MailKitBundle\Mailbox\Service\MailboxAttachmentReaderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSenderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSyncInterface;
+use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingKind;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingMailboxMail;
 use Nowo\MailKitBundle\Sender\MailAddress;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\KernelTestCase;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\MailKitTestKernel;
+use Nowo\MailKitBundle\Tests\Support\HostTrackingPolicy;
 use Nowo\MailKitBundle\Tests\Support\MailboxGmailFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
+use Nowo\MailKitBundle\Tests\Support\MailboxTeamPorts;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RequestTenantSenderProvider;
 use Nowo\MailKitBundle\Tests\Support\StaticDsnProvider;
+use Nowo\MailKitBundle\Tracking\EmailTrackingReaderInterface;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
@@ -45,6 +50,8 @@ use function gc_collect_cycles;
 use function json_encode;
 use function memory_get_usage;
 use function preg_replace;
+use function quoted_printable_decode;
+use function str_repeat;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 /**
@@ -172,6 +179,57 @@ final class MailboxKernelTest extends KernelTestCase
         self::assertCount(20, $graph->delivered);
     }
 
+    public function testDddHostSendsOnBehalfSignedAndTrackedInOneWorker(): void
+    {
+        $mailboxes = [
+            'enabled'            => true,
+            'token_provider'     => MemoryMailboxPorts::class,
+            'directory'          => MemoryMailboxPorts::class,
+            'sink'               => MemoryMailboxPorts::class,
+            'http_client'        => 'test.mailbox_http_client',
+            'tracking_policy'    => MailboxTeamPorts::class,
+            'signature_provider' => MailboxTeamPorts::class,
+            'send'               => ['on_behalf_header' => 'X-Sent-On-Behalf-Of'],
+            'graph'              => ['enabled' => true, 'webhook' => ['notification_url' => 'https://app.example.com/hooks/mail-kit/v1/mailbox/graph']],
+        ];
+        $kernel = $this->bootMailboxes(['instance_settings'], true, static function (ContainerConfigurator $container): void {
+            $container->services()->set(MailboxTeamPorts::class)->public();
+            $container->services()->set(HostTrackingPolicy::class);
+        }, [
+            'mailboxes' => $mailboxes,
+            'tracking'  => ['enabled' => true, 'policy' => HostTrackingPolicy::class, 'public_base_url' => 'https://app.example.com', 'secret' => str_repeat('k', 40)],
+        ]);
+        $application = new Application($kernel);
+        $application->setAutoExit(false);
+        $tester = new ApplicationTester($application);
+        $tester->run(['command' => 'lint:container']);
+        self::assertSame(0, $tester->getStatusCode(), (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+
+        $ports = $this->service($kernel, MemoryMailboxPorts::class);
+        $graph = $this->service($kernel, MailboxGraphFake::class);
+        $team  = $this->service($kernel, MailboxTeamPorts::class);
+        $ports->add(MemoryMailboxPorts::settings('mbx-ana', 'ana@example.com'));
+        $this->service($kernel, MailboxSyncInterface::class)->start(new MailboxId('mbx-ana'));
+        $sender  = $this->service($kernel, MailboxSenderInterface::class);
+        $writers = $this->service($kernel, MailboxWriterPersonalDataInterface::class);
+        $reader  = $this->service($kernel, EmailTrackingReaderInterface::class);
+        for ($i = 0; $i < 10; ++$i) {
+            $mail = new OutgoingMailboxMail(OutgoingKind::New, null, [new MailAddress('pedro' . $i . '@example.org')], [], [], 'Plan ' . $i, 'Hello', '<p>Hello</p>', [], 'kernel-team-key-' . $i, new OnBehalfOf('writer-' . $i, 'Writer ' . $i), 'crm_reply');
+            $sent = $sender->send(new MailboxId('mbx-ana'), $mail);
+            self::assertNotNull($sent->trackingSendId);
+            self::assertSame('contact-' . ($i + 1), $reader->find($sent->trackingSendId)?->recipientId, 'no state bleeds between sends');
+            $mime = quoted_printable_decode($graph->mime[$sent->id->value]);
+            self::assertStringContainsString('X-Sent-On-Behalf-Of: Writer ' . $i, $mime);
+            self::assertStringContainsString('Writer ' . $i . ' (mbx-ana)', $mime);
+            self::assertStringContainsString('<img src="https://app.example.com/e/o/', $mime);
+            $copy = $ports->stored['mbx-ana' . "\n" . $sent->id->value] ?? null;
+            self::assertSame('writer-' . $i, $copy?->onBehalfOf?->id);
+            self::assertCount(1, $writers->exportWriter('writer-' . $i));
+        }
+        self::assertCount(10, $team->asked);
+        self::assertSame(1, $writers->eraseWriter('writer-3'));
+    }
+
     public function testAGrantPauseSurvivesTheDoctrineTransactionMiddleware(): void
     {
         $kernel = $this->bootMailboxes(['instance_settings'], false, static function (ContainerConfigurator $container): void {
@@ -288,11 +346,12 @@ final class MailboxKernelTest extends KernelTestCase
 
     /**
      * @param list<string> $without
+     * @param array<string, mixed> $config top-level sections that replace the defaults below
      */
-    private function bootMailboxes(array $without, bool $debug = false, ?Closure $more = null): MailKitTestKernel
+    private function bootMailboxes(array $without, bool $debug = false, ?Closure $more = null, array $config = []): MailKitTestKernel
     {
         return $this->bootKernel(
-            [
+            $config + [
                 'mailer'    => ['dsn_provider' => StaticDsnProvider::class, 'sender_provider' => RequestTenantSenderProvider::class],
                 'log'       => ['enabled' => false],
                 'mailboxes' => [

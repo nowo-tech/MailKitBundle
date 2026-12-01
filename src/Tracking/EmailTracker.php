@@ -128,6 +128,54 @@ final readonly class EmailTracker
     }
 
     /**
+     * Tracks the bodies of a delegated-mailbox message (2.11.0, `MailboxSender`): the same rules, rewriter, filter,
+     * credential detection, pixel and store as {@see track()}, for HTML the sender already sanitised. The send id is
+     * derived from `$context` (mailbox id and idempotency key), so every attempt of one key stores one row at most.
+     * Null when nothing is tracked: a never-track template, HTML over `tracking.max_html_bytes` or already holding this
+     * application's pixel, a "no" of `$decide` (an exception counts as "no"; a row an earlier attempt stored is then
+     * removed), a bad base URL or signer, or a store failure. Throws only a storage lock conflict (nothing was sent yet).
+     *
+     * @param Closure(): TrackingDecision $decide asks the host policy (called only when the template may be tracked)
+     *
+     * @internal
+     */
+    public function trackHtml(string $context, ?string $template, Closure $decide, string $html, ?string $text): ?TrackedBody
+    {
+        try {
+            return $this->prepareHtml($context, $template, $decide, $html, $text);
+        } catch (InvalidArgumentException $exception) {
+            $this->logger?->critical('Mail tracking disabled: ' . $exception->getMessage(), ['bundle' => 'NowoMailKitBundle']);
+
+            return null;
+        } catch (Throwable $exception) {
+            if (StorageConflicts::isConflict($exception)) {
+                throw $exception;
+            }
+            $this->logger?->warning('Mail tracking skipped: the e-mail is sent untracked.', ['bundle' => 'NowoMailKitBundle', 'error' => $exception::class]);
+
+            return null;
+        }
+    }
+
+    /**
+     * The tracking send id of a delegated-mailbox send when its row exists (2.11.0: the receipt of a replayed key),
+     * else null. Never throws.
+     *
+     * @internal
+     */
+    public function trackedSendId(string $context): ?string
+    {
+        try {
+            $signer = $this->signer instanceof Closure ? ($this->signer)() : $this->signer;
+            $sendId = $signer->sendIdFor($context);
+
+            return $this->store->find($sendId) instanceof OpenStats ? $sendId : null;
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    /**
      * Forgets the send of a failed delivery.
      */
     public function discard(TrackedEmail $tracked): void
@@ -212,6 +260,61 @@ final readonly class EmailTracker
         $copy->html($html, $message->getHtmlCharset() ?? 'utf-8');
 
         return new TrackedEmail($copy, $sendId);
+    }
+
+    /**
+     * @param Closure(): TrackingDecision $decide
+     */
+    private function prepareHtml(string $context, ?string $template, Closure $decide, string $html, ?string $text): ?TrackedBody
+    {
+        if ($this->neverTracked($template)) {
+            return null;
+        }
+        $base = $this->resolvedBase();
+        if ($html === '' || strlen($html) > $this->maxHtmlBytes || str_contains(strtolower($html), strtolower($base))) {
+            return null;
+        }
+
+        try {
+            $decision = $decide();
+        } catch (Throwable $exception) {
+            if (StorageConflicts::isConflict($exception)) {
+                throw $exception;
+            }
+            $this->logger?->warning('Mail tracking policy failed: the e-mail is sent untracked.', ['bundle' => 'NowoMailKitBundle', 'error' => $exception::class]);
+            $decision = TrackingDecision::none();
+        }
+        try {
+            $signer = $this->signer instanceof Closure ? ($this->signer)() : $this->signer;
+        } catch (Throwable $exception) {
+            $this->logger?->critical('Mail tracking signer unavailable (check nowo_mail_kit.tracking.secret): the e-mail is sent untracked.', ['bundle' => 'NowoMailKitBundle', 'error' => $exception::class]);
+
+            return null;
+        }
+        $sendId = $signer->sendIdFor($context);
+        if (!$decision->tracks()) {
+            // An earlier attempt of the key may have stored the row under another decision.
+            $this->store->discard($sendId);
+
+            return null;
+        }
+        if (!$this->store->ensureSend($sendId, TrackingIds::template($template), $decision->recipientId, $decision->tenant)) {
+            return null;
+        }
+        $tracked = null;
+        if ($decision->links) {
+            // @igor-ignore - The closure is an argument of a pure call, never stored: it lives only in this send.
+            $result = $this->html->rewriteHtml($html, function (string $url, ?string $label, int $position) use ($sendId, $template, $decision): ?string {
+                return $this->rewrite(new TrackedLink($sendId, $url, $label, $position, $this->essential($url, $label), $template, $decision->recipientId, $decision->tenant), []);
+            });
+            $html    = $result['html'];
+            $tracked = $result['map'] !== [] && $text !== null ? $this->html->rewriteText($text, $result['map']) : null;
+        }
+        if ($decision->pixel) {
+            $html = $this->html->injectPixel($html, $base . '/' . $signer->issue($sendId) . '.gif');
+        }
+
+        return new TrackedBody($sendId, $html, $tracked);
     }
 
     /**

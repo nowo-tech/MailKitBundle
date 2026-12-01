@@ -11,6 +11,7 @@ use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Persistence\ManagerRegistry;
+use Nowo\MailKitBundle\Concurrency\SavepointWrites;
 use Nowo\MailKitBundle\Concurrency\StorageConflicts;
 use Nowo\MailKitBundle\Doctrine\ExactCollation;
 use Nowo\MailKitBundle\Tracking\EmailTrackingPersonalDataInterface;
@@ -92,6 +93,26 @@ final class TrackingStore implements EmailTrackingReaderInterface, EmailTracking
             'open_count'         => 0,
             'machine_open_count' => 0,
         ])) === 1;
+    }
+
+    /**
+     * Stores the send row of a derived send id once (2.11.0, delegated-mailbox sends): true when it is stored now or was
+     * stored by an earlier attempt of the same key (a caught duplicate key, never check-then-insert); false when it
+     * cannot be stored (the message then goes out untracked). A lock conflict is rethrown (the claim is released and
+     * the caller retries with the same key).
+     */
+    public function ensureSend(string $sendId, ?string $templateId, ?string $recipientId, ?string $tenant): bool
+    {
+        return $this->guarded('create', true, fn (Connection $connection): int => SavepointWrites::insertOnce($connection, self::SAVEPOINT . '_once', $this->table(), [
+            'send_id'            => $sendId,
+            'log_id'             => null,
+            'template_id'        => $templateId,
+            'recipient_id'       => $recipientId,
+            'tenant'             => $tenant,
+            'sent_at'            => $this->now(),
+            'open_count'         => 0,
+            'machine_open_count' => 0,
+        ]) ? 1 : 2) !== 0;
     }
 
     /**

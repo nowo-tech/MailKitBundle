@@ -12,6 +12,7 @@ use Nowo\MailKitBundle\Graph\GraphMailbox;
 use Nowo\MailKitBundle\Graph\Inbound\InboundLimits;
 use Nowo\MailKitBundle\Graph\Send\GraphSendLimits;
 use Nowo\MailKitBundle\Log\SentMailCsvExporter;
+use Nowo\MailKitBundle\Mailbox\Engine\OutgoingExtras;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxSettings;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingAttachment;
@@ -419,6 +420,10 @@ final class Configuration implements ConfigurationInterface
             ->validate()
                 ->ifTrue(static fn (array $v): bool => ($v['tracking']['enabled'] ?? false) === true && ($v['mailer']['decorate'] ?? true) === false)
                 ->thenInvalid('nowo_mail_kit.tracking.enabled needs nowo_mail_kit.mailer.decorate: true (mail sent through the framework transports would otherwise bypass the tracking policy and the never-track rules).')
+            ->end()
+            ->validate()
+                ->ifTrue(static fn (array $v): bool => ($v['mailboxes']['enabled'] ?? false) === true && is_string($v['mailboxes']['tracking_policy'] ?? null) && $v['mailboxes']['tracking_policy'] !== '' && ($v['tracking']['enabled'] ?? false) !== true)
+                ->thenInvalid('nowo_mail_kit.mailboxes.tracking_policy needs nowo_mail_kit.tracking.enabled: true (the pixel, the link rewriter and the tracking table of Mailer sends are reused).')
             ->end()
             ->validate()
                 ->ifTrue(static fn (array $v): bool => ($v['web_ui']['export']['include_bodies'] ?? false) === true && ($v['log']['store_bodies'] ?? false) !== true)
@@ -850,6 +855,8 @@ final class Configuration implements ConfigurationInterface
                 ->append($service('exclusion_policy', 'Optional: service id implementing Mailbox\\Port\\MailboxExclusionPolicyInterface; null = keep every message.'))
                 ->append($service('call_observer', 'Optional: service id implementing Mailbox\\Port\\MailboxCallObserverInterface (metering per mailbox); null = none.'))
                 ->append($service('message_index', 'Optional: service id implementing Mailbox\\Port\\MailboxMessageIndexInterface (which messages of a change page you already store in that folder: they are not fetched again); null = fetch every changed message.'))
+                ->append($service('tracking_policy', '2.11.0, optional: service id implementing Mailbox\\Port\\MailboxTrackingPolicyInterface (open pixel / link rewriting of a message sent from a mailbox, with tracking.enabled); null = mailbox sends are never tracked.'))
+                ->append($service('signature_provider', '2.11.0, optional: service id implementing Mailbox\\Port\\MailboxSignatureProviderInterface (signature of a message written on the owner\'s behalf); null = no signature.'))
                 ->scalarNode('http_client')
                     ->info('HTTP client service id. Keep the decorated "http_client" so HttpLog counts the calls under the outbound provider you declare for graph.microsoft.com (it never records bodies, query strings or headers).')
                     ->defaultValue('http_client')
@@ -908,6 +915,14 @@ final class Configuration implements ConfigurationInterface
                         ->integerNode('max_html_bytes')->info('Largest HTML body (it is sanitised; a new message\'s MIME stays under 2.9 MB).')->defaultValue(1_048_576)->min(1024)->max(2_000_000)->end()
                         ->integerNode('max_text_bytes')->info('Largest text body.')->defaultValue(1_048_576)->min(1024)->max(2_000_000)->end()
                         ->integerNode('max_attempts')->info('Takeovers of one key (reconciles of an ambiguous submit) before its outcome is reported unknown; it is never sent again.')->defaultValue(5)->min(1)->max(20)->end()
+                        ->scalarNode('on_behalf_header')
+                            ->info('2.11.0: header ("X-…") that carries the writer\'s display name of a message sent on the owner\'s behalf (OutgoingMailboxMail::$onBehalfOf); null = none. The From stays the mailbox.')
+                            ->defaultNull()
+                            ->validate()
+                                ->ifTrue(static fn (mixed $v): bool => $v !== null && (!is_string($v) || preg_match(OutgoingExtras::HEADER_PATTERN, $v) !== 1))
+                                ->thenInvalid('nowo_mail_kit.mailboxes.send.on_behalf_header must be null or a header name "X-" followed by 1 to 64 letters, digits or dashes, got %s.')
+                            ->end()
+                        ->end()
                         ->arrayNode('sent_copy')
                             ->info('The copy of each sent message delivered to the sink (MessageOrigin::SentCopy), whether Sent Items is followed or not.')
                             ->addDefaultsIfNotSet()

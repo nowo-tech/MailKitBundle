@@ -34,6 +34,7 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxSyncStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MessageEnvelope;
 use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
+use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Mailbox\Value\RemovalReason;
 use Psr\Clock\ClockInterface;
@@ -345,16 +346,19 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         }
         [$settings, $gateway, $session] = $context;
 
-        return $this->deliver($settings, $gateway, $session, FolderRef::sentItems(), $message, MessageOrigin::SentCopy, false);
+        // 2.11.0: the writer recorded with the send travels on the copy (`SyncedMessage::$onBehalfOf`).
+        return $this->deliver($settings, $gateway, $session, FolderRef::sentItems(), $message, MessageOrigin::SentCopy, false, $this->store->writerOfSentMessage($mailbox, $message->value));
     }
 
     /**
      * Fetch, exclusion (when `$exclude`), normalisation and sink; false when the message is gone.
      *
+     * @param OnBehalfOf|null $writer the writer of a sent copy (2.11.0)
+     *
      * @throws MailboxGrantFailure the mailbox was paused
      * @throws MailboxProviderFailure
      */
-    private function deliver(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, FolderRef $folder, ProviderMessageId $message, MessageOrigin $origin, bool $exclude): bool
+    private function deliver(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, FolderRef $folder, ProviderMessageId $message, MessageOrigin $origin, bool $exclude, ?OnBehalfOf $writer = null): bool
     {
         $mailbox = $settings->id;
 
@@ -371,6 +375,9 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                 return true;
             }
             $synced = $gateway->normalize($session, $fetched, $gateway->attachments($session, $fetched), $origin);
+            if ($writer instanceof OnBehalfOf) {
+                $synced = $synced->withOnBehalfOf($writer);
+            }
         } catch (MailboxGrantFailure $failure) {
             $this->grantFailed($mailbox, $settings->provider, $failure->reason);
 

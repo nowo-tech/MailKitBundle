@@ -35,6 +35,9 @@ final class MailKitExactKeyColumnsTest extends TestCase
             'mail_kit_mailbox_subscription.folder_key',
             'mail_kit_mailbox_send.mailbox_id',
             'mail_kit_mailbox_send.idempotency_key',
+            'mail_kit_mailbox_send_writer.mailbox_id',
+            'mail_kit_mailbox_send_writer.idempotency_key',
+            'mail_kit_mailbox_send_writer.writer_id',
             'mail_kit_template.id',
             'mail_kit_template.tenant',
             'mail_kit_template.owner_id',
@@ -66,7 +69,7 @@ final class MailKitExactKeyColumnsTest extends TestCase
         // Both off is the default configuration: nothing is registered, and there is no table either.
         $columns = (new MailKitExactKeyColumns())->exactKeyColumns();
 
-        self::assertCount(23, $columns);
+        self::assertCount(26, $columns);
         foreach ($columns as $column) {
             self::assertFalse($column->active, $column->describe());
             self::assertSame(

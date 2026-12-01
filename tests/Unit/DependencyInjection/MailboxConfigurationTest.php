@@ -66,8 +66,12 @@ final class MailboxConfigurationTest extends TestCase
             'max_html_bytes'       => 1_048_576,
             'max_text_bytes'       => 1_048_576,
             'max_attempts'         => 5,
+            'on_behalf_header'     => null,
             'sent_copy'            => ['delay_ms' => 5000, 'attempts' => 3],
         ], $mailboxes['send']);
+        self::assertNull($mailboxes['tracking_policy']);
+        self::assertNull($mailboxes['signature_provider']);
+        self::assertSame('X-Sent-On-Behalf-Of', $this->process(['send' => ['on_behalf_header' => 'X-Sent-On-Behalf-Of']])['send']['on_behalf_header']);
 
         $on = $this->process(['enabled' => true, 'graph' => ['enabled' => true, 'webhook' => ['notification_url' => 'https://app.example.com/hooks/mail-kit/v1/mailbox/graph', 'allowed_ips' => ['203.0.113.0/24']]], 'sync' => ['initial_window' => 'PT12H']] + self::PORTS);
         self::assertTrue($on['graph']['enabled']);
@@ -105,6 +109,10 @@ final class MailboxConfigurationTest extends TestCase
         yield 'send stale claim within a call' => [['send' => ['stale_claim_seconds' => 240]]];
         yield 'upload host' => [['graph' => ['upload_hosts' => ['Outlook.Office.com']]]];
         yield 'no upload host' => [['graph' => ['upload_hosts' => []]]];
+        yield 'on behalf header without X-' => [['send' => ['on_behalf_header' => 'Sender']]];
+        yield 'on behalf header with a space' => [['send' => ['on_behalf_header' => 'X-On Behalf']]];
+        yield 'on behalf header not a string' => [['send' => ['on_behalf_header' => ['X-A']]]];
+        yield 'tracking policy without tracking' => [['enabled' => true, 'tracking_policy' => 'app.mailbox_tracking'] + self::PORTS];
     }
 
     /**

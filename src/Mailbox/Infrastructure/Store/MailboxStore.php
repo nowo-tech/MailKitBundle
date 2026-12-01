@@ -51,9 +51,12 @@ use const DATE_ATOM;
  *   client state** only;
  * - `<prefix>mail_kit_mailbox_send` (2.5.0 part 2): one row per idempotency key of a send ({@see SendState}), with the
  *   SHA-256 of the message description, the claim token of the current holder and the provider ids once known;
- * - `<prefix>mail_kit_mailbox_send_writer` (2.11.0): the writer of a send made on the owner's behalf (host user id and
- *   display name, `OutgoingMailboxMail::$onBehalfOf`), deleted with its send row; only written when a send names a
- *   writer (GDPR: {@see MailboxWriterPersonalDataInterface}).
+ * - `<prefix>mail_kit_mailbox_send_writer` (2.11.0): the writer of a send made on the owner's behalf (host user id,
+ *   display name and, once the send is purged, the provider id of the sent message), only written when a send names a
+ *   writer. Kept while the message exists: the send purge keeps the writer of a sent message (it copies the provider id
+ *   onto the writer row first) and deletes only the writers of sends that never got one; the writer goes with an
+ *   erasure ({@see MailboxWriterPersonalDataInterface}), `disconnect()`, the message reported deleted from the mailbox
+ *   ({@see forgetWriterOfMessage()}) or `mailboxes.send.writer_retention` ({@see purgeWriters()}).
  *
  * No table holds an address, a subject, a body, a token or a recipient (the writer table holds the writer's id and name). Every state change is one conditional
  * statement (REQ-RUNTIME-003): first rows are inserted with a caught duplicate key, status transitions and the lease
@@ -518,11 +521,12 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     public function recordWriter(MailboxId $mailbox, string $key, OnBehalfOf $writer): void
     {
         SavepointWrites::insertOnce($this->connection(), self::SAVEPOINT, $this->writerTable(), [
-            'mailbox_id'      => $mailbox->value,
-            'idempotency_key' => $key,
-            'writer_id'       => $writer->id,
-            'writer_name'     => $writer->name,
-            'recorded_at'     => $this->now(),
+            'mailbox_id'          => $mailbox->value,
+            'idempotency_key'     => $key,
+            'writer_id'           => $writer->id,
+            'writer_name'         => $writer->name,
+            'recorded_at'         => $this->now(),
+            'provider_message_id' => null,
         ]);
     }
 
@@ -550,6 +554,39 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         } catch (InvalidArgumentException) {
             return null;
         }
+    }
+
+    /**
+     * Deletes the writers recorded before `$before` (2.11.0, `mailboxes.send.writer_retention`); returns how many. 0
+     * without the table.
+     *
+     * @param int $before UNIX seconds
+     */
+    public function purgeWriters(int $before): int
+    {
+        if (!$this->writerTableExists()) {
+            return 0;
+        }
+
+        return $this->write('DELETE FROM ' . $this->writerTable() . ' WHERE recorded_at < ?', [$before]);
+    }
+
+    /**
+     * Deletes the writer of a message the mailbox no longer holds (2.11.0: the sweep found it deleted, not moved), by the
+     * provider id kept on the writer row or on its send row; returns how many. 0 without the table.
+     */
+    public function forgetWriterOfMessage(MailboxId $mailbox, string $providerMessageId): int
+    {
+        if (!$this->writerTableExists()) {
+            return 0;
+        }
+        $writer = $this->writerTable();
+        $send   = $this->sendTable();
+
+        return $this->write(
+            'DELETE FROM ' . $writer . ' WHERE mailbox_id = ? AND (provider_message_id = ? OR EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key AND ' . $send . '.provider_message_id = ?))',
+            [$mailbox->value, $providerMessageId, $providerMessageId],
+        );
     }
 
     /**
@@ -742,6 +779,13 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $keep       = $keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '';
         $keepArgs   = $keepDrafts ? [SendState::Released->value, SendState::Failed->value] : [];
         $deleted    = 0;
+        $writers    = $this->writerTableExists();
+        $writer     = $this->writerTable();
+        $send       = $this->sendTable();
+        if ($writers) {
+            // 2.11.0: a writer outlives its send row while the message exists, so it keeps the sent message's id.
+            $this->write('UPDATE ' . $writer . ' SET provider_message_id = (SELECT ' . $send . '.provider_message_id FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key AND ' . $send . '.status = ?) WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key AND ' . $send . '.status = ? AND ' . $send . '.updated_at < ?)', [SendState::Sent->value, SendState::Sent->value, $before]);
+        }
         do {
             $rows = $connection->fetchAllAssociative(
                 $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->sendTable() . ' WHERE updated_at < ? AND status IN (' . $in . ')' . $keep . ' ORDER BY updated_at', $batch),
@@ -751,11 +795,9 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                 $deleted += $this->write('DELETE FROM ' . $this->sendTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND updated_at < ? AND status IN (' . $in . ')' . $keep, [$row['mailbox_id'], $row['idempotency_key'], $before, ...$settled, ...$keepArgs]);
             }
         } while (count($rows) === $batch);
-        if ($this->writerTableExists()) {
-            // 2.11.0: writers whose send row is gone (purged above, or by an earlier run).
-            $writer = $this->writerTable();
-            $send   = $this->sendTable();
-            $this->write('DELETE FROM ' . $writer . ' WHERE recorded_at < ? AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key)', [$before]);
+        if ($writers) {
+            // 2.11.0: writers of sends that never named a sent message (failed, unknown, released) go with their row.
+            $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND recorded_at < ? AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key)', [$before]);
         }
 
         return $deleted;
@@ -856,8 +898,10 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             $table->addColumn('writer_id', 'string', ['length' => OnBehalfOf::MAX_ID] + $exact);
             $table->addColumn('writer_name', 'string', ['length' => OnBehalfOf::MAX_NAME]);
             $table->addColumn('recorded_at', 'bigint');
+            $table->addColumn('provider_message_id', 'string', ['length' => 512, 'notnull' => false]);
             $table->setPrimaryKey(['mailbox_id', 'idempotency_key']);
             $table->addIndex(['writer_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_writer');
+            $table->addIndex(['mailbox_id', 'provider_message_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_writer_message');
         }
     }
 
@@ -919,6 +963,14 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     }
 
     /**
+     * A non-empty string, else null.
+     */
+    private function text(mixed $value): ?string
+    {
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
      * True when the writer table exists (2.11.0; asked per call, never memoised: worker mode).
      */
     private function writerTableExists(): bool
@@ -938,7 +990,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $send   = $this->sendTable();
         $rows   = [];
         foreach ($this->connection()->fetchAllAssociative(
-            'SELECT ' . $writer . '.mailbox_id, ' . $writer . '.idempotency_key, ' . $writer . '.writer_id, ' . $writer . '.writer_name, ' . $writer . '.recorded_at, ' . $send . '.provider_message_id FROM ' . $writer . ' LEFT JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key WHERE ' . $writer . '.writer_id = ? ORDER BY ' . $writer . '.recorded_at, ' . $writer . '.idempotency_key',
+            'SELECT ' . $writer . '.mailbox_id, ' . $writer . '.idempotency_key, ' . $writer . '.writer_id, ' . $writer . '.writer_name, ' . $writer . '.recorded_at, ' . $writer . '.provider_message_id AS kept_message_id, ' . $send . '.provider_message_id FROM ' . $writer . ' LEFT JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key WHERE ' . $writer . '.writer_id = ? ORDER BY ' . $writer . '.recorded_at, ' . $writer . '.idempotency_key',
             [$writerId],
         ) as $row) {
             if ($row['writer_id'] === $writerId) {
@@ -947,7 +999,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                     'idempotency_key'     => (string) $row['idempotency_key'],
                     'name'                => (string) $row['writer_name'],
                     'recorded_at'         => (int) $row['recorded_at'],
-                    'provider_message_id' => is_string($row['provider_message_id'] ?? null) && $row['provider_message_id'] !== '' ? $row['provider_message_id'] : null,
+                    'provider_message_id' => $this->text($row['kept_message_id'] ?? null) ?? $this->text($row['provider_message_id'] ?? null),
                 ];
             }
         }

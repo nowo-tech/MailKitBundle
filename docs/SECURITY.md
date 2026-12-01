@@ -142,9 +142,13 @@ when not every admin may change the transport.
   retention purge and the erasure command. Limit it with `web_ui.export.access_roles`, keep `include_bodies` off, and
   record in your processing register who may export and how long files are kept. Bodies need three explicit opt-ins
   (`log.store_bodies`, `web_ui.export.include_bodies`, `?bodies=1`). Errors are scrubbed again on export.
-- **Writers of delegated-mailbox sends** (2.11.0): a send made on the owner's behalf stores the writer's host user id
-  and display name (`mail_kit_mailbox_send_writer`) until its send row is purged (`mailboxes.send.retention`, default
-  P7D) or the mailbox is disconnected; `MailboxWriterPersonalDataInterface` exports / erases them by exact id. The
+- **Writers of delegated-mailbox sends** (2.11.0): a send made on the owner's behalf stores the writer's host user id,
+  display name and the sent message's provider id (`mail_kit_mailbox_send_writer`). Retention is its own:
+  `mailboxes.send.writer_retention` (default null = kept while the message exists; **not** tied to `send.retention`).
+  It is deleted by an erasure (`MailboxWriterPersonalDataInterface`, or the UserKit `mailbox_writers` eraser / export
+  section with `personal_data.enabled`), by `disconnect()`, when the sweep finds the sent message deleted from the
+  mailbox, by the writer retention when set, and with the send row of a send that never sent a message. Record the
+  chosen retention in your processing register. The
   signature and the optional `on_behalf_header` (display name only, never the host id) are part of the sent message and
   cannot be recalled. Tracking of mailbox sends is opt-in per message through the host's `MailboxTrackingPolicyInterface`
   and stores the same row as a Mailer send (see below).

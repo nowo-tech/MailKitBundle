@@ -9,6 +9,13 @@ use Nowo\MailKitBundle\DependencyInjection\Configuration;
 use Nowo\MailKitBundle\DependencyInjection\NowoMailKitExtension;
 use Nowo\MailKitBundle\Integration\UserKit\EmailTrackingPersonalDataEraser;
 use Nowo\MailKitBundle\Integration\UserKit\EmailTrackingPersonalDataExportProvider;
+use Nowo\MailKitBundle\Integration\UserKit\MailboxWritersPersonalDataEraser;
+use Nowo\MailKitBundle\Integration\UserKit\MailboxWritersPersonalDataExportProvider;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
+use Nowo\MailKitBundle\Mailbox\Port\DefaultMailboxWriterResolver;
+use Nowo\MailKitBundle\Mailbox\Port\MailboxWriterResolverInterface;
+use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
 use Nowo\MailKitBundle\Mailer\RuntimeTransport;
 use Nowo\MailKitBundle\Tracking\ConfiguredTrackableLinkFilter;
 use Nowo\MailKitBundle\Tracking\DefaultTrackingRecipientResolver;
@@ -204,6 +211,27 @@ final class TrackingConfigurationTest extends TestCase
         $resolver = $this->container(['doctrine']);
         (new NowoMailKitExtension())->load([['tracking' => self::ENABLED, 'personal_data' => ['enabled' => true]]], $resolver);
         self::assertSame(DefaultTrackingRecipientResolver::class, (string) $resolver->getAlias(TrackingRecipientResolverInterface::class));
+    }
+
+    public function testTheMailboxWritersBridgeIsRegisteredWithPersonalData(): void
+    {
+        $ports = ['enabled' => true, 'token_provider' => 'app.tokens', 'directory' => 'app.directory', 'sink' => 'app.sink'];
+        $off   = $this->container(['doctrine']);
+        (new NowoMailKitExtension())->load([['mailboxes' => $ports]], $off);
+        self::assertFalse($off->hasDefinition(MailboxWritersPersonalDataEraser::class), 'personal_data is opt-in.');
+        self::assertSame(MailboxStore::class, (string) $off->getAlias(MailboxWriterPersonalDataInterface::class));
+        self::assertNull($off->getDefinition(MailboxPurgeCommand::class)->getArgument(4));
+
+        $default = $this->container(['doctrine']);
+        (new NowoMailKitExtension())->load([['mailboxes' => $ports + ['send' => ['writer_retention' => 'P365D']], 'personal_data' => ['enabled' => true]]], $default);
+        self::assertSame(DefaultMailboxWriterResolver::class, (string) $default->getAlias(MailboxWriterResolverInterface::class));
+        self::assertSame([['priority' => MailboxWritersPersonalDataEraser::PRIORITY]], $default->getDefinition(MailboxWritersPersonalDataEraser::class)->getTag('nowo_user_kit.personal_data.eraser'));
+        self::assertSame([['priority' => MailboxWritersPersonalDataExportProvider::PRIORITY]], $default->getDefinition(MailboxWritersPersonalDataExportProvider::class)->getTag('nowo_user_kit.personal_data.export_provider'));
+        self::assertSame('P365D', $default->getDefinition(MailboxPurgeCommand::class)->getArgument(4));
+
+        $custom = $this->container(['doctrine']);
+        (new NowoMailKitExtension())->load([['mailboxes' => $ports + ['writer_resolver' => 'app.writers'], 'personal_data' => ['enabled' => true]]], $custom);
+        self::assertSame('app.writers', (string) $custom->getAlias(MailboxWriterResolverInterface::class));
     }
 
     public function testTrackingNeedsTheMailerDecorator(): void

@@ -536,6 +536,10 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                     if (!$this->store->extendLease($mailbox, $folder->key, $owner, $this->options->leaseSeconds)) {
                         return false;
                     }
+                    if ($reason === RemovalReason::Deleted) {
+                        // 2.11.0: the writer of a message sent on behalf is kept while the message exists.
+                        $this->store->forgetWriterOfMessage($mailbox, $item->id->value);
+                    }
                     $this->sink->removed($mailbox, $item->id, $folder, $reason);
 
                     continue;

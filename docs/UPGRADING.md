@@ -111,8 +111,14 @@ New, all optional (see [USAGE — Sending on behalf, signature and tracking](USA
   `SentMessage` keeps working). `send()` keeps its signature and return type: `SentMessage::$id` already is the provider
   message id of the sent item.
 - `SyncedMessage` gains `onBehalfOf` (optional trailing argument) and `withOnBehalfOf()`.
-- New config keys `mailboxes.tracking_policy`, `mailboxes.signature_provider` (service ids) and
-  `mailboxes.send.on_behalf_header` (default null). `mailboxes.tracking_policy` needs `tracking.enabled: true`.
+- New config keys `mailboxes.tracking_policy`, `mailboxes.signature_provider`, `mailboxes.writer_resolver` (service ids),
+  `mailboxes.send.on_behalf_header` and `mailboxes.send.writer_retention` (both default null).
+  `mailboxes.tracking_policy` needs `tracking.enabled: true`.
+- Writer retention is independent of `send.retention`: with `writer_retention: null` a writer is kept while its sent
+  message exists (erasure, `disconnect()`, or the sweep finding the message deleted remove it). Set a duration (e.g.
+  `P365D`) if your processing register needs a fixed limit; `nowo:mail-kit:mailbox:purge` then prints a second line.
+- With `personal_data.enabled` and UserKit installed, the `mailbox_writers` export section and eraser are registered
+  (writer ids from `mailboxes.writer_resolver`, default `getId()`).
 - For code that used internal classes: `MailboxGatewayInterface::createDraft()` / `updateDraft()` and
   `SendOnlyMailboxGatewayInterface::prepare()` take an optional trailing `?OutgoingExtras $extras`; `MailboxSender` takes
   five optional trailing constructor arguments; `MailKitExactKeyColumns` declares three more columns.

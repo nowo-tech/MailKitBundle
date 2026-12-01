@@ -61,8 +61,8 @@ longer name the writer. Purge and disconnect delete writer rows with their send 
   space); `OutgoingMailboxMail::$onBehalfOf` and `::$templateId` optional trailing arguments; part of the fingerprint
   only when set (2.10 fingerprints unchanged).
 - **FR-OBH-002** Table `<prefix>mail_kit_mailbox_send_writer` (mailbox_id, idempotency_key, writer_id, writer_name,
-  recorded_at; exact key columns, REQ-SEC-006 declaration); written once per key by the holder of the claim (caught
-  duplicate key); deleted by purge (with its send row) and disconnect; a missing table only fails sends that name a writer.
+  recorded_at, provider_message_id; exact key columns, REQ-SEC-006 declaration); written once per key by the holder of
+  the claim (caught duplicate key); a missing table only fails sends that name a writer.
 - **FR-OBH-003** `MailboxSignatureProviderInterface` asked before the claim; null = none; ≤ 1000 characters, line breaks
   only; anything else fails the send before anything is claimed.
 - **FR-OBH-004** `mailboxes.send.on_behalf_header` (`X-[A-Za-z0-9-]{1,64}` or null): the display name, in the MIME of a
@@ -71,6 +71,12 @@ longer name the writer. Purge and disconnect delete writer rows with their send 
 - **FR-OBH-005** `SyncedMessage::$onBehalfOf` on `MessageOrigin::SentCopy`, from the writer row of the `sent` key.
 - **FR-OBH-006** `SentMessage::$idempotencyKey`, `::$trackingSendId` optional trailing arguments; `send()` signature
   unchanged (BC).
+- **FR-OBH-008** Writer retention (owner answer Q4): `mailboxes.send.writer_retention` (null = kept while the message
+  exists); the send purge copies the provider id onto the writer of a purged `sent` row and deletes only writers of
+  sends that never sent a message; the sweep deletes the writer of a message it finds deleted (not moved).
+- **FR-OBH-009** UserKit bridge (owner answer Q5): `mailbox_writers` eraser and export section with
+  `personal_data.enabled` when UserKit is installed; writer ids from `MailboxWriterResolverInterface`
+  (`mailboxes.writer_resolver`, default `getId()`).
 - **FR-OBH-007** GDPR port `MailboxWriterPersonalDataInterface` (export / erase by exact writer id; savepoint inside a
   host transaction; 0 / [] without the table).
 - **FR-TRK-001** `MailboxTrackingPolicyInterface::decide(MailboxTrackingCandidate): TrackingDecision`
@@ -96,5 +102,4 @@ longer name the writer. Purge and disconnect delete writer rows with their send 
 
 - A live-tenant check that Graph accepts `internetMessageHeaders` on `createReply` (unit-tested only; the header is off
   by default).
-- A UserKit bridge for the writer GDPR port (the host calls the port).
 - Tracking of messages with more than one recipient (as for Mailer sends).

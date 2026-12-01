@@ -495,6 +495,20 @@ final class MailboxSyncEngineTest extends TestCase
         self::assertSame('sentitems', $this->ports->stored['mbx-ana' . "\n" . 'm5']->folder->key);
     }
 
+    public function testADeletedSentMessageForgetsItsWriterAndAMoveKeepsIt(): void
+    {
+        $this->engine->start($this->ana);
+        $this->drain();
+        foreach (['m5', 'm6'] as $id) {
+            $this->mailboxConnection->insert('mail_kit_mailbox_send_writer', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => 'key-of-' . $id . '-0000001', 'writer_id' => 'u-1', 'writer_name' => 'Ana', 'recorded_at' => 1, 'provider_message_id' => $id]);
+        }
+        $this->graph->messages['m5'] = MailboxGraphFake::message('m5');
+        $this->graph->after['inbox'] = [['id' => 'm5', '@removed' => ['reason' => 'changed']], ['id' => 'm6', '@removed' => ['reason' => 'deleted']]];
+        $this->engine->sweep($this->ana);
+        $this->drain();
+        self::assertSame(['m5'], $this->mailboxConnection->fetchFirstColumn('SELECT provider_message_id FROM mail_kit_mailbox_send_writer'));
+    }
+
     public function testARefusedFolderIsRecordedOnceAndClearedByTheNextGoodSweep(): void
     {
         $this->engine->start($this->ana);

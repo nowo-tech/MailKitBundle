@@ -52,15 +52,19 @@ All notable changes to this project are documented here. The format follows
 - **Delegated-mailbox send on behalf** (D-20261129-15, Beacon "sent on behalf", spec 007). `OutgoingMailboxMail` takes an
   optional `onBehalfOf` (`Mailbox\Value\OnBehalfOf`: host user id + display name, at most 128 / 120 characters, no
   control characters). The From stays the mailbox; MailKit never sends the writer as `From` or `Sender`. The writer is:
-  - recorded with the send in the new table `mail_kit_mailbox_send_writer` (deleted with its send row by
-    `nowo:mail-kit:mailbox:purge` and by `disconnect()`);
+  - recorded with the send in the new table `mail_kit_mailbox_send_writer`;
   - passed to the new optional port `Mailbox\Port\MailboxSignatureProviderInterface`
     (`mailboxes.signature_provider`), whose signature MailKit appends after the text and, escaped, in a `<p>` at the
     end of the HTML;
   - written as a header when `mailboxes.send.on_behalf_header` names one (`X-…`, display name only, RFC 2047 encoded;
     default null = none);
   - returned on the sent copy: `SyncedMessage::$onBehalfOf` (`MessageOrigin::SentCopy` only).
-  GDPR: `Mailbox\Service\MailboxWriterPersonalDataInterface` (`eraseWriter()` / `exportWriter()`, exact match).
+  GDPR: `Mailbox\Service\MailboxWriterPersonalDataInterface` (`eraseWriter()` / `exportWriter()`, exact match), and
+  the UserKit `mailbox_writers` export section and eraser (with `personal_data.enabled`; writer ids from the new
+  `MailboxWriterResolverInterface`, `mailboxes.writer_resolver`, default `getId()`).
+  Retention of its own (owner answer Q4): `mailboxes.send.writer_retention` (default null = kept while the message
+  exists). The send purge keeps the writer of a sent message (with its provider id); the sweep finding the sent message
+  deleted, `disconnect()` and an erasure remove it.
 - **Send receipt**: `SentMessage` (already returned by `MailboxSenderInterface::send()` with the provider message id since
   2.5.0) gains `idempotencyKey` and `trackingSendId` (optional constructor arguments).
 - **Open / click tracking of delegated-mailbox sends** (Beacon spec 254 FR-022, spec 007), off by default. With

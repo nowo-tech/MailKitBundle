@@ -1371,8 +1371,9 @@ $sent->trackingSendId;  // tracking row of a tracked send, else null
 
 What MailKit does with the writer:
 
-- **Records it** with the send (`mail_kit_mailbox_send_writer`, deleted with the send row by the purge and by
-  `disconnect()`), and gives it back on the **sent copy**: `SyncedMessage::$onBehalfOf` (origin `SentCopy` only; the
+- **Records it** with the send (`mail_kit_mailbox_send_writer`) and keeps it while the message exists: the send purge
+  keeps the writer of a sent message (with its provider id); an erasure, `disconnect()`, the sweep finding the message
+  deleted, or `mailboxes.send.writer_retention` (default null) remove it. It gives it back on the **sent copy**: `SyncedMessage::$onBehalfOf` (origin `SentCopy` only; the
   Sent Items sweep does not carry it). The writer and the template id are part of the fingerprint, so the same key with
   another writer is a `MailboxSendKeyConflict`.
 - **Signature hook** (`mailboxes.signature_provider`): `MailboxSignatureProviderInterface::signatureFor(MailboxId,
@@ -1383,6 +1384,8 @@ What MailKit does with the writer:
   host id), RFC 2047 encoded. On Graph it is set when the draft is created (MIME of a new message, `internetMessageHeaders`
   of `createReply` / `createReplyAll` / `createForward`); on Gmail in the MIME.
 - **GDPR**: `MailboxWriterPersonalDataInterface::exportWriter($userId)` / `eraseWriter($userId)` (exact id, idempotent).
+  With `personal_data.enabled` and UserKit installed, the `mailbox_writers` export section and eraser call them with the
+  ids of your `MailboxWriterResolverInterface` (`mailboxes.writer_resolver`, default `getId()`).
   What was sent stays in the mailbox and at the recipients (the signature and the header are part of the message).
 
 **Tracking** (off by default; Beacon spec 254 FR-022). With `tracking.enabled: true` (see

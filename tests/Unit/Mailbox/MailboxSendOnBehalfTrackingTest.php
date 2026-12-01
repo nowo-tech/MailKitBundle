@@ -13,6 +13,7 @@ use Nowo\MailKitBundle\Mailbox\Engine\OutgoingExtras;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
 use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxSignatureProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxTrackingPolicyInterface;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
@@ -40,6 +41,7 @@ use Nowo\MailKitBundle\Tracking\TrackingDecision;
 use Nowo\MailKitBundle\Tracking\TrackingTokenSigner;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
+use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 use function hash;
@@ -305,17 +307,49 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         self::assertStringContainsString('mail_kit_mailbox_send_writer', $this->mailboxStore->missingTablesSql()[0], 'the schema command creates it');
     }
 
-    public function testPurgeAndDisconnectDeleteTheWriters(): void
+    public function testTheWriterOfASentMessageOutlivesTheSendPurgeUntilTheMessageOrTheMailboxGoes(): void
     {
         $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>'));
+        // A send that never named a sent message: its writer goes with its row.
         $this->mailboxConnection->insert('mail_kit_mailbox_send_writer', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => 'orphan-key-000001', 'writer_id' => 'u-2', 'writer_name' => 'Old', 'recorded_at' => 1]);
-        self::assertSame(1, $this->mailboxStore->purgeSends($this->clock->now()->getTimestamp() + 1));
-        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_writer'));
+        $later = $this->clock->now()->getTimestamp() + 1;
+        self::assertSame(1, $this->mailboxStore->purgeSends($later));
+        self::assertSame(0, $this->mailboxStore->purgeSends($later), 'idempotent: the kept writer is not counted');
+        self::assertSame([['mailbox_id' => 'mbx-ana', 'idempotency_key' => self::KEY, 'name' => 'Ana Ruiz', 'recorded_at' => '2026-11-23T12:00:00+00:00', 'provider_message_id' => 'DRAFT-1']], $this->mailboxStore->exportWriter('u-1'), 'kept with the sent message id');
+        self::assertSame([], $this->mailboxStore->exportWriter('u-2'));
 
+        self::assertSame(0, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-9'));
+        self::assertSame(0, $this->mailboxStore->forgetWriterOfMessage(new MailboxId('mbx-bob'), 'DRAFT-1'));
+        self::assertSame(1, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-1'), 'the message was deleted from the mailbox');
+
+        // While the send row exists the message is found through it; the retention purge and disconnect delete too.
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<p>Hi</p>'));
-        self::assertSame(1, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_writer'));
+        self::assertSame(1, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-2'));
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000003', html: '<p>Hi</p>'));
+        self::assertSame(0, $this->mailboxStore->purgeWriters($this->clock->now()->getTimestamp()));
+        self::assertSame(1, $this->mailboxStore->purgeWriters($later));
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000004', html: '<p>Hi</p>'));
         $this->mailboxStore->deleteMailbox($this->ana);
         self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_writer'));
+
+        $this->mailboxConnection->executeStatement('DROP TABLE mail_kit_mailbox_send_writer');
+        self::assertSame(0, $this->mailboxStore->purgeWriters($later));
+        self::assertSame(0, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-1'));
+    }
+
+    public function testThePurgeCommandDeletesWritersOnlyWithAWriterRetention(): void
+    {
+        $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>'));
+        $this->clock->modify('+400 days');
+        $kept = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock));
+        $kept->execute([]);
+        self::assertSame("1 send row(s) deleted.\n", $kept->getDisplay());
+        self::assertCount(1, $this->mailboxStore->exportWriter('u-1'));
+
+        $purged = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, null, 'P365D'));
+        $purged->execute([]);
+        self::assertSame("0 send row(s) deleted.\n1 writer row(s) deleted.\n", $purged->getDisplay());
+        self::assertSame([], $this->mailboxStore->exportWriter('u-1'));
     }
 
     public function testAnUnreadableStoredWriterIsIgnoredOnTheSentCopy(): void

@@ -930,7 +930,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             ->addTag('console.command', ['command' => MailboxSubscriptionsCommand::NAME]));
         $container->setDefinition(MailboxStatusCommand::class, (new Definition(MailboxStatusCommand::class, [new Reference(MailboxSyncInterface::class)]))
             ->addTag('console.command', ['command' => MailboxStatusCommand::NAME]));
-        $container->setDefinition(MailboxPurgeCommand::class, (new Definition(MailboxPurgeCommand::class, [new Reference(MailboxStore::class), $send['retention'], $clock, new Reference(MailboxSender::class), $send['writer_retention'], $trackingPolicy !== null ? $trackingRetention : null]))
+        $container->setDefinition(MailboxPurgeCommand::class, (new Definition(MailboxPurgeCommand::class, [new Reference(MailboxStore::class), $send['retention'], $clock, new Reference(MailboxSender::class), $send['writer_retention'], $trackingRetention, $send['writer_retention'] === null && $mailboxes['gmail']['enabled']]))
             ->addTag('console.command', ['command' => MailboxPurgeCommand::NAME]));
 
         if (!$personalData || !interface_exists(PersonalDataEraserInterface::class)) {

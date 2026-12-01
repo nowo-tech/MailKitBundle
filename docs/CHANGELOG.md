@@ -48,6 +48,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **MailKit's own pixel in synced messages** (audit ZGA-L1): the clean-up of every message delivered to the sink now
+  finds this application's pixel however it is referenced — unquoted attributes, `srcset`, `<picture><source>`,
+  `data-*` attributes, attributes holding a `>`, mixed case, character references, percent-encoding and
+  proxy-wrapped URLs (e.g. Gmail's `googleusercontent.com/…#https://app/…/TOKEN.gif`) — and neutralises it in CSS
+  backgrounds (`background` attributes, `url()` in `style` attributes and `<style>` elements become `none`). New
+  internal `Tracking\OwnPixelStripper` (a tokenizer that keeps the rest of the HTML byte for byte). Tracked links are
+  also restored in unquoted `href` attributes.
+- **Tracked-link candidates in text bodies** (audit ZGA-I5): a URL followed by sentence punctuation
+  (`see https://app/s/TOKEN.`) is also looked up without it, so its original URL is restored. The 500-URL cap per
+  message is documented.
+- **Tracked links outlive a removed tracking policy** (audit ZGA-L3): `nowo:mail-kit:mailbox:purge` now deletes the
+  tracked links older than `tracking.retention` whatever `mailboxes.tracking_policy` / `tracking.enabled` say, so rows
+  recorded before the policy was removed are still purged (nothing happens without the table).
+- **Writers of sends without a provider id** (audit ZGA-L4): the send purge kept the writer of an `unknown` (or `sent`)
+  send without a provider message id forever with `writer_retention: null` — nothing could ever match or delete it. It
+  is now deleted with its send row; writers of sends with a provider id are kept as before. CONFIGURATION wording fixed.
+- **Writer-retention warning** (audit ZGA-I3): the container-build warning is only in the build log; `nowo:mail-kit:mailbox:purge`
+  now also prints it on every run while `writer_retention` is null and Gmail mailboxes are enabled.
+- Docs (audits ZGA-L2, ZGA-I1, ZGA-I2): a copy received by another connected mailbox loses the pixel but keeps the
+  tracked links (links are scoped to the sending mailbox), so a click there still counts; CONCURRENCY "Send purge" row;
+  `LinkErasingTrackingPersonalData` docblock.
+
 ## [2.11.0] - 2026-12-01
 
 ### Added

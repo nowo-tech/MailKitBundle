@@ -147,7 +147,8 @@ when not every admin may change the transport.
   `mailboxes.send.writer_retention` (default null = kept while the message exists; **not** tied to `send.retention`).
   It is deleted by an erasure (`MailboxWriterPersonalDataInterface`, or the UserKit `mailbox_writers` eraser / export
   section with `personal_data.enabled`), by `disconnect()`, when the sweep finds the sent message deleted from the
-  mailbox, by the writer retention when set, and with the send row of a send that never left. With null retention,
+  mailbox, by the writer retention when set, and with the send row of a send that never left or has no provider
+  message id (2.11.1). With null retention,
   writers of Gmail sends, of mailboxes that do not follow Sent Items and of soft-deleted messages are kept indefinitely:
   set a fixed retention there (e.g. P365D). Record the chosen retention in your processing register. The UserKit
   `mailbox_writers` eraser runs in UserKit's transaction; on a separate mailbox connection it is not atomic with the

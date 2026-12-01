@@ -151,7 +151,8 @@ final class MailboxKernelTest extends KernelTestCase
         $tester->run(['command' => 'nowo:mail-kit:mailbox:subscriptions']);
         self::assertSame(0, $tester->getStatusCode());
         $tester->run(['command' => 'nowo:mail-kit:mailbox:purge']);
-        self::assertSame("0 send row(s) deleted.\n", $tester->getDisplay());
+        // 2.11.1 (ZGA-L3): the tracked links are purged whatever the tracking configuration (no table: 0).
+        self::assertSame("0 send row(s) deleted.\n0 tracked link row(s) deleted.\n", $tester->getDisplay());
         self::assertInstanceOf(MailboxSenderInterface::class, $this->container($kernel)->get(MailboxSenderInterface::class));
     }
 

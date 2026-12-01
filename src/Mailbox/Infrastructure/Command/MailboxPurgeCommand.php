@@ -28,6 +28,11 @@ use function sprintf;
  * 2.11.0: the writers of sends made on behalf outlive their send row while the message exists; with
  * `mailboxes.send.writer_retention` set, writers recorded before it are deleted too; with `mailboxes.tracking_policy`,
  * the tracked links older than `tracking.retention`.
+ *
+ * 2.11.1: the tracked links older than `tracking.retention` are purged whatever the tracking configuration (audit
+ * ZGA-L3: after `mailboxes.tracking_policy` or `tracking.enabled` is removed, the rows left are still deleted; nothing
+ * happens without the table), and each run warns when `writer_retention` is null while Gmail mailboxes are enabled
+ * (audit ZGA-I3: the container-build warning is only in the build log).
  */
 #[AsCommand(name: self::NAME, description: 'Delete settled delegated-mailbox send rows older than the retention.')]
 final class MailboxPurgeCommand extends Command
@@ -35,12 +40,17 @@ final class MailboxPurgeCommand extends Command
     /** Command name. */
     public const NAME = 'nowo:mail-kit:mailbox:purge';
 
+    /** Warning printed on every run while `writer_retention` is null and Gmail mailboxes are enabled (2.11.1, audit ZGA-I3). */
+    public const WRITER_RETENTION_WARNING = 'Warning: nowo_mail_kit.mailboxes.send.writer_retention is null while Gmail mailboxes are enabled: writers of Gmail sends made on behalf are kept until an erasure or a disconnect. Set a fixed retention such as "P365D".';
+
     /**
      * @param string $retention `mailboxes.send.retention` (ISO 8601 days / hours)
      * @param string|null $writerRetention `mailboxes.send.writer_retention` (ISO 8601 days / hours), null = kept while the
      *                                     message exists
-     * @param string|null $linkRetention `tracking.retention` with `mailboxes.tracking_policy` (the tracked links of mailbox
-     *                                   sends live as long as their tracking row), null = none recorded
+     * @param string|null $linkRetention `tracking.retention` (the tracked links of mailbox sends live as long as their
+     *                                   tracking row; 2.11.1: always set by the bundle), null = not purged
+     * @param bool $writerRetentionWarning 2.11.1: `writer_retention` is null while Gmail mailboxes are enabled (warned on
+     *                                     every run)
      */
     public function __construct(
         private readonly MailboxStore $store,
@@ -49,6 +59,7 @@ final class MailboxPurgeCommand extends Command
         private readonly ?MailboxSender $sender = null,
         private readonly ?string $writerRetention = null,
         private readonly ?string $linkRetention = null,
+        private readonly bool $writerRetentionWarning = false,
     ) {
         parent::__construct(self::NAME);
     }
@@ -60,6 +71,9 @@ final class MailboxPurgeCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
+        if ($this->writerRetentionWarning) {
+            $output->writeln('<comment>' . self::WRITER_RETENTION_WARNING . '</comment>');
+        }
         $before = ($this->clock ?? new NativeClock())->now()->getTimestamp() - MailboxSyncOptions::seconds($this->retention);
         if ($input->getOption('drafts') === true && $this->sender instanceof MailboxSender) {
             // Rows whose draft could not be dealt with are kept for the next run.

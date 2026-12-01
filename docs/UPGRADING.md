@@ -89,6 +89,22 @@
 
 ## Unreleased
 
+From **2.11.0** (no configuration change, no BC break):
+
+- `nowo:mail-kit:mailbox:purge` always prints a `tracked link row(s) deleted` line and purges
+  `mail_kit_mailbox_send_link` rows older than `tracking.retention`, also after `mailboxes.tracking_policy` or
+  `tracking.enabled` was removed (audit ZGA-L3). It prints a warning on every run while
+  `mailboxes.send.writer_retention` is null and Gmail mailboxes are enabled (ZGA-I3).
+- The send purge now deletes the writer of a purged `sent` / `unknown` send that has no provider message id (it could
+  never be matched to a message again; ZGA-L4). Writers of sends with a provider id are kept as before.
+- The pixel clean-up of synced messages removes more references to MailKit's own pixel (ZGA-L1): any `img`, `source`,
+  `image` or `input` element that names the pixel base in any attribute (also inside a proxy URL) is dropped; on other
+  elements such attributes are removed and CSS `url()` naming it becomes `none`; a `style` attribute whose CSS still
+  names it afterwards (`image-set()`, CSS escapes, an unclosed `url(`) is removed and such a `<style>` element is emptied
+  (ZGM-L2). The scan is linear and never gives up on a large message (ZGM-L1, ZGQ-M1); comments and raw-text elements
+  are read as units, and numeric character references without `;` are decoded (ZGQ-L1, ZGQ-L2). URLs are not
+  normalised (see SECURITY).
+
 ## To 2.11.0
 
 From **2.10.3**:

@@ -245,6 +245,7 @@ final class TrackingConfigurationTest extends TestCase
         (new NowoMailKitExtension())->load([['tracking' => self::ENABLED, 'mailboxes' => $ports + ['tracking_policy' => 'app.mailbox_tracking', 'gmail' => ['enabled' => true]]]], $container);
         self::assertSame([EmailTrackingPersonalDataInterface::class, null, 0], $container->getDefinition(LinkErasingTrackingPersonalData::class)->getDecoratedService());
         self::assertSame('P90D', $container->getDefinition(MailboxPurgeCommand::class)->getArgument(5));
+        self::assertTrue($container->getDefinition(MailboxPurgeCommand::class)->getArgument(6), 'ZGA-I3: warned on every purge run');
         self::assertTrue($container->getParameter(NowoMailKitExtension::MAILBOX_WRITER_RETENTION_WARNING_PARAMETER));
         (new MailboxWriterRetentionPass())->process($container);
         self::assertStringContainsString('writer_retention is null while Gmail mailboxes are enabled', implode("\n", $container->getCompiler()->getLog()));
@@ -252,7 +253,8 @@ final class TrackingConfigurationTest extends TestCase
         $quiet = $this->container(['doctrine']);
         (new NowoMailKitExtension())->load([['mailboxes' => $ports + ['gmail' => ['enabled' => true], 'send' => ['writer_retention' => 'P365D']]]], $quiet);
         self::assertFalse($quiet->getParameter(NowoMailKitExtension::MAILBOX_WRITER_RETENTION_WARNING_PARAMETER));
-        self::assertNull($quiet->getDefinition(MailboxPurgeCommand::class)->getArgument(5));
+        self::assertSame('P90D', $quiet->getDefinition(MailboxPurgeCommand::class)->getArgument(5), 'ZGA-L3: links purged without a tracking policy too');
+        self::assertFalse($quiet->getDefinition(MailboxPurgeCommand::class)->getArgument(6));
         (new MailboxWriterRetentionPass())->process($quiet);
         (new MailboxWriterRetentionPass())->process(new ContainerBuilder());
         self::assertSame([], $quiet->getCompiler()->getLog());

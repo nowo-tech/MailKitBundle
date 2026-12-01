@@ -147,7 +147,8 @@ when not every admin may change the transport.
   `mailboxes.send.writer_retention` (default null = kept while the message exists; **not** tied to `send.retention`).
   It is deleted by an erasure (`MailboxWriterPersonalDataInterface`, or the UserKit `mailbox_writers` eraser / export
   section with `personal_data.enabled`), by `disconnect()`, when the sweep finds the sent message deleted from the
-  mailbox, by the writer retention when set, and with the send row of a send that never left. With null retention,
+  mailbox, by the writer retention when set, and with the send row of a send that never left or has no provider
+  message id (2.11.1). With null retention,
   writers of Gmail sends, of mailboxes that do not follow Sent Items and of soft-deleted messages are kept indefinitely:
   set a fixed retention there (e.g. P365D). Record the chosen retention in your processing register. The UserKit
   `mailbox_writers` eraser runs in UserKit's transaction; on a separate mailbox connection it is not atomic with the
@@ -437,6 +438,12 @@ brand surface is **re-verified (Delta IW-C **Pass**; IW-I12 Info: a host part re
 - **Admins choose the transport.** A user who may edit the `mailer` section can route all mail (including password
   resets) through a server they control. Restrict the section with Instance Settings `area_roles` and audit the
   `Mail settings changed.` notices.
+- **Own-pixel clean-up of synced messages** (2.11.1, audits ZGM-I1 / ZGQ-I1). The pixel base is matched as written,
+  after character-reference, percent and CSS-escape decoding; URLs are **not normalised**, so a copy of the pixel
+  rewritten with a trailing-dot host (`app.example.com./`), the default port (`:443`), backslashes, dot segments
+  (`/x/../e/o/`), a partial `<base href>` plus a relative `src`, or IDNA full-width / ideographic full-stop characters
+  is not recognised. Only a hand-crafted message can do that (a client that quotes or forwards the real message keeps
+  the URL as sent), and its worst effect is one extra open counted on that send: out of scope.
 - **Framework fallback.** `MAILER_DSN` is not validated (ops configuration).
 - **Recipients in the log** are personal data even without bodies: protect the UI, purge, honour erasure requests.
 - **Brand images are only as trustworthy as the reader.** The helper trusts the bytes `BrandAssetReaderInterface`

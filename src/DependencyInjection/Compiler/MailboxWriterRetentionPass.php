@@ -13,6 +13,8 @@ use Symfony\Component\DependencyInjection\ContainerBuilder;
  * while Gmail mailboxes are enabled: a Gmail send is never seen again by a sweep (send-only), so its writer is kept until
  * an erasure or a disconnect. Outlook mailboxes that do not follow Sent Items (or whose sent messages are only moved to
  * Deleted Items) keep writers the same way, which is only known at run time: see CONFIGURATION.
+ * 2.11.1 (audit ZGA-I3): `nowo:mail-kit:mailbox:purge` prints the same warning on every run, since this build log is
+ * rarely read.
  *
  * @internal
  */

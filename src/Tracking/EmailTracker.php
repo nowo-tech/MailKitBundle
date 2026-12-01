@@ -31,6 +31,7 @@ use function preg_match;
 use function preg_match_all;
 use function preg_replace_callback;
 use function rewind;
+use function rtrim;
 use function str_contains;
 use function str_ends_with;
 use function str_starts_with;
@@ -46,7 +47,6 @@ use const ENT_QUOTES;
 use const ENT_SUBSTITUTE;
 use const FNM_CASEFOLD;
 use const PHP_URL_HOST;
-use const PREG_SET_ORDER;
 
 /**
  * Prepares the tracked copy of an outgoing e-mail (1.10), called by the runtime transport right before delivery (in
@@ -75,6 +75,9 @@ final readonly class EmailTracker
 {
     /** Most URLs of one synced message looked up as tracked links (2.11.0). */
     public const MAX_LINK_CANDIDATES = 500;
+
+    /** Characters dropped from the end of a link candidate when it is also looked up without them (2.11.1, audit ZGA-I5). */
+    private const TRAILING_PUNCTUATION = '.,;:!?)]}';
 
     /** Longest tracking URL accepted from the rewriter. */
     public const MAX_URL = 2048;
@@ -215,7 +218,10 @@ final readonly class EmailTracker
 
     /**
      * The distinct absolute http(s) URLs of a message (2.11.0, audit ZFX-V-M1: the candidates whose tracked links are
-     * looked up), from its HTML (entities decoded) and its text; at most {@see self::MAX_LINK_CANDIDATES}.
+     * looked up), from its HTML (entities decoded) and its text; at most {@see self::MAX_LINK_CANDIDATES}, the first ones
+     * of the message (a longer message keeps the tracked links found after them). 2.11.1 (audit ZGA-I5): a URL that ends
+     * with sentence punctuation (`.`, `,`, `;`, `:`, `!`, `?`, closing brackets) is also looked up without it, so
+     * "see https://app/s/TOKEN." in a text body is restored.
      *
      * @return list<string>
      *
@@ -223,16 +229,24 @@ final readonly class EmailTracker
      */
     public function linkCandidates(?string $html, string $text): array
     {
-        $found = preg_match_all('~https?://[^\s<>"\'`]+~i', html_entity_decode((string) $html, ENT_QUOTES | ENT_HTML5, 'UTF-8') . ' ' . $text, $matches);
+        preg_match_all('~https?://[^\s<>"\'`]+~i', html_entity_decode((string) $html, ENT_QUOTES | ENT_HTML5, 'UTF-8') . ' ' . $text, $matches);
+        $urls = [];
+        foreach ($matches[0] as $url) {
+            $urls[] = $url;
+            $urls[] = rtrim($url, self::TRAILING_PUNCTUATION);
+        }
 
-        return $found > 0 ? array_slice(array_values(array_unique($matches[0])), 0, self::MAX_LINK_CANDIDATES) : [];
+        return array_slice(array_values(array_unique($urls)), 0, self::MAX_LINK_CANDIDATES);
     }
 
     /**
      * Removes this application's tracking from a synced message (2.11.0, audit ZFX-M2 / V-M1: any message of a delegated
-     * mailbox, e.g. its sent copy or a reply quoting it), so the team reading it never counts as the recipient: every image whose `src` or blocked
-     * `data-mail-kit-remote-src` is this application's pixel is dropped, and the tracked links of `$links` get their
-     * original URL back (in the HTML and the text). Anything it cannot parse is kept as it is.
+     * mailbox, e.g. its sent copy or a reply quoting it), so the team reading it never counts as the recipient: this
+     * application's pixel is dropped wherever it is referenced ({@see OwnPixelStripper}, 2.11.1: quoted or unquoted,
+     * `srcset`, `<picture><source>`, `data-*` attributes such as the blocked `data-mail-kit-remote-src`, CSS backgrounds,
+     * proxy-wrapped URLs, any attribute of an image element; a linear scan that fails closed), and the tracked links of
+     * `$links` get their original URL back in `href` attributes (quoted or not) and in the text. A link it cannot parse
+     * is kept as it is.
      *
      * @param array<string, string> $links tracked URL => original URL
      *
@@ -248,22 +262,11 @@ final readonly class EmailTracker
             $base = null;
         }
         if ($html !== null) {
-            $html = preg_replace_callback('~<img\b[^>]*>~i', static function (array $tag) use ($base): string {
-                if ($base === null || preg_match_all('~\b(?:src|data-mail-kit-remote-src)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')~i', $tag[0], $found, PREG_SET_ORDER) === 0) {
-                    return $tag[0];
-                }
-                foreach ($found as $value) {
-                    $url = strtolower(trim(html_entity_decode(($value[1] ?? '') . ($value[2] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
-                    if (str_starts_with($url, $base . '/')) {
-                        return '';
-                    }
-                }
-
-                return $tag[0];
-            }, $html) ?? $html;
+            // 2.11.1 (audit ZGA-L1): quoted or not, srcset, <picture><source>, CSS backgrounds, proxy-wrapped URLs.
+            $html = $base === null ? $html : OwnPixelStripper::strip($html, $base);
             if ($links !== []) {
-                $html = preg_replace_callback('~\bhref\s*=\s*(?:"([^"]*)"|\'([^\']*)\')~i', static function (array $href) use ($links): string {
-                    $url = trim(html_entity_decode($href[1] . ($href[2] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+                $html = preg_replace_callback('~\bhref\s*=\s*(?:"([^"]*)"|\'([^\']*)\'|([^\s>"\'][^\s>]*))~i', static function (array $href) use ($links): string {
+                    $url = trim(html_entity_decode($href[1] . ($href[2] ?? '') . ($href[3] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
 
                     return isset($links[$url]) ? 'href="' . htmlspecialchars($links[$url], ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8') . '"' : $href[0];
                 }, $html) ?? $html;

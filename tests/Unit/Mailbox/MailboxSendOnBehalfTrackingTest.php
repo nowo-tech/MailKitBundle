@@ -276,6 +276,29 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000009', html: self::HTML));
         self::assertSame(0, $this->mailboxStore->purgeTrackedLinks($this->clock->now()->getTimestamp()));
         self::assertSame(1, $this->mailboxStore->purgeTrackedLinks($this->clock->now()->getTimestamp() + 1));
+
+        // ZGM-I4: in batches of sends (here 2), one DELETE per send; newer rows are kept.
+        foreach (['k-1' => 10, 'k-2' => 10, 'k-3' => 10, 'k-4' => 99] as $key => $recorded) {
+            foreach ([1, 2] as $position) {
+                $this->mailboxConnection->insert('mail_kit_mailbox_send_link', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => $key, 'position' => $position, 'tracked_hash' => 'h', 'tracked_url' => 'u', 'original_url' => 'o', 'send_id' => 's-' . $key, 'recorded_at' => $recorded]);
+            }
+        }
+        self::assertSame(6, $this->mailboxStore->purgeTrackedLinks(50, 2));
+        self::assertSame(['k-4'], $this->mailboxConnection->fetchFirstColumn('SELECT DISTINCT idempotency_key FROM mail_kit_mailbox_send_link'));
+        self::assertSame(0, $this->mailboxStore->purgeTrackedLinks(50, 2));
+        // ZGQ-I2: a batch of 0 (or less) is one row at a time, never an endless loop; ZGQ-I3: oldest first.
+        $this->mailboxConnection->insert('mail_kit_mailbox_send_link', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => 'k-5', 'position' => 1, 'tracked_hash' => 'h', 'tracked_url' => 'u', 'original_url' => 'o', 'send_id' => 's-k-5', 'recorded_at' => 20]);
+        self::assertSame(3, $this->mailboxStore->purgeTrackedLinks(100, 0));
+        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_link'));
+        // ZGR-I1: rows still read but no longer deletable (a concurrent purge under REPEATABLE READ, simulated by a
+        // trigger that ignores the deletes) end the purge instead of looping forever.
+        foreach (['k-6', 'k-7'] as $key) {
+            $this->mailboxConnection->insert('mail_kit_mailbox_send_link', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => $key, 'position' => 1, 'tracked_hash' => 'h', 'tracked_url' => 'u', 'original_url' => 'o', 'send_id' => 's-' . $key, 'recorded_at' => 30]);
+        }
+        $this->mailboxConnection->executeStatement('CREATE TRIGGER keep_links BEFORE DELETE ON mail_kit_mailbox_send_link BEGIN SELECT RAISE(IGNORE); END');
+        self::assertSame(0, $this->mailboxStore->purgeTrackedLinks(100, 1));
+        $this->mailboxConnection->executeStatement('DROP TRIGGER keep_links');
+        self::assertSame(2, $this->mailboxStore->purgeTrackedLinks(100, 1));
     }
 
     public function testUntrackHandlesEveryRemoteImagesMode(): void
@@ -287,6 +310,13 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         self::assertSame('<p><img alt="x"><img src="https://app.example.com/other.gif"><a href="https://app.example.com/a?b=1&amp;c=2">a</a><a href="https://elsewhere.example/">b</a></p>', $clean['html']);
         self::assertSame('see https://app.example.com/a?b=1&c=2', $clean['text']);
         self::assertSame(['html' => null, 'text' => 't'], $tracker->untrack(null, 't', []));
+        // ZGA-L1: unquoted, srcset, proxied pixels go too; an unquoted tracked href gets its original URL back.
+        $html = '<p><IMG SRC=https://app.example.com/e/o/T.gif alt=x><picture><source srcset="https://app.example.com/e/o/T.gif 1x"><img src="https://cdn.example/a.png"></picture><img src="https://ci3.googleusercontent.com/meips/AB=s0#https://app.example.com/e/o/T.gif"><a href=https://app.example.com/s/x-1>a</a></p>';
+        self::assertSame('<p><picture><img src="https://cdn.example/a.png"></picture><a href="https://app.example.com/a?b=1&amp;c=2">a</a></p>', $tracker->untrack($html, '', $links)['html']);
+        // ZGA-I5: trailing punctuation of a text-body URL is also looked up without it.
+        self::assertSame(['https://app.example.com/s/x-1.', 'https://app.example.com/s/x-1', 'https://app.example.com/s/y)', 'https://app.example.com/s/y'], $tracker->linkCandidates(null, 'see https://app.example.com/s/x-1. (or https://app.example.com/s/y)'));
+        self::assertSame([], $tracker->linkCandidates('<p>none</p>', 'none'));
+        self::assertSame('see https://app.example.com/a?b=1&c=2.', $tracker->untrack(null, 'see https://app.example.com/s/x-1.', $links)['text']);
         $broken = new EmailTracker(new HostTrackingPolicy(), $this->rewriter, new ConfiguredTrackableLinkFilter([]), new CredentialLinkDetector(), $this->signer, $this->tracking, new HtmlLinkTracker(), 'javascript:x');
         self::assertSame('<img src="https://app.example.com/e/o/T.gif">', $broken->untrack('<img src="https://app.example.com/e/o/T.gif">', '', [])['html'], 'no valid base: nothing is recognised');
     }
@@ -460,18 +490,20 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
     public function testTheWriterOfASentMessageOutlivesTheSendPurgeUntilTheMessageOrTheMailboxGoes(): void
     {
         $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>'));
-        // A failed send never left: its writer goes with its row; an unknown one may have left: kept (ZFX-V-L1).
-        foreach (['failed-key-000001' => ['failed', null, 'u-2'], 'unknown-key-00001' => ['unknown', 'DRAFT-X', 'u-3'], 'unknown-key-00002' => ['unknown', null, 'u-4']] as $key => [$status, $id, $writer]) {
+        // A failed send never left: its writer goes with its row; an unknown one may have left: kept (ZFX-V-L1), unless it
+        // has no provider id — nothing could ever match it again (ZGA-L4), like a sent one without an id.
+        foreach (['failed-key-000001' => ['failed', null, 'u-2'], 'unknown-key-00001' => ['unknown', 'DRAFT-X', 'u-3'], 'unknown-key-00002' => ['unknown', null, 'u-4'], 'sent-key-00000001' => ['sent', null, 'u-5']] as $key => [$status, $id, $writer]) {
             $this->mailboxConnection->insert('mail_kit_mailbox_send', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => $key, 'payload_hash' => 'h', 'status' => $status, 'claim_token' => 't', 'provider_message_id' => $id, 'attempts' => 1, 'row_version' => 0, 'claimed_at' => 0, 'updated_at' => 0]);
             $this->mailboxConnection->insert('mail_kit_mailbox_send_writer', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => $key, 'writer_id' => $writer, 'writer_name' => 'Old', 'recorded_at' => 1]);
         }
         $later = $this->clock->now()->getTimestamp() + 1;
-        self::assertSame(4, $this->mailboxStore->purgeSends($later));
+        self::assertSame(5, $this->mailboxStore->purgeSends($later));
         self::assertSame(0, $this->mailboxStore->purgeSends($later), 'idempotent: the kept writer is not counted');
         self::assertSame([['mailbox_id' => 'mbx-ana', 'idempotency_key' => self::KEY, 'name' => 'Ana Ruiz', 'recorded_at' => '2026-11-23T12:00:00+00:00', 'provider_message_id' => 'DRAFT-1']], $this->mailboxStore->exportWriter('u-1'), 'kept with the sent message id');
         self::assertSame([], $this->mailboxStore->exportWriter('u-2'));
         self::assertSame('DRAFT-X', $this->mailboxStore->exportWriter('u-3')[0]['provider_message_id']);
-        self::assertNull($this->mailboxStore->exportWriter('u-4')[0]['provider_message_id']);
+        self::assertSame([], $this->mailboxStore->exportWriter('u-4'), 'unknown without a provider id: deleted with its row (ZGA-L4)');
+        self::assertSame([], $this->mailboxStore->exportWriter('u-5'), 'sent without a provider id: deleted with its row');
 
         self::assertSame(0, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-9'));
         self::assertSame(0, $this->mailboxStore->forgetWriterOfMessage(new MailboxId('mbx-bob'), 'DRAFT-1'));
@@ -481,7 +513,7 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<p>Hi</p>'));
         self::assertSame(1, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-2'));
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000003', html: '<p>Hi</p>'));
-        self::assertSame(2, $this->mailboxStore->purgeWriters($this->clock->now()->getTimestamp()), 'the two unknown writers recorded long ago');
+        self::assertSame(1, $this->mailboxStore->purgeWriters($this->clock->now()->getTimestamp()), 'the unknown writer with a provider id recorded long ago');
         self::assertSame(1, $this->mailboxStore->purgeWriters($later));
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000004', html: '<p>Hi</p>'));
         $this->mailboxStore->deleteMailbox($this->ana);
@@ -505,6 +537,11 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         $purged->execute([]);
         self::assertSame("0 send row(s) deleted.\n1 writer row(s) deleted.\n0 tracked link row(s) deleted.\n", $purged->getDisplay());
         self::assertSame([], $this->mailboxStore->exportWriter('u-1'));
+
+        // ZGA-I3: the Gmail writer-retention warning is printed on every run, not only in the container-build log.
+        $warned = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, null, null, 'P90D', true));
+        $warned->execute([]);
+        self::assertSame(MailboxPurgeCommand::WRITER_RETENTION_WARNING . "\n0 send row(s) deleted.\n0 tracked link row(s) deleted.\n", $warned->getDisplay());
     }
 
     public function testAnUnreadableStoredWriterIsIgnoredOnTheSentCopy(): void

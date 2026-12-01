@@ -39,6 +39,7 @@ use function implode;
 use function in_array;
 use function is_numeric;
 use function is_string;
+use function max;
 use function strlen;
 use function substr;
 
@@ -248,17 +249,40 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /**
      * Deletes the tracked links recorded before `$before` (2.11.0: `tracking.retention`, the life of their tracking
-     * row, audit ZFX-V-M1); returns how many. 0 without the table.
+     * row, audit ZFX-V-M1); returns how many. 0 without the table. 2.11.1 (audit ZGM-I4): in batches of the `$batch`
+     * oldest rows (at least 1, audit ZGQ-I2; by `recorded_at`, audit ZGQ-I3), one `DELETE` per send of the batch through
+     * the savepoint write path, so no single statement covers the whole table; it stops at a batch that deletes nothing
+     * (rows already deleted by a concurrent purge, audit ZGR-I1).
      *
      * @param int $before UNIX seconds
      */
-    public function purgeTrackedLinks(int $before): int
+    public function purgeTrackedLinks(int $before, int $batch = 500): int
     {
         if (!$this->tableExists($this->linkTable())) {
             return 0;
         }
+        $batch      = max(1, $batch);
+        $connection = $this->connection();
+        $deleted    = 0;
+        do {
+            $rows = $connection->fetchAllAssociative(
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->linkTable() . ' WHERE recorded_at < ? ORDER BY recorded_at', $batch),
+                [$before],
+            );
+            $sends = [];
+            foreach ($rows as $row) {
+                $sends[$row['mailbox_id'] . "\n" . $row['idempotency_key']] = [$row['mailbox_id'], $row['idempotency_key']];
+            }
+            $batchDeleted = 0;
+            foreach ($sends as [$mailbox, $key]) {
+                $batchDeleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$mailbox, $key, $before]);
+            }
+            $deleted += $batchDeleted;
+            // A batch that deletes nothing ends the purge (audit ZGR-I1): inside a REPEATABLE READ host transaction a
+            // concurrent purge may have deleted rows this snapshot still reads; the next run takes the rest.
+        } while (count($rows) === $batch && $batchDeleted > 0);
 
-        return $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE recorded_at < ?', [$before]);
+        return $deleted;
     }
 
     /**
@@ -887,6 +911,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      * Deletes settled send rows (`sent`, `failed`, `unknown`, `released`) not updated since `$before`, in batches;
      * in-flight rows (`drafting`, `sending`) are never purged. With `$keepDrafts`, `released` / `failed` rows that still
      * name a draft are kept, so the next `--drafts` purge retries that draft (audit ZAV-I). Returns the rows deleted.
+     * The writer of a purged `sent` / `unknown` send with a provider id keeps that id and stays; every other writer of a
+     * purged send is deleted (2.11.0 failed / released, 2.11.1 audit ZGA-L4 also without a provider id).
      *
      * @param int $before UNIX seconds
      */
@@ -903,11 +929,13 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $send       = $this->sendTable();
         if ($writers) {
             // 2.11.0: a writer outlives its send row while the message may exist (sent, or unknown: audit ZFX-V-L1), so it
-            // keeps the message's id; the writer of a send that never left (failed, released) goes with its row.
+            // keeps the message's id. 2.11.1 (audit ZGA-L4): every other writer of a purged send goes with its row — a send
+            // that never left (failed, released), and a sent / unknown send without a provider id, whose message can never
+            // be matched again (nothing would ever delete that writer with `writer_retention: null`).
             $sentOrUnknown = $send . '.status IN (?, ?) AND ' . $send . '.provider_message_id IS NOT NULL';
             $same          = $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key';
             $this->write('UPDATE ' . $writer . ' SET provider_message_id = (SELECT ' . $send . '.provider_message_id FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ') WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ' AND ' . $send . '.updated_at < ?)', [SendState::Sent->value, SendState::Unknown->value, SendState::Sent->value, SendState::Unknown->value, $before]);
-            $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (?, ?) AND ' . $send . '.updated_at < ?)', [SendState::Failed->value, SendState::Released->value, $before]);
+            $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (' . $in . ') AND ' . $send . '.updated_at < ?)', [...$settled, $before]);
         }
         do {
             $rows = $connection->fetchAllAssociative(

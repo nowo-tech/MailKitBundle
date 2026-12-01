@@ -1433,8 +1433,14 @@ copy, a Sent Items sweep, the recipient's reply quoting the message, a copy file
 own pixel (in every `html.remote_images` mode, also `allowed`) and gets the original URL back for each tracked link a
 send of that mailbox rewrote. The links are looked up by the tracked URL itself in `mail_kit_mailbox_send_link`, kept
 for `tracking.retention` like their tracking row (`nowo:mail-kit:mailbox:purge` deletes them after it) and deleted by the
-tracking erasure of the recipient and by `disconnect()`. Other images and links are left to your sink. A colleague who
-is also a connected mailbox and receives the message is therefore not counted when reading it in your UI.
+tracking erasure of the recipient and by `disconnect()`. Other images and links are left to your sink. The pixel is
+found however it is referenced (2.11.1, audit ZGA-L1: quoted or not, `srcset`, `<picture><source>`, `data-*`
+attributes, CSS backgrounds, proxy-wrapped URLs such as Gmail's image proxy). At most the first 500 URLs of a message
+are looked up as tracked links; a URL followed by sentence punctuation in a text body is also looked up without it.
+**A colleague who is also a connected mailbox** and receives the message (as a recipient, Cc or Bcc): opening it in
+your UI is not counted (the pixel is dropped from every synced message), but **a click in that copy still counts**: the
+tracked links are looked up only among the sends of the mailbox that received the copy, by design (audit ZGA-L2), so
+the colleague's copy keeps them.
 **Outside MailKit:** a person who opens the sent message in Outlook / OWA (Sent Items) loads the pixel and may click the
 tracked links; MailKit cannot change the mailbox's own copy. Gmail mailboxes have no copy.
 

@@ -953,12 +953,12 @@ final readonly class MailboxSender implements MailboxSenderInterface
             $this->forgetTracking($settings->id, $mail->idempotencyKey);
             $tracked = null;
         }
-        if ($this->tracksMailboxes()) {
+        if ($tracked instanceof TrackedBody && $tracked->links !== []) {
             try {
-                // Audit ZFX-M2: the sent copy gets its original links back from these rows.
-                $this->store->recordTrackedLinks($settings->id, $mail->idempotencyKey, $tracked instanceof TrackedBody ? $tracked->links : []);
+                // Audit ZFX-M2: synced copies get their original links back from these rows.
+                $this->store->recordTrackedLinks($settings->id, $mail->idempotencyKey, $tracked->sendId, $tracked->links);
             } catch (Throwable $failure) {
-                $tracked = StorageConflicts::isConflict($failure) ? throw $failure : $this->untracked($settings->id, $mail->idempotencyKey, $tracked, $failure);
+                $tracked = StorageConflicts::isConflict($failure) ? throw $failure : $this->untracked($settings->id, $mail->idempotencyKey, $failure);
             }
         }
         if ($tracked instanceof TrackedBody) {
@@ -977,12 +977,10 @@ final readonly class MailboxSender implements MailboxSenderInterface
      * The tracked links of a body could not be recorded: it is sent untracked (its row forgotten), so its sent copy
      * never credits the team's clicks to the recipient. Always null.
      */
-    private function untracked(MailboxId $mailbox, string $key, ?TrackedBody $tracked, Throwable $failure): null
+    private function untracked(MailboxId $mailbox, string $key, Throwable $failure): null
     {
         $this->logger?->warning('Mailbox send: the tracked links could not be recorded; the message is sent untracked.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
-        if ($tracked instanceof TrackedBody) {
-            $this->forgetTracking($mailbox, $key);
-        }
+        $this->forgetTracking($mailbox, $key);
 
         return null;
     }

@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Tests\Unit\DependencyInjection;
 
 use LogicException;
+use Nowo\MailKitBundle\DependencyInjection\Compiler\MailboxWriterRetentionPass;
 use Nowo\MailKitBundle\DependencyInjection\Configuration;
 use Nowo\MailKitBundle\DependencyInjection\NowoMailKitExtension;
 use Nowo\MailKitBundle\Integration\UserKit\EmailTrackingPersonalDataEraser;
@@ -13,6 +14,7 @@ use Nowo\MailKitBundle\Integration\UserKit\MailboxWritersPersonalDataEraser;
 use Nowo\MailKitBundle\Integration\UserKit\MailboxWritersPersonalDataExportProvider;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Tracking\LinkErasingTrackingPersonalData;
 use Nowo\MailKitBundle\Mailbox\Port\DefaultMailboxWriterResolver;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxWriterResolverInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
@@ -21,6 +23,7 @@ use Nowo\MailKitBundle\Tracking\ConfiguredTrackableLinkFilter;
 use Nowo\MailKitBundle\Tracking\DefaultTrackingRecipientResolver;
 use Nowo\MailKitBundle\Tracking\EmailLinkRewriterInterface;
 use Nowo\MailKitBundle\Tracking\EmailTracker;
+use Nowo\MailKitBundle\Tracking\EmailTrackingPersonalDataInterface;
 use Nowo\MailKitBundle\Tracking\EmailTrackingPolicyInterface;
 use Nowo\MailKitBundle\Tracking\Http\TrackingPixelController;
 use Nowo\MailKitBundle\Tracking\Message\RecordMailOpenHandler;
@@ -41,6 +44,7 @@ use Symfony\Component\DependencyInjection\Reference;
 
 use function array_filter;
 use function array_keys;
+use function implode;
 use function str_contains;
 use function str_repeat;
 
@@ -232,6 +236,26 @@ final class TrackingConfigurationTest extends TestCase
         $custom = $this->container(['doctrine']);
         (new NowoMailKitExtension())->load([['mailboxes' => $ports + ['writer_resolver' => 'app.writers'], 'personal_data' => ['enabled' => true]]], $custom);
         self::assertSame('app.writers', (string) $custom->getAlias(MailboxWriterResolverInterface::class));
+    }
+
+    public function testTheMailboxTrackingDecoratorAndTheWriterRetentionWarning(): void
+    {
+        $ports     = ['enabled' => true, 'token_provider' => 'app.tokens', 'directory' => 'app.directory', 'sink' => 'app.sink'];
+        $container = $this->container(['doctrine']);
+        (new NowoMailKitExtension())->load([['tracking' => self::ENABLED, 'mailboxes' => $ports + ['tracking_policy' => 'app.mailbox_tracking', 'gmail' => ['enabled' => true]]]], $container);
+        self::assertSame([EmailTrackingPersonalDataInterface::class, null, 0], $container->getDefinition(LinkErasingTrackingPersonalData::class)->getDecoratedService());
+        self::assertSame('P90D', $container->getDefinition(MailboxPurgeCommand::class)->getArgument(5));
+        self::assertTrue($container->getParameter(NowoMailKitExtension::MAILBOX_WRITER_RETENTION_WARNING_PARAMETER));
+        (new MailboxWriterRetentionPass())->process($container);
+        self::assertStringContainsString('writer_retention is null while Gmail mailboxes are enabled', implode("\n", $container->getCompiler()->getLog()));
+
+        $quiet = $this->container(['doctrine']);
+        (new NowoMailKitExtension())->load([['mailboxes' => $ports + ['gmail' => ['enabled' => true], 'send' => ['writer_retention' => 'P365D']]]], $quiet);
+        self::assertFalse($quiet->getParameter(NowoMailKitExtension::MAILBOX_WRITER_RETENTION_WARNING_PARAMETER));
+        self::assertNull($quiet->getDefinition(MailboxPurgeCommand::class)->getArgument(5));
+        (new MailboxWriterRetentionPass())->process($quiet);
+        (new MailboxWriterRetentionPass())->process(new ContainerBuilder());
+        self::assertSame([], $quiet->getCompiler()->getLog());
     }
 
     public function testTrackingNeedsTheMailerDecorator(): void

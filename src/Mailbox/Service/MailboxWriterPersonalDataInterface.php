@@ -15,13 +15,14 @@ use InvalidArgumentException;
  * What MailKit sent cannot be recalled: the writer's signature and the optional `on_behalf_header` are part of the
  * message in the mailbox and at its recipients (the host's own record of the message).
  *
- * Inside an open transaction on the mailbox connection the erasure joins it (savepoint). A database without the table
- * (the host never sends on behalf and never created it) answers 0 / an empty list.
- */
-/*
  * Writer ids are matched across every mailbox and tenant (audit ZFX-L6): use ids that are unique in the whole
  * application (a user UUID, not a per-tenant number). Erase after the person's sends in flight have settled: a send
  * still being composed records its writer once more when it is retried.
+ *
+ * Inside an open transaction on the mailbox connection the erasure joins it (savepoint). Through UserKit the
+ * `mailbox_writers` eraser runs in UserKit's transaction: when the mailbox connection is another one, that erasure is
+ * not atomic with the rest (run the erasure again after a failure; it is idempotent). A database without the table
+ * (the host never sends on behalf and never created it) answers 0 / an empty list.
  */
 interface MailboxWriterPersonalDataInterface
 {

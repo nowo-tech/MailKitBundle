@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Infrastructure\Store;
 
 use DateTimeImmutable;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Persistence\ManagerRegistry;
@@ -26,7 +28,9 @@ use Psr\Log\LoggerInterface;
 use SensitiveParameter;
 use Symfony\Component\Clock\NativeClock;
 
+use function array_chunk;
 use function array_fill;
+use function array_keys;
 use function assert;
 use function count;
 use function hash;
@@ -57,8 +61,10 @@ use const DATE_ATOM;
  *   onto the writer row first) and deletes only the writers of sends that never got one; the writer goes with an
  *   erasure ({@see MailboxWriterPersonalDataInterface}), `disconnect()`, the message reported deleted from the mailbox
  *   ({@see forgetWriterOfMessage()}) or `mailboxes.send.writer_retention` ({@see purgeWriters()});
- * - `<prefix>mail_kit_mailbox_send_link` (2.11.0, audit ZFX-M2): the tracked URL and the original URL of each link a
- *   tracked send rewrote, so its sent copy reaches the sink with the original links; deleted with its send row.
+ * - `<prefix>mail_kit_mailbox_send_link` (2.11.0, audit ZFX-M2 / V-M1): the tracked URL (and its SHA-256), the original
+ *   URL and the tracking send id of each link a tracked send rewrote, so any synced message quoting it reaches the sink
+ *   with the original links; kept for `tracking.retention` (as its tracking row), deleted by the tracking erasure of
+ *   the recipient and by `disconnect()`.
  *
  * No table holds an address, a subject, a body, a token or a recipient (the writer table holds the writer's id and name). Every state change is one conditional
  * statement (REQ-RUNTIME-003): first rows are inserted with a caught duplicate key, status transitions and the lease
@@ -157,48 +163,102 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /**
      * Replaces the tracked links of a key (2.11.0, audit ZFX-M2) in one transaction: every attempt of a key rewrites its
-     * links again, and only the attempt actually sent must be restorable. No table and no link: nothing to do.
+     * links again, and only the attempt actually sent must be restorable. Called only with links (audit ZFX-V-L3): an
+     * earlier attempt's rows name tracking URLs that were never delivered, so they are harmless until the retention.
      *
-     * @param array<string, string> $links tracked URL => original URL
+     * @param string $sendId tracking send id of the body (the tracking erasure deletes its links, audit ZFX-V-L2)
+     * @param non-empty-array<string, string> $links tracked URL => original URL
      */
-    public function recordTrackedLinks(MailboxId $mailbox, string $key, array $links): void
+    public function recordTrackedLinks(MailboxId $mailbox, string $key, string $sendId, array $links): void
     {
-        if ($links === [] && !$this->tableExists($this->linkTable())) {
-            return;
-        }
         $connection = $this->connection();
+        $now        = $this->now();
         // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
-        DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, $key, $links): void {
+        DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, $key, $sendId, $links, $now): void {
             $connection->executeStatement('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ?', [$mailbox->value, $key]);
             $position = 0;
             foreach ($links as $tracked => $original) {
-                $connection->insert($this->linkTable(), ['mailbox_id' => $mailbox->value, 'idempotency_key' => $key, 'position' => ++$position, 'tracked_url' => (string) $tracked, 'original_url' => $original]);
+                $connection->insert($this->linkTable(), [
+                    'mailbox_id'      => $mailbox->value,
+                    'idempotency_key' => $key,
+                    'position'        => ++$position,
+                    'tracked_hash'    => hash('sha256', (string) $tracked),
+                    'tracked_url'     => (string) $tracked,
+                    'original_url'    => $original,
+                    'send_id'         => $sendId,
+                    'recorded_at'     => $now,
+                ]);
             }
         });
     }
 
     /**
-     * The tracked links of the send of this mailbox that names this provider message id (2.11.0), tracked URL =>
-     * original URL; empty without the table or once the send row is purged.
+     * The original URL of each of `$urls` that a tracked send of this mailbox rewrote (2.11.0, audit ZFX-V-M1: looked up
+     * by the tracked URL itself, so any message that quotes or files the send is restored while the rows are kept);
+     * tracked URL => original URL. Empty without URLs or without the table (one table check per call).
+     *
+     * @param list<string> $urls candidate URLs found in a message
      *
      * @return array<string, string>
      */
-    public function trackedLinksOf(MailboxId $mailbox, string $providerMessageId): array
+    public function linksFor(MailboxId $mailbox, array $urls): array
     {
-        if (!$this->tableExists($this->linkTable())) {
+        if ($urls === [] || !$this->tableExists($this->linkTable())) {
             return [];
         }
-        $link  = $this->linkTable();
-        $send  = $this->sendTable();
+        $wanted = [];
+        foreach ($urls as $url) {
+            $wanted[hash('sha256', $url)] = $url;
+        }
         $links = [];
-        foreach ($this->connection()->fetchAllAssociative(
-            'SELECT ' . $link . '.tracked_url, ' . $link . '.original_url FROM ' . $link . ' INNER JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $link . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $link . '.idempotency_key WHERE ' . $send . '.mailbox_id = ? AND ' . $send . '.provider_message_id = ? ORDER BY ' . $link . '.position',
-            [$mailbox->value, $providerMessageId],
-        ) as $row) {
-            $links[(string) $row['tracked_url']] = (string) $row['original_url'];
+        foreach (array_chunk(array_keys($wanted), 500) as $chunk) {
+            foreach ($this->connection()->fetchAllAssociative(
+                'SELECT tracked_url, original_url FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND tracked_hash IN (?)',
+                [$mailbox->value, $chunk],
+                [ParameterType::STRING, ArrayParameterType::STRING],
+            ) as $row) {
+                // Exact match re-checked in PHP (the hash only narrows the rows).
+                if (in_array($row['tracked_url'], $wanted, true)) {
+                    $links[(string) $row['tracked_url']] = (string) $row['original_url'];
+                }
+            }
         }
 
         return $links;
+    }
+
+    /**
+     * Deletes the tracked links of these tracking send ids (2.11.0, audit ZFX-V-L2: the tracking erasure of a
+     * recipient); returns how many. 0 without the table.
+     *
+     * @param list<string> $sendIds
+     */
+    public function forgetTrackedLinks(array $sendIds): int
+    {
+        if ($sendIds === [] || !$this->tableExists($this->linkTable())) {
+            return 0;
+        }
+        $deleted = 0;
+        foreach (array_chunk($sendIds, 500) as $chunk) {
+            $deleted += (int) $this->connection()->executeStatement('DELETE FROM ' . $this->linkTable() . ' WHERE send_id IN (?)', [$chunk], [ArrayParameterType::STRING]);
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Deletes the tracked links recorded before `$before` (2.11.0: `tracking.retention`, the life of their tracking
+     * row, audit ZFX-V-M1); returns how many. 0 without the table.
+     *
+     * @param int $before UNIX seconds
+     */
+    public function purgeTrackedLinks(int $before): int
+    {
+        if (!$this->tableExists($this->linkTable())) {
+            return 0;
+        }
+
+        return $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE recorded_at < ?', [$before]);
     }
 
     /**
@@ -842,8 +902,12 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $writer     = $this->writerTable();
         $send       = $this->sendTable();
         if ($writers) {
-            // 2.11.0: a writer outlives its send row while the message exists, so it keeps the sent message's id.
-            $this->write('UPDATE ' . $writer . ' SET provider_message_id = (SELECT ' . $send . '.provider_message_id FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key AND ' . $send . '.status = ?) WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key AND ' . $send . '.status = ? AND ' . $send . '.updated_at < ?)', [SendState::Sent->value, SendState::Sent->value, $before]);
+            // 2.11.0: a writer outlives its send row while the message may exist (sent, or unknown: audit ZFX-V-L1), so it
+            // keeps the message's id; the writer of a send that never left (failed, released) goes with its row.
+            $sentOrUnknown = $send . '.status IN (?, ?) AND ' . $send . '.provider_message_id IS NOT NULL';
+            $same          = $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key';
+            $this->write('UPDATE ' . $writer . ' SET provider_message_id = (SELECT ' . $send . '.provider_message_id FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ') WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ' AND ' . $send . '.updated_at < ?)', [SendState::Sent->value, SendState::Unknown->value, SendState::Sent->value, SendState::Unknown->value, $before]);
+            $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (?, ?) AND ' . $send . '.updated_at < ?)', [SendState::Failed->value, SendState::Released->value, $before]);
         }
         do {
             $rows = $connection->fetchAllAssociative(
@@ -854,14 +918,6 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                 $deleted += $this->write('DELETE FROM ' . $this->sendTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND updated_at < ? AND status IN (' . $in . ')' . $keep, [$row['mailbox_id'], $row['idempotency_key'], $before, ...$settled, ...$keepArgs]);
             }
         } while (count($rows) === $batch);
-        if ($this->tableExists($this->linkTable())) {
-            $link = $this->linkTable();
-            $this->write('DELETE FROM ' . $link . ' WHERE NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $link . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $link . '.idempotency_key)', []);
-        }
-        if ($writers) {
-            // 2.11.0: writers of sends that never named a sent message (failed, unknown, released) go with their row.
-            $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND recorded_at < ? AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key)', [$before]);
-        }
 
         return $deleted;
     }
@@ -971,9 +1027,15 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             $table->addColumn('mailbox_id', 'string', ['length' => 128] + $exact);
             $table->addColumn('idempotency_key', 'string', ['length' => 128] + $exact);
             $table->addColumn('position', 'integer');
+            $table->addColumn('tracked_hash', 'string', ['length' => 64]);
             $table->addColumn('tracked_url', 'text');
             $table->addColumn('original_url', 'text');
+            $table->addColumn('send_id', 'string', ['length' => 32]);
+            $table->addColumn('recorded_at', 'bigint');
             $table->setPrimaryKey(['mailbox_id', 'idempotency_key', 'position']);
+            $table->addIndex(['mailbox_id', 'tracked_hash'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_hash');
+            $table->addIndex(['send_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_send');
+            $table->addIndex(['recorded_at'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_recorded');
         }
     }
 

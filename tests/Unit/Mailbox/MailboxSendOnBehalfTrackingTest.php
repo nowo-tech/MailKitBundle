@@ -15,6 +15,7 @@ use Nowo\MailKitBundle\Mailbox\Exception\MailboxSendFailed;
 use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Tracking\LinkErasingTrackingPersonalData;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxSignatureProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxTrackingPolicyInterface;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
@@ -251,10 +252,30 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         self::assertStringNotContainsString('/e/o/', (string) $swept->html);
         self::assertStringContainsString('href="https://app.example.com/issues/7"', (string) $swept->html);
 
-        // Once the send row is purged the links cannot be restored, but our pixel still goes.
-        self::assertSame([], $this->mailboxStore->trackedLinksOf($this->ana, 'DRAFT-9'));
+        // ZFX-V-M1: after the send row is purged the links are still restored (kept for tracking.retention), also in a
+        // reply of the recipient quoting the message in the inbox, which loses our pixel too.
         $this->mailboxStore->purgeSends($this->clock->now()->getTimestamp() + 1);
+        self::assertSame(1, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_link'));
+        $this->graph->messages['reply-1'] = MailboxGraphFake::message('reply-1', ['body' => ['contentType' => 'html', 'content' => '<p>Thanks!</p><blockquote>' . $body . '</blockquote>']]);
+        $this->graph->after['inbox']      = [['id' => 'reply-1']];
+        $this->engine->sweep($this->ana);
+        self::assertSame([], $this->drain());
+        $reply = $this->ports->stored['mbx-ana' . "\n" . 'reply-1'];
+        self::assertStringNotContainsString('/e/o/', (string) $reply->html);
+        self::assertStringNotContainsString($tracked, (string) $reply->html);
+        self::assertStringContainsString('href="https://app.example.com/issues/7"', (string) $reply->html);
+        self::assertSame([], $this->mailboxStore->linksFor($this->ana, []));
+        self::assertSame([], $this->mailboxStore->linksFor(new MailboxId('mbx-bob'), [$tracked]), 'scoped to the mailbox');
+
+        // The tracking erasure of the recipient deletes the links (ZFX-V-L2); the retention purge too.
+        $erasing = new LinkErasingTrackingPersonalData($this->tracking, $this->tracking, $this->mailboxStore);
+        self::assertSame(1, $erasing->eraseRecipient('contact-7'));
+        self::assertSame([], $erasing->exportRecipient('contact-7'));
         self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_link'));
+        self::assertSame(0, $this->mailboxStore->forgetTrackedLinks([]));
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000009', html: self::HTML));
+        self::assertSame(0, $this->mailboxStore->purgeTrackedLinks($this->clock->now()->getTimestamp()));
+        self::assertSame(1, $this->mailboxStore->purgeTrackedLinks($this->clock->now()->getTimestamp() + 1));
     }
 
     public function testUntrackHandlesEveryRemoteImagesMode(): void
@@ -280,7 +301,9 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         // Untracked sends need no table; the purge and disconnect skip it.
         $this->decision = TrackingDecision::none();
         self::assertNull($this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: self::HTML))->trackingSendId);
-        self::assertSame([], $this->mailboxStore->trackedLinksOf($this->ana, 'DRAFT-1'));
+        self::assertSame([], $this->mailboxStore->linksFor($this->ana, ['https://app.example.com/s/x-1']));
+        self::assertSame(0, $this->mailboxStore->forgetTrackedLinks(['0123']));
+        self::assertSame(0, $this->mailboxStore->purgeTrackedLinks(1));
         $this->mailboxStore->purgeSends($this->clock->now()->getTimestamp() + 1);
         self::assertGreaterThan(0, $this->mailboxStore->deleteMailbox($this->ana));
     }
@@ -437,13 +460,18 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
     public function testTheWriterOfASentMessageOutlivesTheSendPurgeUntilTheMessageOrTheMailboxGoes(): void
     {
         $this->sender->send($this->ana, $this->mail(html: '<p>Hi</p>'));
-        // A send that never named a sent message: its writer goes with its row.
-        $this->mailboxConnection->insert('mail_kit_mailbox_send_writer', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => 'orphan-key-000001', 'writer_id' => 'u-2', 'writer_name' => 'Old', 'recorded_at' => 1]);
+        // A failed send never left: its writer goes with its row; an unknown one may have left: kept (ZFX-V-L1).
+        foreach (['failed-key-000001' => ['failed', null, 'u-2'], 'unknown-key-00001' => ['unknown', 'DRAFT-X', 'u-3'], 'unknown-key-00002' => ['unknown', null, 'u-4']] as $key => [$status, $id, $writer]) {
+            $this->mailboxConnection->insert('mail_kit_mailbox_send', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => $key, 'payload_hash' => 'h', 'status' => $status, 'claim_token' => 't', 'provider_message_id' => $id, 'attempts' => 1, 'row_version' => 0, 'claimed_at' => 0, 'updated_at' => 0]);
+            $this->mailboxConnection->insert('mail_kit_mailbox_send_writer', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => $key, 'writer_id' => $writer, 'writer_name' => 'Old', 'recorded_at' => 1]);
+        }
         $later = $this->clock->now()->getTimestamp() + 1;
-        self::assertSame(1, $this->mailboxStore->purgeSends($later));
+        self::assertSame(4, $this->mailboxStore->purgeSends($later));
         self::assertSame(0, $this->mailboxStore->purgeSends($later), 'idempotent: the kept writer is not counted');
         self::assertSame([['mailbox_id' => 'mbx-ana', 'idempotency_key' => self::KEY, 'name' => 'Ana Ruiz', 'recorded_at' => '2026-11-23T12:00:00+00:00', 'provider_message_id' => 'DRAFT-1']], $this->mailboxStore->exportWriter('u-1'), 'kept with the sent message id');
         self::assertSame([], $this->mailboxStore->exportWriter('u-2'));
+        self::assertSame('DRAFT-X', $this->mailboxStore->exportWriter('u-3')[0]['provider_message_id']);
+        self::assertNull($this->mailboxStore->exportWriter('u-4')[0]['provider_message_id']);
 
         self::assertSame(0, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-9'));
         self::assertSame(0, $this->mailboxStore->forgetWriterOfMessage(new MailboxId('mbx-bob'), 'DRAFT-1'));
@@ -453,7 +481,7 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<p>Hi</p>'));
         self::assertSame(1, $this->mailboxStore->forgetWriterOfMessage($this->ana, 'DRAFT-2'));
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000003', html: '<p>Hi</p>'));
-        self::assertSame(0, $this->mailboxStore->purgeWriters($this->clock->now()->getTimestamp()));
+        self::assertSame(2, $this->mailboxStore->purgeWriters($this->clock->now()->getTimestamp()), 'the two unknown writers recorded long ago');
         self::assertSame(1, $this->mailboxStore->purgeWriters($later));
         $this->sender->send($this->ana, $this->mail(key: 'team-reply-000004', html: '<p>Hi</p>'));
         $this->mailboxStore->deleteMailbox($this->ana);
@@ -473,9 +501,9 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         self::assertSame("1 send row(s) deleted.\n", $kept->getDisplay());
         self::assertCount(1, $this->mailboxStore->exportWriter('u-1'));
 
-        $purged = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, null, 'P365D'));
+        $purged = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, null, 'P365D', 'P90D'));
         $purged->execute([]);
-        self::assertSame("0 send row(s) deleted.\n1 writer row(s) deleted.\n", $purged->getDisplay());
+        self::assertSame("0 send row(s) deleted.\n1 writer row(s) deleted.\n0 tracked link row(s) deleted.\n", $purged->getDisplay());
         self::assertSame([], $this->mailboxStore->exportWriter('u-1'));
     }
 

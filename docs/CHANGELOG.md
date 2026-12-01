@@ -74,8 +74,11 @@ All notable changes to this project are documented here. The format follows
   never-track templates still apply (`OutgoingMailboxMail::$templateId`, new, optional). The tracking row lives in the
   existing `mail_kit_tracking_send` (opens, `MailOpenedEvent`, erasure and export by recipient id as for Mailer sends);
   its send id derives from the mailbox and the idempotency key, so a retry of a key never stores a second row.
-  The sent copy and Sent Items messages reach the sink without MailKit's pixel and with their original links
-  (`mail_kit_mailbox_send_link`), so the team's own reading never counts as the recipient's (audit ZFX-M2).
+  Every message MailKit delivers to the sink (sent copy, Sent Items, replies quoting the send, any folder) reaches it
+  without MailKit's pixel and with its original links, looked up by tracked URL in `mail_kit_mailbox_send_link` (kept
+  for `tracking.retention`, erased with the tracking recipient), so the team's own reading never counts as the
+  recipient's (audits ZFX-M2, ZFX-V-M1). A container-build warning names `writer_retention: null` with Gmail enabled
+  (ZFX-V-M2).
 - Audit ZFX fixes before release: the writer header is one unfolded line in Graph JSON and is set on reply / forward
   drafts only with `mailboxes.send.on_behalf_header_on_replies` (default false); a key that fails for good forgets its
   tracking row and the receipt names the body actually sent; a retried tracking row takes the decision of the attempt

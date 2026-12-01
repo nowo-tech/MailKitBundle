@@ -92,9 +92,12 @@ longer name the writer. Purge and disconnect delete writer rows with their send 
   single statements in savepoints; the tracking steps run after the claim, before the draft, and a failure releases the
   key like any failure before the submit.
 
-- **FR-TRK-006** (audit ZFX-M2) The sent copy and Sent Items messages lose this application's pixel (every remote-images
-  mode) and get their original links back from `mail_kit_mailbox_send_link` (one transaction per attempt; deleted with
-  the send row) before the sink.
+- **FR-TRK-006** (audits ZFX-M2, ZFX-V-M1) Every synced message of a mailbox loses this application's pixel (every
+  remote-images mode) and gets its original links back, looked up by tracked URL (hash, exact re-check, scoped to the
+  mailbox) in `mail_kit_mailbox_send_link` (one transaction per attempt with links; kept for `tracking.retention`;
+  erased with the tracking recipient, ZFX-V-L2) before the sink. Outlook / OWA reading Sent Items is outside MailKit.
+- **FR-OBH-011** (audit ZFX-V-M2) `writer_retention: null` documented as indefinite for Gmail, unfollowed Sent Items
+  and soft deletes; container-build warning with Gmail enabled. Writers of `unknown` sends are kept (ZFX-V-L1).
 - **FR-OBH-010** (audit ZFX-M1) The header is one line (fold undone) and goes on Graph reply / forward drafts only with
   `send.on_behalf_header_on_replies`.
 - **FR-TRK-007** (audit ZFX-L1/L2/L3/L5) A failed key forgets its tracking row; the receipt names the body sent; a

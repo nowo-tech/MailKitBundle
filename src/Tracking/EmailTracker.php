@@ -17,6 +17,8 @@ use Symfony\Component\Mime\Message;
 use Throwable;
 
 use function array_slice;
+use function array_unique;
+use function array_values;
 use function count;
 use function fnmatch;
 use function html_entity_decode;
@@ -71,6 +73,9 @@ use const PREG_SET_ORDER;
  */
 final readonly class EmailTracker
 {
+    /** Most URLs of one synced message looked up as tracked links (2.11.0). */
+    public const MAX_LINK_CANDIDATES = 500;
+
     /** Longest tracking URL accepted from the rewriter. */
     public const MAX_URL = 2048;
 
@@ -209,8 +214,23 @@ final readonly class EmailTracker
     }
 
     /**
-     * Removes this application's tracking from a message the mailbox sent (2.11.0, audit ZFX-M2: its sent copy or a Sent
-     * Items sweep), so the team reading it never counts as the recipient: every image whose `src` or blocked
+     * The distinct absolute http(s) URLs of a message (2.11.0, audit ZFX-V-M1: the candidates whose tracked links are
+     * looked up), from its HTML (entities decoded) and its text; at most {@see self::MAX_LINK_CANDIDATES}.
+     *
+     * @return list<string>
+     *
+     * @internal
+     */
+    public function linkCandidates(?string $html, string $text): array
+    {
+        $found = preg_match_all('~https?://[^\s<>"\'`]+~i', html_entity_decode((string) $html, ENT_QUOTES | ENT_HTML5, 'UTF-8') . ' ' . $text, $matches);
+
+        return $found > 0 ? array_slice(array_values(array_unique($matches[0])), 0, self::MAX_LINK_CANDIDATES) : [];
+    }
+
+    /**
+     * Removes this application's tracking from a synced message (2.11.0, audit ZFX-M2 / V-M1: any message of a delegated
+     * mailbox, e.g. its sent copy or a reply quoting it), so the team reading it never counts as the recipient: every image whose `src` or blocked
      * `data-mail-kit-remote-src` is this application's pixel is dropped, and the tracked links of `$links` get their
      * original URL back (in the HTML and the text). Anything it cannot parse is kept as it is.
      *

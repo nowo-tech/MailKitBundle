@@ -74,9 +74,9 @@ use function substr;
  * - **Sent copy** (send path, Q-MB-6): {@see deliverSentCopy()} fetches a sent message from Sent Items whether or not
  *   that folder is followed and stores it with `MessageOrigin::SentCopy`, without the exclusion policy (the mailbox's
  *   own send). 2.11.0: the writer recorded with the send travels on it; with the mailbox tracking policy (an
- *   {@see EmailTracker} given), every sent copy and Sent Items message loses this application's pixel and gets its
- *   tracked links back as the original ones before the sink (audit ZFX-M2), and a message the sweep finds deleted
- *   (not moved) forgets its writer.
+ *   {@see EmailTracker} given), every message delivered to the sink, whatever its folder or origin, loses this
+ *   application's pixel and gets its tracked links back as the original ones (audit ZFX-M2 / V-M1), and a message the
+ *   sweep finds deleted (not moved) forgets its writer.
  * - **Send-only providers** (phase B2, Gmail, {@see SendOnlyMailboxGatewayInterface}): start / resume only check the
  *   account (and bind it); no cursor, subscription, sweep, renewal or sent copy ever runs for such a mailbox.
  */
@@ -385,11 +385,12 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             if ($writer instanceof OnBehalfOf) {
                 $synced = $synced->withOnBehalfOf($writer);
             }
-            if ($this->tracker instanceof EmailTracker && ($origin === MessageOrigin::SentCopy || $folder->key === FolderRef::sentItems()->key)) {
-                // Audit ZFX-M2: the team reading its own sent message never counts as the recipient's open or click.
-                $links  = $this->store->trackedLinksOf($mailbox, $synced->id->value);
+            if ($this->tracker instanceof EmailTracker) {
+                // Audit ZFX-M2 / V-M1: whatever the folder or origin (a sent copy, a reply quoting the send, a message filed
+                // elsewhere), the team reading it never counts as the recipient's open or click.
+                $links  = $this->store->linksFor($mailbox, $this->tracker->linkCandidates($synced->html, $synced->text));
                 $clean  = $this->tracker->untrack($synced->html, $synced->text, $links);
-                $synced = $synced->withBodies($clean['text'], $clean['html'], $links === [] ? $synced->snippet : strtr($synced->snippet, $links));
+                $synced = $clean['html'] === $synced->html && $clean['text'] === $synced->text ? $synced : $synced->withBodies($clean['text'], $clean['html'], $links === [] ? $synced->snippet : strtr($synced->snippet, $links));
             }
         } catch (MailboxGrantFailure $failure) {
             $this->grantFailed($mailbox, $settings->provider, $failure->reason);

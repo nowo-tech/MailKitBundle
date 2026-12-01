@@ -1371,9 +1371,12 @@ $sent->trackingSendId;  // tracking row of a tracked send, else null
 
 What MailKit does with the writer:
 
-- **Records it** with the send (`mail_kit_mailbox_send_writer`) and keeps it while the message exists: the send purge
-  keeps the writer of a sent message (with its provider id); an erasure, `disconnect()`, the sweep finding the message
-  deleted, or `mailboxes.send.writer_retention` (default null) remove it. It gives it back on the **sent copy**: `SyncedMessage::$onBehalfOf` (origin `SentCopy` only; the
+- **Records it** with the send (`mail_kit_mailbox_send_writer`) and keeps it while the message may exist: the send
+  purge keeps the writer of a sent (or unknown) message with its provider id; an erasure, `disconnect()`, the sweep
+  finding the message deleted, or `mailboxes.send.writer_retention` (default null) remove it. **With null, "while the
+  message exists" can mean indefinitely** (audit ZFX-V-M2): Gmail mailboxes (send-only, never swept), Outlook mailboxes
+  that do not follow Sent Items, and sent messages only moved to Deleted Items are never seen deleted. Set a fixed
+  `writer_retention` (e.g. `P365D`) there; the container build logs a warning when it is null and Gmail is enabled. It gives it back on the **sent copy**: `SyncedMessage::$onBehalfOf` (origin `SentCopy` only; the
   Sent Items sweep does not carry it). The writer and the template id are part of the fingerprint, so the same key with
   another writer is a `MailboxSendKeyConflict`.
 - **Signature hook** (`mailboxes.signature_provider`): `MailboxSignatureProviderInterface::signatureFor(MailboxId,
@@ -1424,11 +1427,16 @@ longer tracks removes it; a key that fails for good removes it too. A policy exc
 exceed `send.max_html_bytes` / `max_text_bytes` is sent untracked; the signature counts towards the limits. The
 signature is appended after MailKit's sanitiser output, so the host's markup cannot hide it.
 
-**The team never counts as the recipient** (audit ZFX-M2, Beacon request item 4): the sent copy (`SentCopy`) and every
-message of a Sent Items sweep lose MailKit's own pixel (in every `html.remote_images` mode, also `allowed`) and get the
-original URL back for each link the send rewrote (`mail_kit_mailbox_send_link`, kept until the send row is purged by
-`send.retention`; a Sent Items message read again after that keeps its tracked links, never the pixel). Other images and
-links are left to your sink. Gmail mailboxes have no copy.
+**The team never counts as the recipient** (audit ZFX-M2 / V-M1, Beacon request item 4): with
+`mailboxes.tracking_policy`, **every** message MailKit delivers to your sink, whatever its folder or origin (the sent
+copy, a Sent Items sweep, the recipient's reply quoting the message, a copy filed in another folder), loses MailKit's
+own pixel (in every `html.remote_images` mode, also `allowed`) and gets the original URL back for each tracked link a
+send of that mailbox rewrote. The links are looked up by the tracked URL itself in `mail_kit_mailbox_send_link`, kept
+for `tracking.retention` like their tracking row (`nowo:mail-kit:mailbox:purge` deletes them after it) and deleted by the
+tracking erasure of the recipient and by `disconnect()`. Other images and links are left to your sink. A colleague who
+is also a connected mailbox and receives the message is therefore not counted when reading it in your UI.
+**Outside MailKit:** a person who opens the sent message in Outlook / OWA (Sent Items) loads the pixel and may click the
+tracked links; MailKit cannot change the mailbox's own copy. Gmail mailboxes have no copy.
 
 ### Wiring
 

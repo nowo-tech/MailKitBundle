@@ -106,6 +106,12 @@ released; retry with the same key once the table exists). Without the link table
 (logged). Everything else (sends without a writer, untracked sends, purge, disconnect, the GDPR port) works without
 them.
 
+- `send.writer_retention: null` keeps writers indefinitely for Gmail mailboxes, Outlook mailboxes that do not follow
+  Sent Items and soft deletes; set a fixed value (e.g. `P365D`) there. The container build logs a warning when it is null
+  with Gmail enabled.
+- With `mailboxes.tracking_policy`, `nowo:mail-kit:mailbox:purge` also deletes tracked links older than
+  `tracking.retention`, and erasing a tracking recipient deletes the tracked links of their sends.
+
 - **Only new idempotency keys should carry a writer**: the writer is part of the fingerprint, so a key first used by
   2.10 (or without a writer) and retried with `onBehalfOf` is refused as `MailboxSendKeyConflict`.
 - **Writer ids must be unique in the whole application** (a user UUID, not a per-tenant number): the GDPR port matches

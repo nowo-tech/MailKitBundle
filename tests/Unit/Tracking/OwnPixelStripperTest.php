@@ -90,6 +90,8 @@ final class OwnPixelStripperTest extends TestCase
         yield 'raw-text start tag removed as a whole' => ['<title https://app.example.com&sol;e/o/T.gif>t</title>', '<title>t</title>'];
         yield 'tag holding markup loses the base only' => ['<a title="<b>" https://app.example.com/e/o/T.gif>x</a>', '<a title="<b>" https://T.gif>x</a>'];
         yield 'tag holding a comment end loses the base only' => ['<a title="-->" HTTPS://APP.example.com/e/o/T.gif>x</a>', '<a title="-->" HTTPS://T.gif>x</a>'];
+        yield 'vertical tab does not end a raw-text element' => ["<style>.x{}</style\x0B>.a{background:url(https://app.example.com/e/o/T.gif)}</style>x", "<style>.x{}</style\x0B>.a{background:none}</style>x"];
+        yield 'CSS escapes in svg title' => ['<svg><title><div style="background:url(https://app\\.example\\.com/e/o/T.gif)">t</div></title></svg>x', '<svg><title></title></svg>x'];
         yield 'tag holding markup and an encoded base' => ['<a title="<b>" https://app.example.com/e/o/ app.example.com&sol;e/o/>x</a>', 'x</a>'];
     }
 
@@ -161,6 +163,8 @@ final class OwnPixelStripperTest extends TestCase
             yield '1 MB of comment openings, jit ' . $jit => [$jit, str_repeat('<!--', intdiv($mb, 4)) . $pixel];
             yield '1 MB of look-alike end tags, jit ' . $jit => [$jit, '<textarea>' . str_repeat('</textareax', intdiv($mb, 11)) . '</textarea>' . $pixel];
             yield '1 MB of raw-text elements, jit ' . $jit => [$jit, str_repeat('<script></script>', intdiv($mb, 17) + 1) . $pixel];
+            yield '1 MB of comments closed by --!>, jit ' . $jit => [$jit, str_repeat('<!--a--!>', intdiv($mb, 9) + 1) . $pixel];
+            yield '1 MB of unterminated comment openings, jit ' . $jit => [$jit, str_repeat('<!--a', intdiv($mb, 5) + 1) . $pixel];
             yield '1 MB of tags holding markup, jit ' . $jit => [$jit, str_repeat('<a title="<b>" https://app.example.com/e/o/T.gif>', intdiv($mb, 49) + 1)];
         }
     }

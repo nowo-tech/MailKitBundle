@@ -83,6 +83,9 @@ final readonly class OwnPixelStripper
     /** White space between attributes (as the regular expression `\s` of the first 2.11.1 tokenizer: vertical tab included). */
     private const SPACE = " \t\n\r\x0B\x0C";
 
+    /** What ends the name of a raw-text end tag: no vertical tab, as in browsers (audit ZGR-L1). */
+    private const RAW_END = "\t\n\x0C\r />";
+
     /** Between attributes. */
     private const BETWEEN = self::SPACE . '/';
 
@@ -131,14 +134,14 @@ final readonly class OwnPixelStripper
         $length   = strlen($html);
         $lower    = strtolower($html);
         $next     = [-1, -1];
-        $bang     = -1;
+        $ends     = [-1, -1];
         $out      = '';
         $copied   = 0;
         $position = 0;
         while (($open = strpos($html, '<', $position)) !== false) {
             $position = $open + 1;
             if (!$inComment && substr($html, $position, 3) === '!--') {
-                [$from, $to, $position] = self::comment($html, $open + 4, $bang);
+                [$from, $to, $position] = self::comment($html, $open + 4, $ends);
                 if (self::mayName($html, $lower, $needle, $from, $to, $next)) {
                     $content = substr($html, $from, $to - $from);
                     $clean   = self::scan($content, $needle, true);
@@ -183,12 +186,14 @@ final readonly class OwnPixelStripper
 
     /**
      * The comment whose content starts at `$from` (after `<!--`): its content start and end and the position after it.
-     * It ends at the first `-->` or `--!>` (`<!-->` and `<!--->` are empty), or at the end of the input. `$bang` caches the
-     * next `--!>` so that the input is read once.
+     * It ends at the first `-->` or `--!>` (`<!-->` and `<!--->` are empty), or at the end of the input. `$ends` caches
+     * the next `-->` and the next `--!>` at or after an earlier comment, so that the input is read once (audit ZGR-M1).
+     *
+     * @param array{int, int} $ends
      *
      * @return array{int, int, int}
      */
-    private static function comment(string $html, int $from, int &$bang): array
+    private static function comment(string $html, int $from, array &$ends): array
     {
         $length = strlen($html);
         if (($html[$from] ?? '') === '>') {
@@ -197,15 +202,17 @@ final readonly class OwnPixelStripper
         if (substr($html, $from, 2) === '->') {
             return [$from, $from, $from + 2];
         }
-        if ($bang < $from) {
-            $at   = strpos($html, '--!>', $from);
-            $bang = $at === false ? PHP_INT_MAX : $at;
+        foreach (['-->', '--!>'] as $index => $end) {
+            if ($ends[$index] < $from) {
+                $at           = strpos($html, $end, $from);
+                $ends[$index] = $at === false ? PHP_INT_MAX : $at;
+            }
         }
-        $close = strpos($html, '-->', $from);
-        $close = $close === false ? $length : $close;
-        if ($bang < $close) {
-            return [$from, $bang, $bang + 4];
+        if ($ends[1] < $ends[0]) {
+            return [$from, $ends[1], $ends[1] + 4];
         }
+
+        $close = min($ends[0], $length);
 
         return [$from, $close, min($close + 3, $length)];
     }
@@ -360,7 +367,7 @@ final readonly class OwnPixelStripper
         $endTag = '</' . $name;
         $after  = strlen($endTag);
         $close  = $from;
-        while (($close = strpos($lower, $endTag, $close)) !== false && $close + $after < $length && strspn($html, self::TAG_NAME_END, $close + $after, 1) === 0) {
+        while (($close = strpos($lower, $endTag, $close)) !== false && $close + $after < $length && strspn($html, self::RAW_END, $close + $after, 1) === 0) {
             $close += $after;
         }
         $close = $close === false ? $length : $close;
@@ -369,7 +376,8 @@ final readonly class OwnPixelStripper
         }
         $content = substr($html, $from, $close - $from);
         $css     = $name === 'style';
-        if (!self::names($content, $needle, $css) && !self::names(self::decode($content), $needle, $css)) {
+        // CSS escapes are decoded in any raw text (audit ZGR-L2: svg `title` holding a `style` attribute).
+        if (!self::names($content, $needle, true) && !self::names(self::decode($content), $needle, true)) {
             return [$close, null];
         }
         if (!$css) {

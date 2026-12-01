@@ -251,7 +251,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      * Deletes the tracked links recorded before `$before` (2.11.0: `tracking.retention`, the life of their tracking
      * row, audit ZFX-V-M1); returns how many. 0 without the table. 2.11.1 (audit ZGM-I4): in batches of the `$batch`
      * oldest rows (at least 1, audit ZGQ-I2; by `recorded_at`, audit ZGQ-I3), one `DELETE` per send of the batch through
-     * the savepoint write path, so no single statement covers the whole table.
+     * the savepoint write path, so no single statement covers the whole table; it stops at a batch that deletes nothing
+     * (rows already deleted by a concurrent purge, audit ZGR-I1).
      *
      * @param int $before UNIX seconds
      */
@@ -272,10 +273,14 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             foreach ($rows as $row) {
                 $sends[$row['mailbox_id'] . "\n" . $row['idempotency_key']] = [$row['mailbox_id'], $row['idempotency_key']];
             }
+            $batchDeleted = 0;
             foreach ($sends as [$mailbox, $key]) {
-                $deleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$mailbox, $key, $before]);
+                $batchDeleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$mailbox, $key, $before]);
             }
-        } while (count($rows) === $batch);
+            $deleted += $batchDeleted;
+            // A batch that deletes nothing ends the purge (audit ZGR-I1): inside a REPEATABLE READ host transaction a
+            // concurrent purge may have deleted rows this snapshot still reads; the next run takes the rest.
+        } while (count($rows) === $batch && $batchDeleted > 0);
 
         return $deleted;
     }

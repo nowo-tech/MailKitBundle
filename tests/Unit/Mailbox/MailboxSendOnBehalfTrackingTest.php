@@ -290,6 +290,15 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         $this->mailboxConnection->insert('mail_kit_mailbox_send_link', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => 'k-5', 'position' => 1, 'tracked_hash' => 'h', 'tracked_url' => 'u', 'original_url' => 'o', 'send_id' => 's-k-5', 'recorded_at' => 20]);
         self::assertSame(3, $this->mailboxStore->purgeTrackedLinks(100, 0));
         self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_link'));
+        // ZGR-I1: rows still read but no longer deletable (a concurrent purge under REPEATABLE READ, simulated by a
+        // trigger that ignores the deletes) end the purge instead of looping forever.
+        foreach (['k-6', 'k-7'] as $key) {
+            $this->mailboxConnection->insert('mail_kit_mailbox_send_link', ['mailbox_id' => 'mbx-ana', 'idempotency_key' => $key, 'position' => 1, 'tracked_hash' => 'h', 'tracked_url' => 'u', 'original_url' => 'o', 'send_id' => 's-' . $key, 'recorded_at' => 30]);
+        }
+        $this->mailboxConnection->executeStatement('CREATE TRIGGER keep_links BEFORE DELETE ON mail_kit_mailbox_send_link BEGIN SELECT RAISE(IGNORE); END');
+        self::assertSame(0, $this->mailboxStore->purgeTrackedLinks(100, 1));
+        $this->mailboxConnection->executeStatement('DROP TRIGGER keep_links');
+        self::assertSame(2, $this->mailboxStore->purgeTrackedLinks(100, 1));
     }
 
     public function testUntrackHandlesEveryRemoteImagesMode(): void

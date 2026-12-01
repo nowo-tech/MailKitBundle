@@ -10,9 +10,9 @@ use function html_entity_decode;
 use function htmlspecialchars;
 use function in_array;
 use function is_string;
-use function ltrim;
 use function min;
 use function parse_url;
+use function preg_replace;
 use function preg_replace_callback;
 use function rawurldecode;
 use function str_contains;
@@ -104,6 +104,9 @@ final readonly class OwnPixelStripper
     /** Characters that may hide the base from a plain search: character references, percent-encoding, CSS escapes, breaks. */
     private const ENCODED = "%&\\\t\n\r";
 
+    /** A numeric character reference, with or without its `;` (audit ZGQ-L1). */
+    private const NUMERIC_REFERENCE = '~&#([xX][0-9a-fA-F]++|[0-9]++);?+~';
+
     /** CSS `url()` with a quoted or unquoted argument. */
     private const CSS_URL = '~url\(\s*+(?:"[^"]*+"|\'[^\']*+\'|[^)]*+)\s*+\)~i';
 
@@ -155,18 +158,19 @@ final readonly class OwnPixelStripper
             $raw        = in_array($name, self::RAW_TEXT, true);
             // Fast path: a tag without quotes ends at its first `>`; skip it when it cannot name the pixel.
             $stop = $position + $nameLength + strcspn($html, '"\'>', $position + $nameLength);
-            if (!$raw && $stop < $length && $html[$stop] === '>' && !self::mayName($html, $lower, $needle, $open, $stop + 1, $next)) {
-                $position = $stop + 1;
-
-                continue;
+            if ($stop < $length && $html[$stop] === '>' && !self::mayName($html, $lower, $needle, $open, $stop + 1, $next)) {
+                [$end, $tag] = [$stop + 1, null];
+            } else {
+                [$end, $tag] = self::scanTag($html, $lower, $open, $position + $nameLength, $name, $needle, $next);
             }
-            [$end, $tag] = self::scanTag($html, $lower, $open, $position + $nameLength, $name, $needle, $next);
-            $position    = $end;
-            $content     = null;
+            $position = $end;
+            $content  = null;
             if ($raw) {
                 // Never turn raw text into markup: a raw-text start tag that has to go is replaced by a bare one.
                 $tag                  = $tag === '' ? '<' . $name . '>' : $tag;
-                [$position, $content] = self::rawContent($html, $lower, $end, $name, $needle);
+                [$position, $content] = self::rawContent($html, $lower, $end, $name, $needle, $next);
+            } elseif ($tag === null) {
+                continue;
             }
             if ($content !== null || $tag !== null) {
                 $out .= substr($html, $copied, $open - $copied) . ($tag ?? substr($html, $open, $end - $open)) . ($content ?? '');
@@ -346,9 +350,11 @@ final readonly class OwnPixelStripper
      * once its character references are decoded (`<svg><style>`, audit ZGQ-L1); any other raw text naming the pixel is
      * emptied.
      *
+     * @param array{int, int} $next see {@see mayName()}
+     *
      * @return array{int, string|null}
      */
-    private static function rawContent(string $html, string $lower, int $from, string $name, string $needle): array
+    private static function rawContent(string $html, string $lower, int $from, string $name, string $needle, array &$next): array
     {
         $length = strlen($html);
         $endTag = '</' . $name;
@@ -357,7 +363,10 @@ final readonly class OwnPixelStripper
         while (($close = strpos($lower, $endTag, $close)) !== false && $close + $after < $length && strspn($html, self::TAG_NAME_END, $close + $after, 1) === 0) {
             $close += $after;
         }
-        $close   = $close === false ? $length : $close;
+        $close = $close === false ? $length : $close;
+        if (!self::mayName($html, $lower, $needle, $from, $close, $next)) {
+            return [$close, null];
+        }
         $content = substr($html, $from, $close - $from);
         $css     = $name === 'style';
         if (!self::names($content, $needle, $css) && !self::names(self::decode($content), $needle, $css)) {
@@ -419,27 +428,10 @@ final readonly class OwnPixelStripper
         if (!str_contains($value, '&')) {
             return $value;
         }
-        $out    = '';
-        $offset = 0;
-        while (($amp = strpos($value, '&#', $offset)) !== false) {
-            $first = $amp + 2;
-            $hex   = ($value[$first] ?? '') === 'x' || ($value[$first] ?? '') === 'X';
-            $first += $hex ? 1 : 0;
-            $digits = strspn($value, $hex ? self::HEX : '0123456789', $first);
-            if ($digits === 0) {
-                $out .= substr($value, $offset, $first - $offset);
-                $offset = $first;
-
-                continue;
-            }
-            $number = ltrim(substr($value, $first, $digits), '0');
-            $code   = strlen($number) > 7 ? 0xFFFD : (int) ($hex ? hexdec($number) : $number);
-            $out .= substr($value, $offset, $amp - $offset) . self::character($code);
-            $offset = $first + $digits;
-            $offset += ($value[$offset] ?? '') === ';' ? 1 : 0;
-        }
-
-        $decoded = html_entity_decode($out . substr($value, $offset), ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        // Each numeric reference gets its `;`, then PHP decodes it (leading zeros, `X`). Possessive and linear: no PCRE
+        // limit can stop it (if it ever failed, only the references with `;` would be decoded).
+        $value   = preg_replace(self::NUMERIC_REFERENCE, '&#$1;', $value) ?? $value;
+        $decoded = html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
 
         return $again ? self::decode($decoded, false) : $decoded;
     }
@@ -463,7 +455,7 @@ final readonly class OwnPixelStripper
         $offset = 0;
         while (($slash = strpos($css, '\\', $offset)) !== false) {
             $out .= substr($css, $offset, $slash - $offset);
-            $hex = strspn($css, '0123456789abcdefABCDEF', $slash + 1, 6);
+            $hex = strspn($css, self::HEX, $slash + 1, 6);
             if ($hex > 0) {
                 $code = (int) hexdec(substr($css, $slash + 1, $hex));
                 $out .= self::character($code);

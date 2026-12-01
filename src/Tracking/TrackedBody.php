@@ -16,11 +16,13 @@ final readonly class TrackedBody
      * @param string $sendId tracking send id (32 hexadecimal characters)
      * @param string $html HTML with rewritten links and / or the open pixel
      * @param string|null $text text with the same tracking URLs, or null to keep the host's text
+     * @param array<string, string> $links tracked URL => original URL (audit ZFX-M2: restored on the sent copy)
      */
     public function __construct(
         public string $sendId,
         public string $html,
         public ?string $text,
+        public array $links = [],
     ) {
     }
 }

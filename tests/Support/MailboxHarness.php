@@ -24,6 +24,7 @@ use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\RenewMailboxSubscription
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageIndexInterface;
+use Nowo\MailKitBundle\Tracking\EmailTracker;
 use Symfony\Component\Clock\MockClock;
 use Throwable;
 
@@ -59,7 +60,7 @@ trait MailboxHarness
 
     private MailboxSender $sender;
 
-    private function harness(?MailboxSyncOptions $options = null, string $prefix = '', ?MailboxSendOptions $sendOptions = null, ?MailboxMessageIndexInterface $index = null): void
+    private function harness(?MailboxSyncOptions $options = null, string $prefix = '', ?MailboxSendOptions $sendOptions = null, ?MailboxMessageIndexInterface $index = null, ?EmailTracker $tracker = null): void
     {
         $this->mailboxConnection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $registry                = $this->createStub(ManagerRegistry::class);
@@ -90,6 +91,7 @@ trait MailboxHarness
             $this->clock,
             $this->log,
             $index,
+            $tracker,
         );
         $sendOptions ??= new MailboxSendOptions();
         $this->sender  = new MailboxSender($this->engine, $this->mailboxStore, $this->bus, $sendOptions, $this->clock, $this->log);

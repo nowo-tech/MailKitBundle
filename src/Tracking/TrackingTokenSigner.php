@@ -134,6 +134,22 @@ final readonly class TrackingTokenSigner
     }
 
     /**
+     * The send ids of `$context` under every configured key, the current one first (2.11.0, audit ZFX-L3: a row stored
+     * before a secret rotation is still found and removed).
+     *
+     * @return non-empty-list<string>
+     */
+    public function sendIdsFor(string $context): array
+    {
+        $ids = [];
+        foreach ($this->keys as $key) {
+            $ids[] = bin2hex(substr(hash_hmac('sha256', self::SEND_ID_DOMAIN . "\n" . $context, $key, true), 0, 16));
+        }
+
+        return $ids;
+    }
+
+    /**
      * Token of a send id, issued now.
      *
      * @throws InvalidArgumentException for a malformed send id

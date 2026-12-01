@@ -18,7 +18,8 @@ final readonly class MailboxTrackingCandidate
     /**
      * @param MailboxId $mailbox the sending mailbox (the host resolves its owner and tenant)
      * @param string $recipient the only recipient address, lower-cased
-     * @param string|null $templateId `OutgoingMailboxMail::$templateId`, unvalidated hint of the host
+     * @param string|null $templateId `OutgoingMailboxMail::$templateId` as the host set it (checked for length and control
+     *                                characters only; it already matched no never-track pattern)
      * @param OnBehalfOf|null $onBehalfOf the writer, when the host gave one
      */
     public function __construct(

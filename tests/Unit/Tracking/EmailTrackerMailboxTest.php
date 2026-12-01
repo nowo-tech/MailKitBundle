@@ -59,11 +59,24 @@ final class EmailTrackerMailboxTest extends TestCase
         self::assertNotSame($id, (new TrackingTokenSigner(str_repeat('b', 40)))->sendIdFor("mbx\nkey-1"));
     }
 
+    public function testARotatedSecretFindsAndReplacesTheEarlierRow(): void
+    {
+        $old     = $this->tracker()->trackHtml('ctx', null, $this->decide(), self::HTML, null);
+        $rotated = new TrackingTokenSigner(str_repeat('n', 40), [str_repeat('a', 40)]);
+        self::assertSame($old?->sendId, $this->tracker(signer: static fn (): TrackingTokenSigner => $rotated)->trackedSendId('ctx'), 'found under the previous secret');
+        $new = $this->tracker(signer: static fn (): TrackingTokenSigner => $rotated)->trackHtml('ctx', null, $this->decide(), self::HTML, null);
+        self::assertNotSame($old?->sendId, $new?->sendId);
+        self::assertNull($this->store->find((string) $old?->sendId), 'the earlier row is removed');
+        self::assertSame(1, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'));
+        $this->tracker(signer: static fn (): TrackingTokenSigner => $rotated)->forgetMailboxSend('ctx');
+        self::assertSame(0, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'));
+    }
+
     public function testEnsureSendIsIdempotent(): void
     {
         self::assertTrue($this->store->ensureSend(str_repeat('c', 32), 'crm', 'contact-1', 'org'));
         self::assertTrue($this->store->ensureSend(str_repeat('c', 32), 'other', 'contact-2', null));
-        self::assertSame('contact-1', $this->store->find(str_repeat('c', 32))?->recipientId, 'the first row is kept');
+        self::assertSame(['contact-2', 'other', null], [$this->store->find(str_repeat('c', 32))?->recipientId, $this->store->find(str_repeat('c', 32))?->templateId, $this->store->find(str_repeat('c', 32))?->tenant], 'the attempt actually sent describes the row (ZFX-L2)');
         $this->trackingDb()->executeStatement('DROP TABLE mail_kit_tracking_send');
         self::assertFalse($this->store->ensureSend(str_repeat('d', 32), null, null, null));
     }
@@ -111,6 +124,8 @@ final class EmailTrackerMailboxTest extends TestCase
         self::assertNull($broken->trackHtml('a', null, $this->decide(), self::HTML, null));
         self::assertTrue($this->logger->has('Mail tracking signer unavailable'));
         self::assertNull($broken->trackedSendId('a'));
+        $broken->forgetMailboxSend('a');
+        self::assertTrue($this->logger->has('Mail tracking row of a failed mailbox send not removed'));
 
         $this->trackingDb()->executeStatement('ALTER TABLE mail_kit_tracking_send RENAME TO mail_kit_tracking_send_away');
         self::assertNull($this->tracker()->trackHtml('z', null, $this->decide(), self::HTML, null), 'a store failure sends untracked');

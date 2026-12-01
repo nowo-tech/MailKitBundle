@@ -18,6 +18,11 @@ use InvalidArgumentException;
  * Inside an open transaction on the mailbox connection the erasure joins it (savepoint). A database without the table
  * (the host never sends on behalf and never created it) answers 0 / an empty list.
  */
+/*
+ * Writer ids are matched across every mailbox and tenant (audit ZFX-L6): use ids that are unique in the whole
+ * application (a user UUID, not a per-tenant number). Erase after the person's sends in flight have settled: a send
+ * still being composed records its writer once more when it is retried.
+ */
 interface MailboxWriterPersonalDataInterface
 {
     /**

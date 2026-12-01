@@ -11,6 +11,7 @@ use Nowo\MailKitBundle\Mailbox\Engine\MailboxSender;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSendOptions;
 use Nowo\MailKitBundle\Mailbox\Engine\OutgoingExtras;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
+use Nowo\MailKitBundle\Mailbox\Exception\MailboxSendFailed;
 use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
@@ -30,6 +31,7 @@ use Nowo\MailKitBundle\Tests\Support\HostTrackingPolicy;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
+use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
 use Nowo\MailKitBundle\Tests\Support\ShortLinkRewriter;
 use Nowo\MailKitBundle\Tests\Support\TrackingStoreTrait;
 use Nowo\MailKitBundle\Tracking\ConfiguredTrackableLinkFilter;
@@ -44,12 +46,18 @@ use RuntimeException;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
+use function end;
 use function hash;
+use function iconv_mime_decode;
 use function json_decode;
 use function json_encode;
+use function mb_strlen;
+use function mb_substr;
 use function preg_match;
 use function quoted_printable_decode;
 use function str_repeat;
+use function substr;
+use function trim;
 
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_SLASHES;
@@ -87,14 +95,14 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->harness(sendOptions: new MailboxSendOptions(staleClaimSeconds: 120));
+        $this->tracking = $this->trackingStore(logger: new RecordingLogger());
+        $this->signer   = new TrackingTokenSigner(str_repeat('t', 40));
+        $this->rewriter = new ShortLinkRewriter();
+        $this->harness(sendOptions: new MailboxSendOptions(staleClaimSeconds: 120), tracker: $this->tracker(null));
         $this->ana = new MailboxId('mbx-ana');
-        $this->ports->add(MemoryMailboxPorts::settings('mbx-ana', 'ana@example.com', ['inbox']));
+        $this->ports->add(MemoryMailboxPorts::settings('mbx-ana', 'ana@example.com', ['inbox', 'sentitems']));
         $this->mailboxStore->insertMailbox($this->ana, MailboxProvider::Graph);
         $this->graph->messages['orig-1'] = MailboxGraphFake::message('orig-1');
-        $this->tracking                  = $this->trackingStore(logger: $this->log);
-        $this->signer                    = new TrackingTokenSigner(str_repeat('t', 40));
-        $this->rewriter                  = new ShortLinkRewriter();
         $this->decision                  = TrackingDecision::track('contact-7', 'org-1');
         $this->sender                    = $this->sender();
     }
@@ -156,6 +164,125 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         self::assertSame('html', $patch['contentType']);
         self::assertStringContainsString('<p>Thanks</p><p>Ana Ruiz, Support team</p><img src="https://app.example.com/e/o/', $patch['content']);
         self::assertNotNull($sent->trackingSendId);
+    }
+
+    public function testALongNonAsciiWriterNameIsOneHeaderLineOnEveryReplyKind(): void
+    {
+        $name = str_repeat('María José Núñez Íñiguez ', 4) . 'Ñ';
+        self::assertGreaterThanOrEqual(100, mb_strlen($name));
+        foreach ([OutgoingKind::Reply, OutgoingKind::ReplyAll, OutgoingKind::Forward] as $i => $kind) {
+            $this->sender->send($this->ana, $this->mail($kind, key: 'long-name-key-00' . $i, html: '<p>Hi</p>', name: mb_substr($name, 0, 120)));
+        }
+        foreach (['/createReply', '/createReplyAll', '/createForward'] as $action) {
+            $raw = $this->graph->matching($action, 'POST');
+            $raw = end($raw);
+            self::assertIsArray($raw);
+            self::assertStringNotContainsString('\r', $raw['raw']);
+            self::assertStringNotContainsString('\n', $raw['raw']);
+            $header = json_decode($raw['raw'], true, 512, JSON_THROW_ON_ERROR)['message']['internetMessageHeaders'][0];
+            self::assertDoesNotMatchRegularExpression('/[\r\n]/', $header['value']);
+            self::assertSame(trim(mb_substr($name, 0, 120)), iconv_mime_decode($header['value'], 0, 'UTF-8'));
+        }
+
+        // Off by default: a reply draft is created without the header; a new message still carries it in its MIME.
+        $this->sender = $this->sender(replies: false);
+        $this->sender->send($this->ana, $this->mail(OutgoingKind::Reply, key: 'no-reply-header-01', html: '<p>Hi</p>'));
+        $create = $this->graph->matching('/createReply', 'POST');
+        self::assertSame('{}', end($create)['raw'] ?? null);
+        $this->sender->send($this->ana, $this->mail(key: 'no-reply-header-02', html: '<p>Hi</p>'));
+        self::assertStringContainsString('X-Sent-On-Behalf-Of: Ana Ruiz', $this->graph->mime['DRAFT-5']);
+    }
+
+    public function testAFailedKeyForgetsItsTrackingRowAndTheSignatureIsAppendedAfterTheSanitiser(): void
+    {
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => $method === 'POST' && $path === '/v1.0/me/messages'
+            ? MailboxGraphFake::json(['error' => ['code' => 'ErrorInvalidRecipients']], 400)
+            : null;
+
+        try {
+            $this->sender->send($this->ana, $this->mail(html: self::HTML));
+            self::fail('Refused.');
+        } catch (MailboxSendFailed) {
+        }
+        self::assertSame(0, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'), 'ZFX-L1');
+        $this->graph->override = null;
+
+        // ZFX-L4: unbalanced host markup cannot swallow the signature.
+        $this->decision = TrackingDecision::none();
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<div><p>Hi <b>there', template: null, writer: true));
+        self::assertMatchesRegularExpression('~</div><p>Ana Ruiz, Support team</p>~', quoted_printable_decode($this->graph->mime['DRAFT-1']));
+    }
+
+    public function testTrackingNeverPushesAMessageOverTheLimitsAndTheSignatureIsCounted(): void
+    {
+        $options      = new MailboxSendOptions(staleClaimSeconds: 120, maxHtmlBytes: 1100);
+        $this->sender = $this->sender(options: $options);
+        $html         = '<p>' . str_repeat('a', 900) . '</p><a href="https://app.example.com/issues/7">Issue</a>';
+        $sent         = $this->sender->send($this->ana, $this->mail(html: $html, writer: false, template: 'crm_reply'));
+        self::assertNull($sent->trackingSendId, 'the pixel would exceed max_html_bytes: sent untracked');
+        self::assertSame(0, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'));
+        self::assertStringNotContainsString('/e/o/', quoted_printable_decode($this->graph->mime['DRAFT-1']));
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: '<p>' . str_repeat('a', 1080) . '</p>'));
+    }
+
+    public function testTheSentCopyAndASentItemsSweepNeverKeepOurPixelOrTrackedLinks(): void
+    {
+        $sent                                     = $this->sender->send($this->ana, $this->mail(html: self::HTML));
+        $tracked                                  = 'https://app.example.com/s/' . substr((string) $sent->trackingSendId, 0, 8) . '-1';
+        $body                                     = '<p>Hello</p><a href="' . $tracked . '">Issue</a><img src="https://app.example.com/e/o/' . str_repeat('A', 48) . '.gif" width="1" height="1"><img src="https://cdn.example.net/logo.png">';
+        $this->graph->messages['DRAFT-1']['body'] = ['contentType' => 'html', 'content' => $body];
+        self::assertSame([], $this->drain());
+        $copy = $this->ports->stored['mbx-ana' . "\n" . 'DRAFT-1'];
+        self::assertStringNotContainsString('/e/o/', (string) $copy->html, 'our pixel is gone (request item 4)');
+        self::assertStringNotContainsString($tracked, (string) $copy->html);
+        self::assertStringContainsString('href="https://app.example.com/issues/7"', (string) $copy->html);
+        self::assertStringContainsString('cdn.example.net', (string) $copy->html, 'other images are the sink\'s business');
+        self::assertSame(1, $copy->remoteImagesBlocked);
+
+        // The same message reached again by a Sent Items sweep.
+        unset($this->ports->stored["mbx-ana\nDRAFT-1"]);
+        $this->graph->delta['sentitems'] = [[['id' => 'DRAFT-1']]];
+        $this->engine->start($this->ana);
+        self::assertSame([], $this->drain());
+        $swept = $this->ports->stored['mbx-ana' . "\n" . 'DRAFT-1'];
+        self::assertSame('sentitems', $swept->folder->key);
+        self::assertStringNotContainsString('/e/o/', (string) $swept->html);
+        self::assertStringContainsString('href="https://app.example.com/issues/7"', (string) $swept->html);
+
+        // Once the send row is purged the links cannot be restored, but our pixel still goes.
+        self::assertSame([], $this->mailboxStore->trackedLinksOf($this->ana, 'DRAFT-9'));
+        $this->mailboxStore->purgeSends($this->clock->now()->getTimestamp() + 1);
+        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send_link'));
+    }
+
+    public function testUntrackHandlesEveryRemoteImagesMode(): void
+    {
+        $tracker = $this->tracker(null);
+        $links   = ['https://app.example.com/s/x-1' => 'https://app.example.com/a?b=1&c=2'];
+        $html    = '<p><img src="https://APP.example.com/e/o/T.gif"><img data-mail-kit-remote-src=\'https://app.example.com/e/o/U.gif\'><img alt="x"><img src="https://app.example.com/other.gif"><a href=\'https://app.example.com/s/x-1\'>a</a><a href="https://elsewhere.example/">b</a></p>';
+        $clean   = $tracker->untrack($html, 'see https://app.example.com/s/x-1', $links);
+        self::assertSame('<p><img alt="x"><img src="https://app.example.com/other.gif"><a href="https://app.example.com/a?b=1&amp;c=2">a</a><a href="https://elsewhere.example/">b</a></p>', $clean['html']);
+        self::assertSame('see https://app.example.com/a?b=1&c=2', $clean['text']);
+        self::assertSame(['html' => null, 'text' => 't'], $tracker->untrack(null, 't', []));
+        $broken = new EmailTracker(new HostTrackingPolicy(), $this->rewriter, new ConfiguredTrackableLinkFilter([]), new CredentialLinkDetector(), $this->signer, $this->tracking, new HtmlLinkTracker(), 'javascript:x');
+        self::assertSame('<img src="https://app.example.com/e/o/T.gif">', $broken->untrack('<img src="https://app.example.com/e/o/T.gif">', '', [])['html'], 'no valid base: nothing is recognised');
+    }
+
+    public function testALinkTableFailureSendsUntracked(): void
+    {
+        $this->mailboxConnection->executeStatement('DROP TABLE mail_kit_mailbox_send_link');
+        $sent = $this->sender->send($this->ana, $this->mail(html: self::HTML));
+        self::assertNull($sent->trackingSendId);
+        self::assertSame(0, (int) $this->trackingDb()->fetchOne('SELECT COUNT(*) FROM mail_kit_tracking_send'));
+        self::assertTrue($this->log->has('the tracked links could not be recorded'));
+        // Untracked sends need no table; the purge and disconnect skip it.
+        $this->decision = TrackingDecision::none();
+        self::assertNull($this->sender->send($this->ana, $this->mail(key: 'team-reply-000002', html: self::HTML))->trackingSendId);
+        self::assertSame([], $this->mailboxStore->trackedLinksOf($this->ana, 'DRAFT-1'));
+        $this->mailboxStore->purgeSends($this->clock->now()->getTimestamp() + 1);
+        self::assertGreaterThan(0, $this->mailboxStore->deleteMailbox($this->ana));
     }
 
     public function testWithoutAHeaderNameAReplyOnBehalfCreatesItsDraftAsBefore(): void
@@ -404,9 +531,27 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
     /**
      * @param (Closure(MailboxTrackingCandidate): TrackingDecision)|false|null $policy false = none
      */
-    private function sender(?string $header = 'X-Sent-On-Behalf-Of', Closure|false|null $policy = null, bool $signatures = true): MailboxSender
+    private function sender(?string $header = 'X-Sent-On-Behalf-Of', Closure|false|null $policy = null, bool $signatures = true, bool $replies = true, ?MailboxSendOptions $options = null): MailboxSender
     {
-        $tracker = new EmailTracker(
+        return new MailboxSender(
+            $this->engine,
+            $this->mailboxStore,
+            $this->bus,
+            $options ?? new MailboxSendOptions(staleClaimSeconds: 120),
+            $this->clock,
+            $this->log,
+            $this->tracker($this->log),
+            $policy === false ? null : $this->policy($policy),
+            new MailHtmlSanitizer(RemoteImages::Dropped),
+            $signatures ? $this->signatures() : null,
+            $header,
+            $replies,
+        );
+    }
+
+    private function tracker(?RecordingLogger $log): EmailTracker
+    {
+        return new EmailTracker(
             new HostTrackingPolicy(),
             $this->rewriter,
             new ConfiguredTrackableLinkFilter(['app.example.com']),
@@ -415,22 +560,8 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
             $this->tracking,
             new HtmlLinkTracker(),
             'https://app.example.com',
-            logger: $this->log,
+            logger: $log,
             pathPrefix: '/e/o',
-        );
-
-        return new MailboxSender(
-            $this->engine,
-            $this->mailboxStore,
-            $this->bus,
-            new MailboxSendOptions(staleClaimSeconds: 120),
-            $this->clock,
-            $this->log,
-            $tracker,
-            $policy === false ? null : $this->policy($policy),
-            new MailHtmlSanitizer(RemoteImages::Dropped),
-            $signatures ? $this->signatures() : null,
-            $header,
         );
     }
 

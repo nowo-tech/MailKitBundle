@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Mailbox\Engine;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use LogicException;
+use Nowo\MailKitBundle\Concurrency\StorageConflicts;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxGrantFailure;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxNotActive;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
@@ -57,10 +58,8 @@ use function random_bytes;
 use function str_replace;
 use function strlen;
 use function strrchr;
-use function strrpos;
 use function strtolower;
 use function substr;
-use function substr_replace;
 
 use const ENT_HTML5;
 use const ENT_QUOTES;
@@ -123,6 +122,7 @@ final readonly class MailboxSender implements MailboxSenderInterface
      *                                          here, before its pixel is added)
      * @param MailboxSignatureProviderInterface|null $signatures 2.11.0: `mailboxes.signature_provider`
      * @param string|null $onBehalfHeader 2.11.0: `mailboxes.send.on_behalf_header` (an `X-` header name), or null
+     * @param bool $onBehalfHeaderOnReplies 2.11.0: `mailboxes.send.on_behalf_header_on_replies`
      */
     public function __construct(
         private MailboxSyncEngine $engine,
@@ -136,6 +136,7 @@ final readonly class MailboxSender implements MailboxSenderInterface
         private ?MailHtmlSanitizer $sanitizer = null,
         private ?MailboxSignatureProviderInterface $signatures = null,
         private ?string $onBehalfHeader = null,
+        private bool $onBehalfHeaderOnReplies = false,
     ) {
     }
 
@@ -145,8 +146,10 @@ final readonly class MailboxSender implements MailboxSenderInterface
     public function send(MailboxId $mailbox, OutgoingMailboxMail $mail): SentMessage
     {
         $sent = $this->sendOnce($mailbox, $mail);
+        // Audit ZFX-L1: the id of the body this call sent; a stored row is looked up only for a replayed key.
+        $tracking = $sent->replayed ? $this->trackingSendId($mailbox, $mail) : $sent->trackingSendId;
 
-        return new SentMessage($sent->id, $sent->internetMessageId, $sent->providerThreadId, $sent->threadKey, $sent->sentAt, $sent->replayed, $mail->idempotencyKey, $this->trackingSendId($mailbox, $mail));
+        return new SentMessage($sent->id, $sent->internetMessageId, $sent->providerThreadId, $sent->threadKey, $sent->sentAt, $sent->replayed, $mail->idempotencyKey, $tracking);
     }
 
     /**
@@ -164,12 +167,14 @@ final readonly class MailboxSender implements MailboxSenderInterface
         if ($gateway instanceof SendOnlyMailboxGatewayInterface && $mail->kind !== OutgoingKind::New) {
             throw new InvalidArgumentException('This mailbox is send-only (' . $settings->provider->value . ', no inbox): MailKit cannot read the original of a reply or forward, so only new messages are sent.');
         }
-        $key    = $mail->idempotencyKey;
-        $hash   = $mail->fingerprint();
-        $signed = $this->signed($mailbox, $mail);
-        $token  = $this->token();
+        $key                  = $mail->idempotencyKey;
+        $hash                 = $mail->fingerprint();
+        [$signed, $signature] = $this->signed($mailbox, $mail);
+        // Audit ZFX-L5: the signed bodies keep the configured limits too.
+        $this->checkLimits($signed, strlen((string) $signature));
+        $token = $this->token();
         if ($this->store->claimSend($mailbox, $key, $hash, $token)) {
-            return $this->composeAny($settings, $gateway, $session, $signed, $token, null);
+            return $this->composeAny($settings, $gateway, $session, $signed, $token, null, $signature);
         }
         $row = $this->store->sendRow($mailbox, $key);
         if ($row === null) {
@@ -186,7 +191,7 @@ final readonly class MailboxSender implements MailboxSenderInterface
             SendState::Unknown => throw new MailboxSendOutcomeUnknown(),
             SendState::Sending => $gateway instanceof SendOnlyMailboxGatewayInterface ? $this->settleDirect($settings, $key, $row) : $this->reconcileRow($settings, $gateway, $session, $key, $row),
             SendState::Drafting,
-            SendState::Released => $this->takeOverDraft($settings, $gateway, $session, $signed, $row),
+            SendState::Released => $this->takeOverDraft($settings, $gateway, $session, $signed, $row, $signature),
         };
     }
 
@@ -266,8 +271,9 @@ final readonly class MailboxSender implements MailboxSenderInterface
      * A `drafting` row without progress for `send.stale_claim_seconds`, or a `released` one: taken over by one caller.
      *
      * @param array{status: SendState, token: string, message_id: string|null} $row
+     * @param string|null $signature the HTML signature paragraph, appended after the sanitiser
      */
-    private function takeOverDraft(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, OutgoingMailboxMail $mail, array $row): SentMessage
+    private function takeOverDraft(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, OutgoingMailboxMail $mail, array $row, ?string $signature): SentMessage
     {
         $stale = $row['status'] === SendState::Drafting ? $this->staleBefore() : null;
         $token = $this->token();
@@ -275,38 +281,39 @@ final readonly class MailboxSender implements MailboxSenderInterface
             throw new MailboxSendInProgress();
         }
 
-        return $this->composeAny($settings, $gateway, $session, $mail, $token, $row['message_id'] !== null ? new ProviderMessageId($row['message_id']) : null);
+        return $this->composeAny($settings, $gateway, $session, $mail, $token, $row['message_id'] !== null ? new ProviderMessageId($row['message_id']) : null, $signature);
     }
 
     /**
      * The draft path, or the direct path of a send-only provider (it never stores a draft id, so there is no previous
      * draft to drop).
      */
-    private function composeAny(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, OutgoingMailboxMail $mail, string $token, ?ProviderMessageId $previous): SentMessage
+    private function composeAny(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, OutgoingMailboxMail $mail, string $token, ?ProviderMessageId $previous, ?string $signature): SentMessage
     {
         if ($gateway instanceof SendOnlyMailboxGatewayInterface) {
-            return $this->composeDirect($settings, $gateway, $gateway, $session, $mail, $token);
+            return $this->composeDirect($settings, $gateway, $gateway, $session, $mail, $token, $signature);
         }
 
-        return $this->compose($settings, $gateway, $session, $mail, $token, $previous);
+        return $this->compose($settings, $gateway, $session, $mail, $token, $previous, $signature);
     }
 
     /**
      * Send-only provider, for the holder of `$token` (row `drafting`): account check, the message built in memory, then
      * `sending` with its Message-ID. A failure here sent nothing (`released` or `failed`, as the draft path).
      */
-    private function composeDirect(MailboxSettings $settings, MailboxGatewayInterface $gateway, SendOnlyMailboxGatewayInterface $direct, MailboxSession $session, OutgoingMailboxMail $mail, string $token): SentMessage
+    private function composeDirect(MailboxSettings $settings, MailboxGatewayInterface $gateway, SendOnlyMailboxGatewayInterface $direct, MailboxSession $session, OutgoingMailboxMail $mail, string $token, ?string $signature): SentMessage
     {
-        $mailbox = $settings->id;
-        $key     = $mail->idempotencyKey;
+        $mailbox  = $settings->id;
+        $key      = $mail->idempotencyKey;
+        $tracking = null;
 
         try {
             if (!$this->engine->checkAccount($settings, $gateway, $session)) {
                 throw new MailboxGrantFailure(GrantFailureReason::AccountMismatch, 'The token belongs to another account than the mailbox; nothing was sent.');
             }
-            [$mail, $extras] = $this->finish($settings, $mail);
-            $prepared        = $direct->prepare($session, $mail, $this->messageId($settings, $key), $extras);
-            $since           = $this->now();
+            [$mail, $extras, $tracking] = $this->finish($settings, $mail, $signature);
+            $prepared                   = $direct->prepare($session, $mail, $this->messageId($settings, $key), $extras);
+            $since                      = $this->now();
             if (!$this->store->updateSend($mailbox, $key, $token, SendState::Drafting, SendState::Sending, ['internet_message_id' => $prepared->messageId])) {
                 throw new MailboxSendInProgress();
             }
@@ -314,7 +321,7 @@ final readonly class MailboxSender implements MailboxSenderInterface
             return $this->abandon($settings, $gateway, $session, $key, $token, null, $failure);
         }
 
-        return $this->submitDirect($settings, $gateway, $direct, $session, $key, $token, $prepared, $since);
+        return $this->receipt($this->submitDirect($settings, $gateway, $direct, $session, $key, $token, $prepared, $since), $tracking);
     }
 
     /**
@@ -408,6 +415,8 @@ final readonly class MailboxSender implements MailboxSenderInterface
             }
             $this->logger?->notice('Mailbox send refused by the provider; nothing was sent.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $settings->id->value, 'status' => $failure->status]);
 
+            $this->forgetTracking($settings->id, $key);
+
             throw new MailboxSendFailed($reason);
         }
 
@@ -471,13 +480,15 @@ final readonly class MailboxSender implements MailboxSenderInterface
      * Steps 2 – 5 for the holder of `$token` (row `drafting`).
      *
      * @param ProviderMessageId|null $previous the draft of an abandoned attempt (never submitted): deleted first
+     * @param string|null $signature the HTML signature paragraph, appended after the sanitiser
      */
-    private function compose(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, OutgoingMailboxMail $mail, string $token, ?ProviderMessageId $previous): SentMessage
+    private function compose(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, OutgoingMailboxMail $mail, string $token, ?ProviderMessageId $previous, ?string $signature): SentMessage
     {
-        $mailbox = $settings->id;
-        $key     = $mail->idempotencyKey;
-        $draft   = null;
-        $since   = 0;
+        $mailbox  = $settings->id;
+        $key      = $mail->idempotencyKey;
+        $draft    = null;
+        $since    = 0;
+        $tracking = null;
 
         try {
             if (!$this->engine->checkAccount($settings, $gateway, $session)) {
@@ -486,8 +497,8 @@ final readonly class MailboxSender implements MailboxSenderInterface
             if ($previous instanceof ProviderMessageId) {
                 $this->dropPrevious($settings, $gateway, $session, $key, $token, $previous);
             }
-            [$mail, $extras] = $this->finish($settings, $mail);
-            $draft           = $gateway->createDraft($session, $mail, $this->messageId($settings, $key), $extras);
+            [$mail, $extras, $tracking] = $this->finish($settings, $mail, $signature);
+            $draft                      = $gateway->createDraft($session, $mail, $this->messageId($settings, $key), $extras);
             if (!$this->store->updateSend($mailbox, $key, $token, SendState::Drafting, SendState::Drafting, ['provider_message_id' => $draft->id->value, 'internet_message_id' => $draft->internetMessageId !== '' ? $draft->internetMessageId : null, 'thread_id' => $draft->threadId])) {
                 throw new MailboxSendInProgress();
             }
@@ -508,7 +519,20 @@ final readonly class MailboxSender implements MailboxSenderInterface
             return $this->abandon($settings, $gateway, $session, $key, $token, $draft?->id, $failure);
         }
 
-        return $this->submit($settings, $gateway, $session, $key, $token, $draft->id, $since, false);
+        return $this->receipt($this->submit($settings, $gateway, $session, $key, $token, $draft->id, $since, false), $tracking);
+    }
+
+    /**
+     * The result of this call's submit with the tracking send id of the body it sent (audit ZFX-L1); a replay (the key
+     * was settled by another holder) is answered as it is.
+     */
+    private function receipt(SentMessage $sent, ?string $tracking): SentMessage
+    {
+        if ($sent->replayed || $tracking === null) {
+            return $sent;
+        }
+
+        return new SentMessage($sent->id, $sent->internetMessageId, $sent->providerThreadId, $sent->threadKey, $sent->sentAt, false, $sent->idempotencyKey, $tracking);
     }
 
     /**
@@ -571,6 +595,9 @@ final readonly class MailboxSender implements MailboxSenderInterface
         }
         $this->logger?->notice('Mailbox send stopped before the submit; nothing was sent.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'definite' => $definite, 'error' => $failure::class]);
         if ($definite) {
+            // Audit ZFX-L1: the key is never sent, so its tracking row would never be opened.
+            $this->forgetTracking($mailbox, $key);
+
             throw new MailboxSendFailed((string) $reason);
         }
 
@@ -673,6 +700,8 @@ final readonly class MailboxSender implements MailboxSenderInterface
                 $this->store->updateSend($mailbox, $key, $token, SendState::Failed, SendState::Failed, ['provider_message_id' => null]);
             }
             $this->logger?->notice('Mailbox send refused by the provider; nothing was sent.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'status' => $failure->status]);
+
+            $this->forgetTracking($settings->id, $key);
 
             throw new MailboxSendFailed($reason);
         }
@@ -873,90 +902,138 @@ final readonly class MailboxSender implements MailboxSenderInterface
     }
 
     /**
-     * The host's message with the writer's signature (2.11.0): after the text (a blank line, then the signature) and,
-     * escaped, in a `<p>` before the last `</body>` of the HTML (or at its end).
+     * The host's message with the writer's signature (2.11.0): after the text (a blank line, then the signature); the
+     * escaped HTML paragraph is returned apart and appended after MailKit's sanitiser output (audit ZFX-L4: never inside
+     * the host's markup).
      *
      * @throws InvalidArgumentException the signature provider answered an unacceptable signature (nothing was claimed)
+     *
+     * @return array{0: OutgoingMailboxMail, 1: string|null} the signed message and the HTML paragraph (null without HTML
+     *                                                       or signature)
      */
-    private function signed(MailboxId $mailbox, OutgoingMailboxMail $mail): OutgoingMailboxMail
+    private function signed(MailboxId $mailbox, OutgoingMailboxMail $mail): array
     {
         if (!$mail->onBehalfOf instanceof OnBehalfOf || !$this->signatures instanceof MailboxSignatureProviderInterface) {
-            return $mail;
+            return [$mail, null];
         }
         $signature = $this->signatures->signatureFor($mailbox, $mail->onBehalfOf);
         if ($signature === null) {
-            return $mail;
+            return [$mail, null];
         }
         $signature = str_replace(["\r\n", "\r"], "\n", $signature);
         if ($signature === '' || !mb_check_encoding($signature, 'UTF-8') || mb_strlen($signature) > MailboxSignatureProviderInterface::MAX_LENGTH || preg_match('/[\x00-\x09\x0B-\x1F\x7F]/', $signature) === 1) {
             throw new InvalidArgumentException('The mailbox signature provider must return null or 1 to 1000 characters of UTF-8 without control characters other than line breaks.');
         }
-        $html = $mail->html;
-        if ($html !== null) {
-            $paragraph = '<p>' . nl2br(htmlspecialchars($signature, ENT_QUOTES | ENT_HTML5, 'UTF-8'), false) . '</p>';
-            $position  = strrpos(strtolower($html), '</body');
-            $html      = $position === false ? $html . $paragraph : substr_replace($html, $paragraph, $position, 0);
-        }
+        $paragraph = $mail->html !== null ? '<p>' . nl2br(htmlspecialchars($signature, ENT_QUOTES | ENT_HTML5, 'UTF-8'), false) . '</p>' : null;
 
-        return $this->rebuilt($mail, $mail->text === '' ? $signature : $mail->text . "\n\n" . $signature, $html);
+        return [$this->rebuilt($mail, $mail->text === '' ? $signature : $mail->text . "\n\n" . $signature, $mail->html), $paragraph];
     }
 
     /**
-     * Steps of the key's holder before the provider is called (2.11.0): records the writer, tracks the bodies when the
-     * host policy says so, and names the writer header. Returns the message to send (the tracked text) and what the
-     * gateway adds (the tracked HTML, the header), or null extras when there is nothing to add.
+     * Steps of the key's holder before the provider is called (2.11.0): records the writer; when there is a signature or
+     * the message may be tracked, sanitises the HTML here and appends the signature; tracks the bodies when the host
+     * policy says so (a tracked body over the configured limits, or whose links cannot be recorded, is sent untracked:
+     * tracking never fails a send); names the writer header. Returns the message to send (the tracked text), what the
+     * gateway adds (the final HTML, the header) or null, and the tracking send id of this body.
      *
-     * @return array{0: OutgoingMailboxMail, 1: OutgoingExtras|null}
+     * @return array{0: OutgoingMailboxMail, 1: OutgoingExtras|null, 2: string|null}
      */
-    private function finish(MailboxSettings $settings, OutgoingMailboxMail $mail): array
+    private function finish(MailboxSettings $settings, OutgoingMailboxMail $mail, ?string $signature): array
     {
         $writer = $mail->onBehalfOf;
         if ($writer instanceof OnBehalfOf) {
             $this->store->recordWriter($settings->id, $mail->idempotencyKey, $writer);
         }
-        $tracked = $this->track($settings->id, $mail);
-        if ($tracked instanceof TrackedBody && $tracked->text !== null) {
-            $mail = $this->rebuilt($mail, $tracked->text, $mail->html);
+        $trackable = $this->tracksMailboxes() && $mail->recipientCount() === 1;
+        $html      = $mail->html !== null && ($signature !== null || $trackable) ? ($this->sanitizer ?? new MailHtmlSanitizer())->sanitize($mail->html) . $signature : null;
+        $tracked   = $html !== null && $trackable ? $this->track($settings->id, $mail, $html) : null;
+        if ($tracked instanceof TrackedBody && (strlen($tracked->html) > $this->options->maxHtmlBytes || strlen((string) $tracked->text) > $this->options->maxTextBytes)) {
+            // Audit ZFX-L5: the rewritten links and the pixel must not push the message over the limits.
+            $this->logger?->notice('Mailbox send: the tracked body exceeds the send limits; it is sent untracked.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $settings->id->value]);
+            $this->forgetTracking($settings->id, $mail->idempotencyKey);
+            $tracked = null;
+        }
+        if ($this->tracksMailboxes()) {
+            try {
+                // Audit ZFX-M2: the sent copy gets its original links back from these rows.
+                $this->store->recordTrackedLinks($settings->id, $mail->idempotencyKey, $tracked instanceof TrackedBody ? $tracked->links : []);
+            } catch (Throwable $failure) {
+                $tracked = StorageConflicts::isConflict($failure) ? throw $failure : $this->untracked($settings->id, $mail->idempotencyKey, $tracked, $failure);
+            }
+        }
+        if ($tracked instanceof TrackedBody) {
+            $html = $tracked->html;
+            $mail = $tracked->text !== null ? $this->rebuilt($mail, $tracked->text, $mail->html) : $mail;
         }
         $header = $writer instanceof OnBehalfOf ? $this->onBehalfHeader : null;
-        if (!$tracked instanceof TrackedBody && $header === null) {
-            return [$mail, null];
+        if ($html === null && $header === null) {
+            return [$mail, null, null];
         }
 
-        return [$mail, new OutgoingExtras($tracked?->html, $header, $header !== null ? $writer?->name : null)];
+        return [$mail, new OutgoingExtras($html, $header, $header !== null ? $writer?->name : null, $this->onBehalfHeaderOnReplies), $tracked?->sendId];
     }
 
     /**
-     * The tracked bodies of a message with an HTML body and exactly one recipient, when the tracker and the host policy
-     * are configured and the policy tracks it; else null.
+     * The tracked links of a body could not be recorded: it is sent untracked (its row forgotten), so its sent copy
+     * never credits the team's clicks to the recipient. Always null.
      */
-    private function track(MailboxId $mailbox, OutgoingMailboxMail $mail): ?TrackedBody
+    private function untracked(MailboxId $mailbox, string $key, ?TrackedBody $tracked, Throwable $failure): null
     {
-        $policy = $this->trackingPolicy;
-        if (!$this->tracker instanceof EmailTracker || !$policy instanceof MailboxTrackingPolicyInterface || $mail->html === null || $mail->recipientCount() !== 1) {
-            return null;
+        $this->logger?->warning('Mailbox send: the tracked links could not be recorded; the message is sent untracked.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
+        if ($tracked instanceof TrackedBody) {
+            $this->forgetTracking($mailbox, $key);
         }
-        $candidate = new MailboxTrackingCandidate($mailbox, $mail->kind, strtolower([...$mail->to, ...$mail->cc, ...$mail->bcc][0]->email), $mail->templateId, $mail->onBehalfOf);
 
-        return $this->tracker->trackHtml(
+        return null;
+    }
+
+    /**
+     * True when mailbox sends may be tracked (the tracker and the host policy are configured).
+     */
+    private function tracksMailboxes(): bool
+    {
+        return $this->tracker instanceof EmailTracker && $this->trackingPolicy instanceof MailboxTrackingPolicyInterface;
+    }
+
+    /**
+     * Forgets the tracking row of a key that is never sent (audit ZFX-L1).
+     */
+    private function forgetTracking(MailboxId $mailbox, string $key): void
+    {
+        if ($this->tracksMailboxes()) {
+            $this->tracker?->forgetMailboxSend($this->trackingContext($mailbox, $key));
+        }
+    }
+
+    /**
+     * The tracked bodies of a message with exactly one recipient, when the host policy tracks it; else null.
+     *
+     * @param string $html the sanitised (and signed) HTML
+     */
+    private function track(MailboxId $mailbox, OutgoingMailboxMail $mail, string $html): ?TrackedBody
+    {
+        $policy  = $this->trackingPolicy;
+        $tracker = $this->tracker;
+
+        return $policy instanceof MailboxTrackingPolicyInterface && $tracker instanceof EmailTracker ? $tracker->trackHtml(
             $this->trackingContext($mailbox, $mail->idempotencyKey),
             $mail->templateId,
-            static fn (): TrackingDecision => $policy->decide($candidate),
-            ($this->sanitizer ?? new MailHtmlSanitizer())->sanitize($mail->html),
+            static fn (): TrackingDecision => $policy->decide(new MailboxTrackingCandidate($mailbox, $mail->kind, strtolower([...$mail->to, ...$mail->cc, ...$mail->bcc][0]->email), $mail->templateId, $mail->onBehalfOf)),
+            $html,
             $mail->text,
-        );
+        ) : null;
     }
 
     /**
-     * The tracking send id of this key when its row exists (the receipt), else null.
+     * The tracking send id of a replayed key when its row exists, else null.
      */
     private function trackingSendId(MailboxId $mailbox, OutgoingMailboxMail $mail): ?string
     {
-        if (!$this->tracker instanceof EmailTracker || !$this->trackingPolicy instanceof MailboxTrackingPolicyInterface || $mail->html === null || $mail->recipientCount() !== 1) {
+        if (!$this->tracksMailboxes() || $mail->html === null || $mail->recipientCount() !== 1) {
             return null;
         }
 
-        return $this->tracker->trackedSendId($this->trackingContext($mailbox, $mail->idempotencyKey));
+        return $this->tracker?->trackedSendId($this->trackingContext($mailbox, $mail->idempotencyKey));
     }
 
     /**
@@ -978,15 +1055,17 @@ final readonly class MailboxSender implements MailboxSenderInterface
     /**
      * The configured `send.*` bounds.
      *
+     * @param int $extraHtml bytes MailKit adds to the HTML (the signature paragraph)
+     *
      * @throws InvalidArgumentException
      */
-    private function checkLimits(OutgoingMailboxMail $mail): void
+    private function checkLimits(OutgoingMailboxMail $mail, int $extraHtml = 0): void
     {
         $options = $this->options;
         if ($mail->recipientCount() > $options->maxRecipients) {
             throw new InvalidArgumentException('The message has more recipients than nowo_mail_kit.mailboxes.send.max_recipients allows.');
         }
-        if (strlen($mail->text) > $options->maxTextBytes || strlen((string) $mail->html) > $options->maxHtmlBytes) {
+        if (strlen($mail->text) > $options->maxTextBytes || strlen((string) $mail->html) + $extraHtml > $options->maxHtmlBytes) {
             throw new InvalidArgumentException('The message body exceeds nowo_mail_kit.mailboxes.send.max_text_bytes or max_html_bytes.');
         }
         if (count($mail->attachments) > $options->maxAttachments) {

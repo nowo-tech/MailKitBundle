@@ -711,7 +711,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      */
     private function registerMailboxes(ContainerBuilder $container, array $mailboxes, array $doctrine, bool $hasDoctrine, bool $hasOrm, bool $tracking = false, bool $personalData = false): void
     {
-        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, tracking_policy: string|null, writer_resolver: string|null, signature_provider: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, writer_retention: string|null, on_behalf_header: string|null, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}} $mailboxes */
+        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, tracking_policy: string|null, writer_resolver: string|null, signature_provider: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, writer_retention: string|null, on_behalf_header: string|null, on_behalf_header_on_replies: bool, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}} $mailboxes */
         if (!$mailboxes['enabled']) {
             return;
         }
@@ -836,6 +836,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             $clock,
             $logger,
             is_string($index) && $index !== '' ? new Reference(MailboxMessageIndexInterface::class) : null,
+            $trackingPolicy !== null ? new Reference(EmailTracker::class) : null,
         ]))->setPublic(true));
         $container->setAlias(MailboxSyncInterface::class, MailboxSyncEngine::class)->setPublic(true);
         $container->setDefinition(MailboxSender::class, (new Definition(MailboxSender::class, [
@@ -862,6 +863,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             $outgoing,
             $signatures !== null ? new Reference(MailboxSignatureProviderInterface::class) : null,
             $send['on_behalf_header'],
+            $send['on_behalf_header_on_replies'],
         ]))->setPublic(true));
         $container->setAlias(MailboxSenderInterface::class, MailboxSender::class)->setPublic(true);
         $container->setDefinition(MailboxAttachmentReader::class, (new Definition(MailboxAttachmentReader::class, [

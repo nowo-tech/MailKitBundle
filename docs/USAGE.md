@@ -1381,9 +1381,13 @@ What MailKit does with the writer:
   allowed) is appended after a blank line to the text and, escaped, as a `<p>` before `</body>` of the HTML. An
   unacceptable answer fails the send before anything is claimed. Drop your own appended signature when you use it.
 - **Header** (`mailboxes.send.on_behalf_header`, e.g. `X-Sent-On-Behalf-Of`): the writer's display name (never the
-  host id), RFC 2047 encoded. On Graph it is set when the draft is created (MIME of a new message, `internetMessageHeaders`
-  of `createReply` / `createReplyAll` / `createForward`); on Gmail in the MIME.
-- **GDPR**: `MailboxWriterPersonalDataInterface::exportWriter($userId)` / `eraseWriter($userId)` (exact id, idempotent).
+  host id), RFC 2047 encoded on one line. On a new message (Graph, Gmail) it is in the MIME. On Graph replies and
+  forwards it is set on `createReply` / `createReplyAll` / `createForward` (`internetMessageHeaders`) only with
+  `mailboxes.send.on_behalf_header_on_replies: true`: check it on your tenant first, a refusal (HTTP 400) fails the
+  send for good (`MailboxSendFailed`, nothing sent).
+- **GDPR**: `MailboxWriterPersonalDataInterface::exportWriter($userId)` / `eraseWriter($userId)` (exact id, idempotent;
+  ids are matched across every mailbox and tenant, so use application-wide unique ids; erase after the person's sends in
+  flight have settled).
   With `personal_data.enabled` and UserKit installed, the `mailbox_writers` export section and eraser call them with the
   ids of your `MailboxWriterResolverInterface` (`mailboxes.writer_resolver`, default `getId()`).
   What was sent stays in the mailbox and at the recipients (the signature and the header are part of the message).
@@ -1415,10 +1419,16 @@ and open pixel as a Mailer message, applied **after** MailKit's outgoing sanitis
 `MailMachineOpenedEvent`, `EmailTrackingReaderInterface`, erasure and export by recipient id, purge). The tracking steps
 run after the key is claimed and before the draft is created; the send id derives from the mailbox and the key (under the
 tracking secret), so a retry with the same key reuses its row and never stores a second one, and a retry the policy no
-longer tracks removes it. A policy exception sends the message untracked (logged); a lock conflict of the tracking store
-releases the key (retry with the same key). The copy that comes back through the sync holds the pixel: MailKit's inbound
-sanitiser blocks remote images (`html.remote_images: blocked` / `dropped`), so the owner reading it in your UI is not
-counted as an open — keep `allowed` off if you track mailbox sends. Gmail mailboxes work the same (send-only, no copy).
+longer tracks removes it; a key that fails for good removes it too. A policy exception sends the message untracked
+(logged); a lock conflict of the tracking store releases the key (retry with the same key). A tracked body that would
+exceed `send.max_html_bytes` / `max_text_bytes` is sent untracked; the signature counts towards the limits. The
+signature is appended after MailKit's sanitiser output, so the host's markup cannot hide it.
+
+**The team never counts as the recipient** (audit ZFX-M2, Beacon request item 4): the sent copy (`SentCopy`) and every
+message of a Sent Items sweep lose MailKit's own pixel (in every `html.remote_images` mode, also `allowed`) and get the
+original URL back for each link the send rewrote (`mail_kit_mailbox_send_link`, kept until the send row is purged by
+`send.retention`; a Sent Items message read again after that keeps its tracked links, never the pixel). Other images and
+links are left to your sink. Gmail mailboxes have no copy.
 
 ### Wiring
 

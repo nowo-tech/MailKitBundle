@@ -94,15 +94,24 @@ Target **2.11.0**, from **2.10.3**:
 composer update nowo-tech/mail-kit-bundle
 ```
 
-No BC break. One **new table** when `mailboxes.enabled: true`: `mail_kit_mailbox_send_writer` (writers of sends made on
-the owner's behalf). Create it before you pass `OutgoingMailboxMail::$onBehalfOf`:
+No BC break. Two **new tables** when `mailboxes.enabled: true`: `mail_kit_mailbox_send_writer` (writers of sends made on
+the owner's behalf) and `mail_kit_mailbox_send_link` (tracked links of tracked mailbox sends, restored on their sent
+copy). Create them before you pass `OutgoingMailboxMail::$onBehalfOf` or set `mailboxes.tracking_policy`:
 
 - with the Doctrine ORM: `bin/console doctrine:migrations:diff` (or `doctrine:schema:update --dump-sql`) picks it up;
 - without it: `bin/console nowo:mail-kit:mailbox:schema --force` creates the missing table.
 
-Until it exists, a send that names a writer fails before anything reaches the provider (its key is released; retry with
-the same key once the table exists). Everything else (sends without a writer, purge, disconnect, the GDPR port) works
-without the table. `nowo:migrations:check-key-collations` (MigrationsKit) reports its three key columns.
+Until the writer table exists, a send that names a writer fails before anything reaches the provider (its key is
+released; retry with the same key once the table exists). Without the link table a tracked send goes out untracked
+(logged). Everything else (sends without a writer, untracked sends, purge, disconnect, the GDPR port) works without
+them.
+
+- **Only new idempotency keys should carry a writer**: the writer is part of the fingerprint, so a key first used by
+  2.10 (or without a writer) and retried with `onBehalfOf` is refused as `MailboxSendKeyConflict`.
+- **Writer ids must be unique in the whole application** (a user UUID, not a per-tenant number): the GDPR port matches
+  them across every mailbox and tenant. Erase a person's writer rows after their sends in flight have settled.
+- `send.on_behalf_header_on_replies` (default false) gates the header on Graph reply / forward drafts; new messages
+  always carry it. `nowo:migrations:check-key-collations` (MigrationsKit) reports its three key columns.
 
 New, all optional (see [USAGE — Sending on behalf, signature and tracking](USAGE.md#sending-on-behalf-signature-and-tracking-2110)):
 

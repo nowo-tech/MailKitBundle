@@ -56,7 +56,9 @@ use const DATE_ATOM;
  *   writer. Kept while the message exists: the send purge keeps the writer of a sent message (it copies the provider id
  *   onto the writer row first) and deletes only the writers of sends that never got one; the writer goes with an
  *   erasure ({@see MailboxWriterPersonalDataInterface}), `disconnect()`, the message reported deleted from the mailbox
- *   ({@see forgetWriterOfMessage()}) or `mailboxes.send.writer_retention` ({@see purgeWriters()}).
+ *   ({@see forgetWriterOfMessage()}) or `mailboxes.send.writer_retention` ({@see purgeWriters()});
+ * - `<prefix>mail_kit_mailbox_send_link` (2.11.0, audit ZFX-M2): the tracked URL and the original URL of each link a
+ *   tracked send rewrote, so its sent copy reaches the sink with the original links; deleted with its send row.
  *
  * No table holds an address, a subject, a body, a token or a recipient (the writer table holds the writer's id and name). Every state change is one conditional
  * statement (REQ-RUNTIME-003): first rows are inserted with a caught duplicate key, status transitions and the lease
@@ -75,8 +77,11 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     public const SEND_TABLE = 'mail_kit_mailbox_send';
 
-    /** 2.11.0: writers of sends made on the owner's behalf. */
+    /** 2.11.0: writers of sends made on behalf. */
     public const WRITER_TABLE = 'mail_kit_mailbox_send_writer';
+
+    /** 2.11.0 (audit ZFX-M2): tracked link => original link of a tracked send, to restore its sent copy. */
+    public const LINK_TABLE = 'mail_kit_mailbox_send_link';
 
     /** Width of the cursor's `sync_error` column since 2.10.1: the longest folder sync error stored. */
     public const SYNC_ERROR_LENGTH = 128;
@@ -140,6 +145,60 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     public function writerTable(): string
     {
         return $this->tablePrefix . self::WRITER_TABLE;
+    }
+
+    /**
+     * Prefixed name of the tracked-link table (2.11.0).
+     */
+    public function linkTable(): string
+    {
+        return $this->tablePrefix . self::LINK_TABLE;
+    }
+
+    /**
+     * Replaces the tracked links of a key (2.11.0, audit ZFX-M2) in one transaction: every attempt of a key rewrites its
+     * links again, and only the attempt actually sent must be restorable. No table and no link: nothing to do.
+     *
+     * @param array<string, string> $links tracked URL => original URL
+     */
+    public function recordTrackedLinks(MailboxId $mailbox, string $key, array $links): void
+    {
+        if ($links === [] && !$this->tableExists($this->linkTable())) {
+            return;
+        }
+        $connection = $this->connection();
+        // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+        DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, $key, $links): void {
+            $connection->executeStatement('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ?', [$mailbox->value, $key]);
+            $position = 0;
+            foreach ($links as $tracked => $original) {
+                $connection->insert($this->linkTable(), ['mailbox_id' => $mailbox->value, 'idempotency_key' => $key, 'position' => ++$position, 'tracked_url' => (string) $tracked, 'original_url' => $original]);
+            }
+        });
+    }
+
+    /**
+     * The tracked links of the send of this mailbox that names this provider message id (2.11.0), tracked URL =>
+     * original URL; empty without the table or once the send row is purged.
+     *
+     * @return array<string, string>
+     */
+    public function trackedLinksOf(MailboxId $mailbox, string $providerMessageId): array
+    {
+        if (!$this->tableExists($this->linkTable())) {
+            return [];
+        }
+        $link  = $this->linkTable();
+        $send  = $this->sendTable();
+        $links = [];
+        foreach ($this->connection()->fetchAllAssociative(
+            'SELECT ' . $link . '.tracked_url, ' . $link . '.original_url FROM ' . $link . ' INNER JOIN ' . $send . ' ON ' . $send . '.mailbox_id = ' . $link . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $link . '.idempotency_key WHERE ' . $send . '.mailbox_id = ? AND ' . $send . '.provider_message_id = ? ORDER BY ' . $link . '.position',
+            [$mailbox->value, $providerMessageId],
+        ) as $row) {
+            $links[(string) $row['tracked_url']] = (string) $row['original_url'];
+        }
+
+        return $links;
     }
 
     /**
@@ -795,6 +854,10 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                 $deleted += $this->write('DELETE FROM ' . $this->sendTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND updated_at < ? AND status IN (' . $in . ')' . $keep, [$row['mailbox_id'], $row['idempotency_key'], $before, ...$settled, ...$keepArgs]);
             }
         } while (count($rows) === $batch);
+        if ($this->tableExists($this->linkTable())) {
+            $link = $this->linkTable();
+            $this->write('DELETE FROM ' . $link . ' WHERE NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $link . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $link . '.idempotency_key)', []);
+        }
         if ($writers) {
             // 2.11.0: writers of sends that never named a sent message (failed, unknown, released) go with their row.
             $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND recorded_at < ? AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key)', [$before]);
@@ -815,7 +878,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, &$deleted): void {
             $deleted = 0;
             foreach ($this->tables() as $table) {
-                if ($table === $this->writerTable() && !$this->writerTableExists()) {
+                if (($table === $this->writerTable() || $table === $this->linkTable()) && !$this->tableExists($table)) {
                     // 2.11.0: a host that never sends on behalf may not have created it.
                     continue;
                 }
@@ -903,6 +966,15 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             $table->addIndex(['writer_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_writer');
             $table->addIndex(['mailbox_id', 'provider_message_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_writer_message');
         }
+        if (!$schema->hasTable($this->linkTable())) {
+            $table = $schema->createTable($this->linkTable());
+            $table->addColumn('mailbox_id', 'string', ['length' => 128] + $exact);
+            $table->addColumn('idempotency_key', 'string', ['length' => 128] + $exact);
+            $table->addColumn('position', 'integer');
+            $table->addColumn('tracked_url', 'text');
+            $table->addColumn('original_url', 'text');
+            $table->setPrimaryKey(['mailbox_id', 'idempotency_key', 'position']);
+        }
     }
 
     /**
@@ -959,7 +1031,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      */
     private function tables(): array
     {
-        return [$this->writerTable(), $this->sendTable(), $this->subscriptionTable(), $this->cursorTable(), $this->mailboxTable()];
+        return [$this->linkTable(), $this->writerTable(), $this->sendTable(), $this->subscriptionTable(), $this->cursorTable(), $this->mailboxTable()];
     }
 
     /**
@@ -975,7 +1047,15 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      */
     private function writerTableExists(): bool
     {
-        return $this->connection()->createSchemaManager()->tablesExist([$this->writerTable()]);
+        return $this->tableExists($this->writerTable());
+    }
+
+    /**
+     * True when the table exists (asked per call, never memoised: worker mode).
+     */
+    private function tableExists(string $table): bool
+    {
+        return $this->connection()->createSchemaManager()->tablesExist([$table]);
     }
 
     /**

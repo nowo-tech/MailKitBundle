@@ -16,13 +16,18 @@ use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\Message;
 use Throwable;
 
+use function array_slice;
 use function count;
 use function fnmatch;
+use function html_entity_decode;
+use function htmlspecialchars;
 use function is_resource;
 use function is_string;
 use function mb_strlen;
 use function parse_url;
 use function preg_match;
+use function preg_match_all;
+use function preg_replace_callback;
 use function rewind;
 use function str_contains;
 use function str_ends_with;
@@ -31,9 +36,15 @@ use function stream_get_contents;
 use function stream_get_meta_data;
 use function strlen;
 use function strtolower;
+use function strtr;
+use function trim;
 
+use const ENT_HTML5;
+use const ENT_QUOTES;
+use const ENT_SUBSTITUTE;
 use const FNM_CASEFOLD;
 use const PHP_URL_HOST;
+use const PREG_SET_ORDER;
 
 /**
  * Prepares the tracked copy of an outgoing e-mail (1.10), called by the runtime transport right before delivery (in
@@ -167,12 +178,79 @@ final readonly class EmailTracker
     {
         try {
             $signer = $this->signer instanceof Closure ? ($this->signer)() : $this->signer;
-            $sendId = $signer->sendIdFor($context);
-
-            return $this->store->find($sendId) instanceof OpenStats ? $sendId : null;
+            // Audit ZFX-L3: a row an attempt stored under a secret that was rotated since is found too.
+            foreach ($signer->sendIdsFor($context) as $sendId) {
+                if ($this->store->find($sendId) instanceof OpenStats) {
+                    return $sendId;
+                }
+            }
         } catch (Throwable) {
-            return null;
         }
+
+        return null;
+    }
+
+    /**
+     * Forgets the tracking row of a delegated-mailbox send that will never be sent (2.11.0, audit ZFX-L1: the key
+     * failed for good), under every configured secret. Never throws (a failure is logged by the store).
+     *
+     * @internal
+     */
+    public function forgetMailboxSend(string $context): void
+    {
+        try {
+            $signer = $this->signer instanceof Closure ? ($this->signer)() : $this->signer;
+            foreach ($signer->sendIdsFor($context) as $sendId) {
+                $this->store->discard($sendId);
+            }
+        } catch (Throwable $exception) {
+            $this->logger?->warning('Mail tracking row of a failed mailbox send not removed; the tracking purge removes it.', ['bundle' => 'NowoMailKitBundle', 'error' => $exception::class]);
+        }
+    }
+
+    /**
+     * Removes this application's tracking from a message the mailbox sent (2.11.0, audit ZFX-M2: its sent copy or a Sent
+     * Items sweep), so the team reading it never counts as the recipient: every image whose `src` or blocked
+     * `data-mail-kit-remote-src` is this application's pixel is dropped, and the tracked links of `$links` get their
+     * original URL back (in the HTML and the text). Anything it cannot parse is kept as it is.
+     *
+     * @param array<string, string> $links tracked URL => original URL
+     *
+     * @return array{html: string|null, text: string}
+     *
+     * @internal
+     */
+    public function untrack(?string $html, string $text, array $links): array
+    {
+        try {
+            $base = strtolower($this->resolvedBase());
+        } catch (InvalidArgumentException) {
+            $base = null;
+        }
+        if ($html !== null) {
+            $html = preg_replace_callback('~<img\b[^>]*>~i', static function (array $tag) use ($base): string {
+                if ($base === null || preg_match_all('~\b(?:src|data-mail-kit-remote-src)\s*=\s*(?:"([^"]*)"|\'([^\']*)\')~i', $tag[0], $found, PREG_SET_ORDER) === 0) {
+                    return $tag[0];
+                }
+                foreach ($found as $value) {
+                    $url = strtolower(trim(html_entity_decode(($value[1] ?? '') . ($value[2] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8')));
+                    if (str_starts_with($url, $base . '/')) {
+                        return '';
+                    }
+                }
+
+                return $tag[0];
+            }, $html) ?? $html;
+            if ($links !== []) {
+                $html = preg_replace_callback('~\bhref\s*=\s*(?:"([^"]*)"|\'([^\']*)\')~i', static function (array $href) use ($links): string {
+                    $url = trim(html_entity_decode($href[1] . ($href[2] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+
+                    return isset($links[$url]) ? 'href="' . htmlspecialchars($links[$url], ENT_QUOTES | ENT_HTML5 | ENT_SUBSTITUTE, 'UTF-8') . '"' : $href[0];
+                }, $html) ?? $html;
+            }
+        }
+
+        return ['html' => $html, 'text' => $links === [] ? $text : strtr($text, $links)];
     }
 
     /**
@@ -291,21 +369,34 @@ final readonly class EmailTracker
 
             return null;
         }
-        $sendId = $signer->sendIdFor($context);
+        $ids    = $signer->sendIdsFor($context);
+        $sendId = $ids[0];
         if (!$decision->tracks()) {
-            // An earlier attempt of the key may have stored the row under another decision.
-            $this->store->discard($sendId);
+            // An earlier attempt of the key may have stored the row under another decision (or another secret).
+            foreach ($ids as $id) {
+                $this->store->discard($id);
+            }
 
             return null;
+        }
+        foreach (array_slice($ids, 1) as $previous) {
+            // Audit ZFX-L3: a row an earlier attempt stored under a rotated secret would be left unopened forever.
+            $this->store->discard($previous);
         }
         if (!$this->store->ensureSend($sendId, TrackingIds::template($template), $decision->recipientId, $decision->tenant)) {
             return null;
         }
         $tracked = null;
+        $links   = [];
         if ($decision->links) {
             // @igor-ignore - The closure is an argument of a pure call, never stored: it lives only in this send.
-            $result = $this->html->rewriteHtml($html, function (string $url, ?string $label, int $position) use ($sendId, $template, $decision): ?string {
-                return $this->rewrite(new TrackedLink($sendId, $url, $label, $position, $this->essential($url, $label), $template, $decision->recipientId, $decision->tenant), []);
+            $result = $this->html->rewriteHtml($html, function (string $url, ?string $label, int $position) use ($sendId, $template, $decision, &$links): ?string {
+                $new = $this->rewrite(new TrackedLink($sendId, $url, $label, $position, $this->essential($url, $label), $template, $decision->recipientId, $decision->tenant), []);
+                if ($new !== null) {
+                    $links[$new] = $url;
+                }
+
+                return $new;
             });
             $html    = $result['html'];
             $tracked = $result['map'] !== [] && $text !== null ? $this->html->rewriteText($text, $result['map']) : null;
@@ -314,7 +405,7 @@ final readonly class EmailTracker
             $html = $this->html->injectPixel($html, $base . '/' . $signer->issue($sendId) . '.gif');
         }
 
-        return new TrackedBody($sendId, $html, $tracked);
+        return new TrackedBody($sendId, $html, $tracked, $links);
     }
 
     /**

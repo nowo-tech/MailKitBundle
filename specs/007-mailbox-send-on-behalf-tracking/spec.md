@@ -92,6 +92,15 @@ longer name the writer. Purge and disconnect delete writer rows with their send 
   single statements in savepoints; the tracking steps run after the claim, before the draft, and a failure releases the
   key like any failure before the submit.
 
+- **FR-TRK-006** (audit ZFX-M2) The sent copy and Sent Items messages lose this application's pixel (every remote-images
+  mode) and get their original links back from `mail_kit_mailbox_send_link` (one transaction per attempt; deleted with
+  the send row) before the sink.
+- **FR-OBH-010** (audit ZFX-M1) The header is one line (fold undone) and goes on Graph reply / forward drafts only with
+  `send.on_behalf_header_on_replies`.
+- **FR-TRK-007** (audit ZFX-L1/L2/L3/L5) A failed key forgets its tracking row; the receipt names the body sent; a
+  retried row takes the latest decision; every configured secret is tried; a tracked body over the limits is sent
+  untracked.
+
 ## Success Criteria
 
 - **SC-001** Unit tests on SQLite with the fake Graph and Gmail endpoints for US-1 … US-5; kernel test: ten sends on
@@ -100,6 +109,6 @@ longer name the writer. Purge and disconnect delete writer rows with their send 
 
 ## Out of scope / open
 
-- A live-tenant check that Graph accepts `internetMessageHeaders` on `createReply` (unit-tested only; the header is off
-  by default).
+- A live-tenant check that Graph accepts `internetMessageHeaders` on `createReply` (Beacon checks it; gated by
+  `on_behalf_header_on_replies`, off by default).
 - Tracking of messages with more than one recipient (as for Mailer sends).

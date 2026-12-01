@@ -48,6 +48,8 @@ use Nowo\MigrationsKitContracts\Collation\ExactKeyColumnsInterface;
  *   whether a message is sent once or twice is decided on `WHERE mailbox_id = ? AND idempotency_key = ?`.
  * - `mail_kit_mailbox_send_writer.mailbox_id`, `.idempotency_key`, `.writer_id` (2.11.0) — the send a writer is recorded
  *   for (primary key) and the host user id the GDPR export / erasure match on.
+ * - `mail_kit_mailbox_send_link.mailbox_id`, `.idempotency_key` (2.11.0) — the tracked send whose links are restored on
+ *   its sent copy.
  * - `mail_kit_template.id`, `.tenant`, `.owner_id`, `.template_key`, `.locale`, `.created_by`, `.updated_by` (2.7.0) —
  *   the template id, the tenant of every query, the owner of a personal row, the unique key, and the author
  *   references the GDPR export and erasure match on.
@@ -129,6 +131,7 @@ final readonly class MailKitExactKeyColumns implements ExactKeyColumnsInterface
         $mailboxSub   = $this->tablePrefix . MailboxStore::SUBSCRIPTION_TABLE;
         $mailboxSend  = $this->tablePrefix . MailboxStore::SEND_TABLE;
         $writer       = $this->tablePrefix . MailboxStore::WRITER_TABLE;
+        $link         = $this->tablePrefix . MailboxStore::LINK_TABLE;
         $templates    = $this->templates ? null : self::TEMPLATES_CONDITION;
         $template     = $this->tablePrefix . TemplateStore::TABLE;
 
@@ -152,6 +155,8 @@ final readonly class MailKitExactKeyColumns implements ExactKeyColumnsInterface
             new ExactKeyColumn($writer, 'mailbox_id', self::OWNER, 'delegated mailbox of the send the writer is recorded for (primary key)', $mailboxes, $this->mailboxes),
             new ExactKeyColumn($writer, 'idempotency_key', self::OWNER, 'idempotency key of the send the writer is recorded for (primary key)', $mailboxes, $this->mailboxes),
             new ExactKeyColumn($writer, 'writer_id', self::OWNER, 'host user id of the writer: the key of the GDPR export and erasure', $mailboxes, $this->mailboxes),
+            new ExactKeyColumn($link, 'mailbox_id', self::OWNER, 'delegated mailbox of the tracked send whose links are kept (primary key)', $mailboxes, $this->mailboxes),
+            new ExactKeyColumn($link, 'idempotency_key', self::OWNER, 'idempotency key of the tracked send whose links are kept (primary key)', $mailboxes, $this->mailboxes),
             new ExactKeyColumn($template, 'id', self::OWNER, 'id of one stored template: every read and write matches WHERE id = ? AND tenant = ? (primary key)', $templates, $this->templates),
             new ExactKeyColumn($template, 'tenant', self::OWNER, 'tenant of the template, compared with = in every query (tenant isolation)', $templates, $this->templates),
             new ExactKeyColumn($template, 'owner_id', self::OWNER, 'owner of a personal template: visibility and the GDPR export / erasure match on it', $templates, $this->templates),

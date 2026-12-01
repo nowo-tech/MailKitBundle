@@ -98,7 +98,9 @@ final class TrackingStore implements EmailTrackingReaderInterface, EmailTracking
     /**
      * Stores the send row of a derived send id once (2.11.0, delegated-mailbox sends): true when it is stored now or was
      * stored by an earlier attempt of the same key (a caught duplicate key, never check-then-insert); false when it
-     * cannot be stored (the message then goes out untracked). A lock conflict is rethrown (the claim is released and
+     * cannot be stored (the message then goes out untracked). On a duplicate the row takes this attempt's template,
+     * recipient id, tenant and time (audit ZFX-L2): only the attempt that reaches the provider is ever opened (an earlier
+     * one sent nothing), so the row must describe the decision of the attempt actually sent. A lock conflict is rethrown (the claim is released and
      * the caller retries with the same key).
      */
     public function ensureSend(string $sendId, ?string $templateId, ?string $recipientId, ?string $tenant): bool
@@ -112,7 +114,7 @@ final class TrackingStore implements EmailTrackingReaderInterface, EmailTracking
             'sent_at'            => $this->now(),
             'open_count'         => 0,
             'machine_open_count' => 0,
-        ]) ? 1 : 2) !== 0;
+        ]) ? 1 : 1 + SavepointWrites::write($connection, self::SAVEPOINT . '_once', 'UPDATE ' . $this->table() . ' SET template_id = ?, recipient_id = ?, tenant = ?, sent_at = ? WHERE send_id = ?', [$templateId, $recipientId, $tenant, $this->now(), $sendId])) !== 0;
     }
 
     /**

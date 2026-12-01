@@ -151,7 +151,9 @@ when not every admin may change the transport.
   chosen retention in your processing register. The
   signature and the optional `on_behalf_header` (display name only, never the host id) are part of the sent message and
   cannot be recalled. Tracking of mailbox sends is opt-in per message through the host's `MailboxTrackingPolicyInterface`
-  and stores the same row as a Mailer send (see below).
+  and stores the same row as a Mailer send (see below). Writer ids are matched across mailboxes and tenants: use
+  application-wide unique ids. The sent copy and Sent Items messages reach the sink without MailKit's pixel and with
+  the original links (ZFX-M2), so the team's own reading or clicking is never recorded as the recipient's.
 - **Stored e-mail templates** (2.7.0, `templates.enabled`): a person's personal templates and snippets are personal
   data; shared ones carry their author. `TemplatePersonalDataInterface` / UserKit `email_templates` exports them and
   deletes the personal ones, clearing the authorship of shared ones ([details](#stored-e-mail-templates-270)).

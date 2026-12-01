@@ -565,8 +565,9 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
                 default                => 'createForward',
             };
             // The draft carries the original's quoted body (and, for a forward, its attachments' metadata). Custom
-            // internet message headers can only be set when the item is created (2.11.0, writer header).
-            $header = $extras?->header();
+            // internet message headers can only be set when the item is created (2.11.0, writer header; only with
+            // send.on_behalf_header_on_replies, audit ZFX-M1: Graph may refuse it, which fails the send for good).
+            $header = $extras?->replyHeader === true ? $extras->header() : null;
             $answer = $this->call($session, 'POST', '/me/messages/' . rawurlencode($mail->inResponseTo->value) . '/' . $action, [
                 'headers' => ['Content-Type' => 'application/json'] + $prefer,
                 'body'    => $header !== null ? json_encode(['message' => ['internetMessageHeaders' => [$header]]], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES) : '{}',

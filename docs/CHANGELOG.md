@@ -55,14 +55,22 @@ All notable changes to this project are documented here. The format follows
   `data-*` attributes, attributes holding a `>`, mixed case, character references, percent-encoding and
   proxy-wrapped URLs (e.g. Gmail's `googleusercontent.com/…#https://app/…/TOKEN.gif`) — and neutralises it in CSS
   backgrounds (`background` attributes, `url()` in `style` attributes and `<style>` elements become `none`). New
-  internal `Tracking\OwnPixelStripper` (a tokenizer that keeps the rest of the HTML byte for byte). Tracked links are
-  also restored in unquoted `href` attributes.
+  internal `Tracking\OwnPixelStripper`: a linear, hand-written tag scanner (no regular expression, so no PCRE limit makes
+  it give up on a huge or hostile message, audit ZGM-L1) that keeps the rest of the HTML byte for byte. Any `img`,
+  `image`, `source` or `input` element that names the pixel base in **any attribute** is dropped (over-stripping by
+  design: an `alt` text or a query parameter naming it counts too); on other elements such attributes are removed; a
+  tag that still names the pixel however it is split is removed as a whole. CSS the `url()` clean-up cannot reach
+  (`image-set('…')`, an unclosed `url(`, `@import "…"`, CSS escapes such as `app\.example\.com`) drops the whole `style`
+  attribute or empties the `<style>` element, also an unterminated one (audit ZGM-L2). A base preceded by `_`
+  (`my_app.example.com`) is another host (ZGM-I2). Tracked links are also restored in unquoted `href` attributes.
 - **Tracked-link candidates in text bodies** (audit ZGA-I5): a URL followed by sentence punctuation
   (`see https://app/s/TOKEN.`) is also looked up without it, so its original URL is restored. The 500-URL cap per
   message is documented.
 - **Tracked links outlive a removed tracking policy** (audit ZGA-L3): `nowo:mail-kit:mailbox:purge` now deletes the
   tracked links older than `tracking.retention` whatever `mailboxes.tracking_policy` / `tracking.enabled` say, so rows
-  recorded before the policy was removed are still purged (nothing happens without the table).
+  recorded before the policy was removed are still purged (nothing happens without the table). The retention purge
+  deletes them per send, in batches of 500 sends (audit ZGM-I4: it was one `DELETE` over the whole table, while
+  CONCURRENCY already said per batch).
 - **Writers of sends without a provider id** (audit ZGA-L4): the send purge kept the writer of an `unknown` (or `sent`)
   send without a provider message id forever with `writer_retention: null` — nothing could ever match or delete it. It
   is now deleted with its send row; writers of sends with a provider id are kept as before. CONFIGURATION wording fixed.

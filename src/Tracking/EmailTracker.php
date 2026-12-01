@@ -244,8 +244,9 @@ final readonly class EmailTracker
      * mailbox, e.g. its sent copy or a reply quoting it), so the team reading it never counts as the recipient: this
      * application's pixel is dropped wherever it is referenced ({@see OwnPixelStripper}, 2.11.1: quoted or unquoted,
      * `srcset`, `<picture><source>`, `data-*` attributes such as the blocked `data-mail-kit-remote-src`, CSS backgrounds,
-     * proxy-wrapped URLs), and the tracked links of `$links` get their original URL back in `href` attributes (quoted or
-     * not) and in the text. Anything it cannot parse is kept as it is.
+     * proxy-wrapped URLs, any attribute of an image element; a linear scan that fails closed), and the tracked links of
+     * `$links` get their original URL back in `href` attributes (quoted or not) and in the text. A link it cannot parse
+     * is kept as it is.
      *
      * @param array<string, string> $links tracked URL => original URL
      *

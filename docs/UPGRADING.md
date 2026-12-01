@@ -99,7 +99,9 @@ From **2.11.0** (no configuration change, no BC break):
   never be matched to a message again; ZGA-L4). Writers of sends with a provider id are kept as before.
 - The pixel clean-up of synced messages removes more references to MailKit's own pixel (ZGA-L1): any `img`, `source`,
   `image` or `input` element that names the pixel base in any attribute (also inside a proxy URL) is dropped; on other
-  elements such attributes are removed and CSS `url()` naming it becomes `none`.
+  elements such attributes are removed and CSS `url()` naming it becomes `none`; a `style` attribute whose CSS still
+  names it afterwards (`image-set()`, CSS escapes, an unclosed `url(`) is removed and such a `<style>` element is emptied
+  (ZGM-L2). The scan is linear and never gives up on a large message (ZGM-L1).
 
 ## To 2.11.0
 

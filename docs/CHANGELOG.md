@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.11.0] - 2026-12-01](#2110---2026-12-01)
 - [[2.10.3] - 2026-11-30](#2103---2026-11-30)
 - [[2.10.2] - 2026-11-30](#2102---2026-11-30)
 - [[2.10.1] - 2026-11-29](#2101---2026-11-29)
@@ -46,6 +47,8 @@ All notable changes to this project are documented here. The format follows
 - [[1.0.0] - 2026-10-31](#100---2026-10-31)
 
 ## [Unreleased]
+
+## [2.11.0] - 2026-12-01
 
 ### Added
 
@@ -90,7 +93,6 @@ All notable changes to this project are documented here. The format follows
 - Demo: Symfony 8.2.
 - `OutgoingMailboxMail::fingerprint()` covers the writer and the template id **when they are set**; a message without
   them keeps its 2.10 fingerprint (keys in flight across the upgrade are unaffected).
-
 
 ## [2.10.3] - 2026-11-30
 

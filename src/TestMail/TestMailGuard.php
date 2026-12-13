@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\TestMail;
 
-use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 
 use function hash;
 use function strtolower;
@@ -16,10 +16,10 @@ use function strtolower;
 final readonly class TestMailGuard
 {
     /**
-     * @param RateLimiterFactory $limiter limiter `nowo_mail_kit.test_email`
+     * @param RateLimiterFactoryInterface $limiter limiter `nowo_mail_kit.test_email`
      */
     public function __construct(
-        private RateLimiterFactory $limiter,
+        private RateLimiterFactoryInterface $limiter,
     ) {
     }
 

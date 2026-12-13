@@ -52,7 +52,7 @@ final class GraphInboundStoreTest extends TestCase
         self::assertSame(['id' => 'sub-2', 'expires_at' => 2_000_000_000], $store->subscription('acme'));
         self::assertNull($store->subscription('globex'));
 
-        $stored = $this->inboundConnection?->fetchOne('SELECT client_state_hash FROM mail_kit_graph_subscription');
+        $stored = $this->inboundConnection->fetchOne('SELECT client_state_hash FROM mail_kit_graph_subscription');
         self::assertSame(hash('sha256', $secret), $stored);
 
         self::assertSame('acme', $store->verifyNotification('sub-2', $secret));
@@ -93,7 +93,7 @@ final class GraphInboundStoreTest extends TestCase
         $store->complete('acme', 'id@x', InboundAction::Route);
         $clock->modify('+2000 seconds');
         self::assertFalse($store->claim('acme', 'id@x', 900), 'A completed message is never processed again.');
-        self::assertSame('route', $this->inboundConnection?->fetchOne('SELECT status FROM mail_kit_graph_inbound WHERE message_key = ?', [GraphInboundStore::key('acme', 'id@x')]));
+        self::assertSame('route', $this->inboundConnection->fetchOne('SELECT status FROM mail_kit_graph_inbound WHERE message_key = ?', [GraphInboundStore::key('acme', 'id@x')]));
 
         // Inside a host transaction: the duplicate rolls back to a savepoint, the host transaction goes on.
         $connection = $this->inboundConnection;

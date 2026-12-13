@@ -49,6 +49,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Dependency updates (2026-12) and the code/test fixes the new tool versions require; no runtime change.
+
 ## [2.11.1] - 2026-12-01
 
 ### Fixed

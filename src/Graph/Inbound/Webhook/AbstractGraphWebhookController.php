@@ -11,7 +11,7 @@ use Symfony\Component\HttpFoundation\IpUtils;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Messenger\MessageBusInterface;
-use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Throwable;
 
 use function array_key_exists;
@@ -59,16 +59,16 @@ abstract class AbstractGraphWebhookController
     public const MAX_REJECTED = 5;
 
     /**
-     * @param RateLimiterFactory $verifiedLimiter global bucket of requests with a valid notification
-     * @param RateLimiterFactory $clientLimiter per-client-IP bucket of unverified requests
+     * @param RateLimiterFactoryInterface $verifiedLimiter global bucket of requests with a valid notification
+     * @param RateLimiterFactoryInterface $clientLimiter per-client-IP bucket of unverified requests
      * @param int $maxBodyBytes largest request body read
      * @param int $maxNotifications most notifications per request
      * @param list<string> $allowedIps accepted source addresses / CIDR ranges (empty = any)
      */
     public function __construct(
         private readonly MessageBusInterface $bus,
-        private readonly RateLimiterFactory $verifiedLimiter,
-        private readonly RateLimiterFactory $clientLimiter,
+        private readonly RateLimiterFactoryInterface $verifiedLimiter,
+        private readonly RateLimiterFactoryInterface $clientLimiter,
         private readonly int $maxBodyBytes = 1_048_576,
         private readonly int $maxNotifications = 200,
         private readonly array $allowedIps = [],

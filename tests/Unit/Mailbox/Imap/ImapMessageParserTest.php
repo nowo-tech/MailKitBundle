@@ -11,6 +11,8 @@ use RuntimeException;
 
 use function mb_check_encoding;
 use function str_repeat;
+use function str_replace;
+use function strlen;
 use function trim;
 
 /**
@@ -107,5 +109,105 @@ final class ImapMessageParserTest extends TestCase
         $part   = (new ImapMessageParser())->parse($inline)->attachments[0] ?? null;
         self::assertNotNull($part);
         self::assertTrue($part->inline, 'a Content-ID without disposition is inline');
+    }
+
+    public function testMimeStructuresOverTheBoundsAreNotParsed(): void
+    {
+        // Audit ZLD-H-1: crafted structures that make the MIME library quadratic or deep are refused in linear time
+        // (the bounds are asserted, not the wall clock).
+        $head = "Subject: crafted\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n";
+        self::assertTrue(ImapMessageParser::mimeBounded(ImapMessages::rich()));
+        self::assertTrue(ImapMessageParser::mimeBounded("Subject: plain\n\nbody\n"));
+        self::assertTrue(ImapMessageParser::mimeBounded($head . "--b\r\n\r\nempty header\r\n--b\r\n--b--\r\n"));
+
+        $cases = [
+            'part without a blank line' => $head . "--b\r\nContent-Type: text/plain\r\n" . str_repeat("a\r\n", ImapMessageParser::MAX_PART_HEADER_LINES + 1) . "--b--\r\n",
+            'long part header'          => $head . "--b\r\n" . str_repeat("X-Pad: y\r\n", ImapMessageParser::MAX_PART_HEADER_LINES + 1) . "\r\nbody\r\n--b--\r\n",
+            'wide part header'          => $head . "--b\r\nX-Pad: " . str_repeat('y', ImapMessageParser::MAX_PART_HEADER_BYTES) . "\r\n\r\nbody\r\n--b--\r\n",
+            'too many parts'            => $head . str_repeat("--b\r\nContent-Type: text/plain\r\n\r\nx\r\n", ImapMessageParser::MAX_MIME_PARTS) . "--b--\r\n",
+            'markers mid-line'          => $head . str_repeat('x--b', ImapMessageParser::MAX_MIME_PARTS + 1),
+            'empty boundary'            => "Subject: e\r\nContent-Type: multipart/mixed; boundary=;\r\n\r\n" . str_repeat("-- sig\r\n", ImapMessageParser::MAX_MIME_PARTS + 1),
+            'long top-level header'     => 'X-Pad: ' . str_repeat('h', ImapMessageParser::MAX_MIME_HEADER_BYTES) . "\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nx\r\n--b--\r\n",
+            'lf-only without blank'     => str_replace("\r\n", "\n", $head . "--b\r\n" . str_repeat("a\r\n", ImapMessageParser::MAX_PART_HEADER_LINES + 1)),
+        ];
+        $nested = '';
+        for ($depth = 0; $depth <= ImapMessageParser::MAX_MIME_DEPTH; ++$depth) {
+            $nested .= "--b{$depth}\r\nContent-Type: multipart/mixed; boundary=\"b" . ($depth + 1) . "\"\r\n\r\n";
+        }
+        $cases['deep nesting'] = "Content-Type: multipart/mixed; boundary=\"b0\"\r\n\r\n" . $nested . "x\r\n";
+        $parser                = new ImapMessageParser();
+        foreach ($cases as $name => $raw) {
+            self::assertFalse(ImapMessageParser::mimeBounded($raw), $name);
+            $parsed = $parser->parse($raw);
+            self::assertFalse($parsed->bounded, $name);
+            self::assertNull($parsed->text, $name);
+            self::assertSame([], $parsed->attachments, $name);
+        }
+        self::assertTrue($parser->parse(ImapMessages::rich())->bounded);
+
+        // A large crafted part (2 MB of short lines, no blank line) is refused by the line bound before the library.
+        self::assertFalse(ImapMessageParser::mimeBounded($head . "--b\r\n" . str_repeat("a\r\n", 700_000)));
+    }
+
+    public function testNestedMultipartsHaveAByteBudget(): void
+    {
+        // Audit ZLD-v-H-1: eight full-size nested levels (each copied again by the library) trip the budget; the same
+        // nesting around a small body does not (so it is the budget, not the depth cap).
+        $nested = static function (int $padding): string {
+            $raw = "Subject: nested\r\nContent-Type: multipart/mixed; boundary=\"b0\"\r\n\r\n";
+            for ($level = 0; $level < 7; ++$level) {
+                $raw .= "--b{$level}\r\nContent-Type: multipart/mixed; boundary=\"b" . ($level + 1) . "\"\r\n\r\n";
+            }
+            $raw .= "--b7\r\nContent-Type: text/plain\r\n\r\n" . str_repeat(str_repeat('a', 78) . "\r\n", $padding) . "\r\n";
+            for ($level = 7; $level >= 0; --$level) {
+                $raw .= "--b{$level}--\r\n";
+            }
+
+            return $raw;
+        };
+        self::assertTrue(ImapMessageParser::mimeBounded($nested(10)));
+        self::assertFalse(ImapMessageParser::mimeBounded($nested(4000)), '8 levels x 320 KB > message + slack');
+        self::assertFalse((new ImapMessageParser())->parse($nested(4000))->bounded);
+
+        // One full-size wrapper around a small alternative passes (the usual related / alternative shape).
+        $wrapped = "Subject: w\r\nContent-Type: multipart/mixed; boundary=\"m\"\r\n\r\n--m\r\nContent-Type: multipart/related; boundary=\"r\"\r\n\r\n"
+            . "--r\r\nContent-Type: multipart/alternative; boundary=\"a\"\r\n\r\n--a\r\nContent-Type: text/plain\r\n\r\nhi\r\n--a--\r\n"
+            . "--r\r\nContent-Type: image/png\r\n\r\n" . str_repeat(str_repeat('A', 76) . "\r\n", 20_000) . "--r--\r\n--m--\r\n";
+        self::assertTrue(ImapMessageParser::mimeBounded($wrapped));
+    }
+
+    public function testLongHeaderFieldsAreNotParsed(): void
+    {
+        // Audit ZLD-v-L-2: an unfolded field over MAX_HEADER_FIELD_BYTES, at the top or in a part.
+        $folded = 'To: ' . str_repeat("a@example.org,\r\n ", 1200) . "z@example.org\r\n";
+        self::assertGreaterThan(ImapMessageParser::MAX_HEADER_FIELD_BYTES, strlen($folded));
+        self::assertFalse(ImapMessageParser::mimeBounded("Subject: x\r\n" . $folded . "\r\nbody\r\n"));
+        self::assertFalse(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nX-Long: " . str_repeat('v', ImapMessageParser::MAX_HEADER_FIELD_BYTES) . "\r\n\r\nx\r\n--b--\r\n"));
+        self::assertTrue(ImapMessageParser::mimeBounded("Subject: x\r\nTo: " . str_repeat("a@example.org,\r\n ", 500) . "z@example.org\r\n\r\nbody\r\n"));
+    }
+
+    public function testMessagesOverTheParseCapKeepTheirHeaders(): void
+    {
+        // Audit ZLD-v-H-1: imap.max_parse_bytes; checked before any closure or library.
+        $parsed = (new ImapMessageParser(null, 100))->parse(ImapMessages::rich());
+        self::assertFalse($parsed->bounded);
+        self::assertNull($parsed->text);
+        self::assertNotSame([], $parsed->headers);
+        self::assertTrue((new ImapMessageParser())->parse(ImapMessages::rich())->bounded);
+    }
+
+    public function testPartCountsAddUpAcrossLevels(): void
+    {
+        // Each level alone stays under MAX_MIME_PARTS; nested and sibling parts together do not.
+        $inner = '';
+        for ($i = 0; $i < 490; ++$i) {
+            $inner .= "--i\r\nContent-Type: text/plain\r\n\r\nx\r\n";
+        }
+        $siblings = str_repeat("--o\r\nContent-Type: text/plain\r\n\r\ny\r\n", 20);
+        $raw      = "Content-Type: multipart/mixed; boundary=\"o\"\r\n\r\n--o\r\nContent-Type: multipart/mixed; boundary=\"i\"\r\n\r\n" . $inner . "--i--\r\n" . $siblings . "--o--\r\n";
+        self::assertFalse(ImapMessageParser::mimeBounded($raw));
+
+        // A part without an empty line but with few lines: its lines are all header (as the library reads it).
+        self::assertTrue(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\nX-No-Blank: 1\r\n--b--\r\n"));
     }
 }

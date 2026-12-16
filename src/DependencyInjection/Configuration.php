@@ -1036,6 +1036,8 @@ final class Configuration implements ConfigurationInterface
                         ->booleanNode('allow_private')->info('Env-only: accept IMAP servers on private, loopback or link-local addresses (development only). Cloud metadata stays refused.')->defaultFalse()->end()
                         ->integerNode('connect_timeout')->info('Seconds to open a connection (TCP and TLS).')->defaultValue(10)->min(1)->max(60)->end()
                         ->integerNode('read_timeout')->info('Seconds of silence tolerated on every later read.')->defaultValue(30)->min(1)->max(300)->end()
+                        ->integerNode('operation_timeout')->info('Seconds one IMAP operation (connect, login, commands, reads) may take in all; then it fails and is retried.')->defaultValue(120)->min(10)->max(900)->end()
+                        ->integerNode('max_parse_bytes')->info('Largest message given to the MIME parser; a larger one is delivered with its headers only (like an oversized one) and acknowledged.')->defaultValue(10_485_760)->min(65_536)->max(67_108_864)->end()
                         ->floatNode('dns_timeout')->info('Deadline of the server name lookup, in seconds.')->defaultValue(2.0)->min(0.1)->max(30.0)->end()
                     ->end()
                 ->end()

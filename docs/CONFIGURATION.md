@@ -431,6 +431,8 @@ nowo_mail_kit:
             allow_private: false     # env-only: development only
             connect_timeout: 10
             read_timeout: 30
+            operation_timeout: 120
+            max_parse_bytes: 10485760
             dns_timeout: 2.0
 ```
 
@@ -492,6 +494,8 @@ nowo_mail_kit:
 | `imap.allow_private` | `false` | **Env-only**. Accept any server on a private / loopback / link-local address (development only). Cloud metadata stays refused. |
 | `imap.connect_timeout` | `10` | Seconds to open the TCP and TLS connection (1..60). |
 | `imap.read_timeout` | `30` | Seconds of silence tolerated on every later read (1..300). |
+| `imap.max_parse_bytes` | `10485760` | Largest message given to the MIME parser (64 KB..64 MB); a larger one is delivered with its headers only, like an oversized one, and acknowledged. Bounds the parser's memory (about three copies of a part per nesting level). |
+| `imap.operation_timeout` | `120` | Seconds one operation (connect, login, commands, reads) may take in all (10..900); then it fails and is retried. Cuts off a server that keeps a read alive with a trickle of bytes. |
 | `imap.dns_timeout` | `2.0` | Deadline of the server name lookup, in seconds. |
 
 Account rules (`ImapAccount`, validated when built; invalid values throw `InvalidArgumentException`):
@@ -502,7 +506,8 @@ Account rules (`ImapAccount`, validated when built; invalid values throw `Invali
 - `folder` defaults to `INBOX`; `processedFolder` defaults to `Processed` and must differ from `folder`. The processed
   folder is created on the first acknowledgement when missing.
 - Password: 1..1024 bytes, no NUL / CR / LF. XOAUTH2 accounts take the token from `token_provider`.
-- Limits reused from the section: `limits.max_message_bytes` (a larger message is never downloaded, see USAGE),
+- Limits reused from the section: `limits.max_message_bytes` (reads are partial fetches of at most this + 1 bytes; a
+  larger message is never read whole, see USAGE),
   `limits.max_html_bytes`, `html.remote_images`, `sync.*`.
 
 ## templates

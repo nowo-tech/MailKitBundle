@@ -326,7 +326,9 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertStringContainsString('rich', $synced->text);
         self::assertSame('2026-12-15 10:00', $synced->receivedAt?->format('Y-m-d H:i'));
         self::assertFalse($synced->fromMailbox);
-        self::assertNull($synced->authentication->spf, 'Authentication-Results of an IMAP message are not trusted');
+        self::assertNull($synced->authentication->spf, 'Authentication-Results of an IMAP message are not trusted, even with an AuthAs header');
+        self::assertNull($synced->authentication->dkim);
+        self::assertNull($synced->authentication->dmarc);
         self::assertSame($attachments, $synced->attachments);
         self::assertSame(MessageOrigin::Sync, $synced->origin);
     }
@@ -347,6 +349,28 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertNull($bare->rawMime);
         self::assertNull($bare->from);
         self::assertSame([], $this->gateway->attachments($this->session(), new FetchedMessage(new ProviderMessageId('1-1'), FolderRef::inbox(), new MessageEnvelope(new MailboxId('mbx-ana'), FolderRef::inbox(), new ProviderMessageId('1-1'), null, null, null, null, null, true), [], false)));
+    }
+
+    public function testAMessageOverTheMimeBoundsIsHandledAsOversized(): void
+    {
+        // Audit ZLD-H-1: never handed to the MIME library; delivered (and so acknowledged) without body or raw source.
+        $uid     = $this->server->deliver('INBOX', ImapMessages::crafted());
+        $id      = ImapMailboxGateway::messageId(1, $uid);
+        $fetched = $this->gateway->fetch($this->session(), FolderRef::inbox(), $id);
+        self::assertInstanceOf(FetchedMessage::class, $fetched);
+        self::assertTrue($fetched->oversized);
+        self::assertSame('crafted', $fetched->envelope->subject);
+        $synced = $this->gateway->normalize($this->session(), $fetched, $this->gateway->attachments($this->session(), $fetched), MessageOrigin::Sync);
+        self::assertNull($synced->rawMime);
+        self::assertTrue($synced->oversized);
+        self::assertSame([], $synced->attachments);
+
+        try {
+            $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-0'), 1000);
+            self::fail('No attachment of an unparsed message.');
+        } catch (MailboxProviderFailure $failure) {
+            self::assertSame(MailboxProviderFailure::TOO_LARGE, $failure->reason);
+        }
     }
 
     public function testOpenReadsOneAttachment(): void

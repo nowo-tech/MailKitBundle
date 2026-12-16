@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Tests\Support;
 use function base64_encode;
 use function chunk_split;
 use function implode;
+use function str_repeat;
 
 /**
  * Raw RFC 5322 messages for the IMAP tests (fake addresses only).
@@ -37,6 +38,14 @@ final class ImapMessages
     }
 
     /**
+     * A multipart message whose part has no blank line and many header lines (over the MIME parser's bounds).
+     */
+    public static function crafted(): string
+    {
+        return "Subject: crafted\r\nMessage-ID: <crafted@example.org>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\n" . str_repeat("a\r\n", 5000) . "--b--\r\n";
+    }
+
+    /**
      * A multipart message with text, HTML, an inline image and a PDF attachment.
      */
     public static function rich(string $id = 'rich@example.org'): string
@@ -57,6 +66,8 @@ final class ImapMessages
             '  <parent@example.org>',
             'List-Id: Updates <updates.example.org>',
             'Authentication-Results: mx.example.com; spf=pass; dkim=pass; dmarc=pass',
+            // A sender can write both: an IMAP server keeps them (audit ZLD-M-1).
+            'X-MS-Exchange-Organization-AuthAs: Anonymous',
             'Date: Tue, 15 Dec 2026 10:00:00 +0000 (UTC)',
             'MIME-Version: 1.0',
             'Content-Type: multipart/mixed; boundary="outer"',

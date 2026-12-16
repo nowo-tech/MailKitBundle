@@ -1674,13 +1674,30 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
   later sweeps read the UIDs above the cursor, `sync.page_size` at a time. A changed UIDVALIDITY expires the cursor:
   the engine resyncs the `sync.resync_window` (`MailboxResyncedEvent`); your sink sees duplicates as `Duplicate`.
 - Folders are opened with `EXAMINE` (read-only) for listing and reading, so a read never sets `\Seen`.
-- The size (`RFC822.SIZE`) is read **before** the download. A message larger than `limits.max_message_bytes` is never
-  downloaded: only its header section (at most 256 KB) is read and the sink receives it `oversized`, without body,
-  attachments or raw source.
+- The size (`RFC822.SIZE`) is read **before** the download, and every read is a partial fetch
+  (`BODY.PEEK[]<0.n>`): at most `limits.max_message_bytes` + 1 bytes, whatever size the server announced. A larger
+  message is never read whole: only the start of its header section (at most 256 KB) is read and the sink receives it
+  `oversized`, without body, attachments or raw source.
+- A message whose MIME structure is over the parser's bounds (larger than `imap.max_parse_bytes`, more than 100
+  header lines in a part or a part without an empty line, part headers over 64 KB, a header field over 16 KB once
+  unfolded, more than 500 parts, nesting deeper than 8, nested multiparts adding up to more than the message plus
+  1 MB, a top-level header over 256 KB) is never handed to the MIME library: it is delivered like an oversized message (headers only, no raw source) and
+  acknowledged, so it is not redelivered.
 - `SyncedMessage::$rawMime` carries the exact bytes of the message (null when oversized). Bodies are sanitised like
-  every other provider; attachments are listed from the parts and `MailboxAttachmentReaderInterface::open()` re-reads
-  the message to return one of them.
-- `Authentication-Results` headers of an IMAP message are not trusted: `$authentication` stays empty.
+  every other provider; attachments are listed from the parts (the message is parsed once per sync) and
+  `MailboxAttachmentReaderInterface::open()` re-reads and re-parses the message (within the same bounds) to return one
+  of them.
+- **`rawMime` is personal data you store**: MailKit keeps no copy (it only passes it to your sink), so its retention
+  and its erasure are yours. MailKit's erasure paths (`forgetAddress()`, the UserKit eraser, `disconnect()`) only clear
+  MailKit's own tables; delete or anonymise the stored source together with the rest of the synced message.
+- `Authentication-Results` and `X-MS-Exchange-Organization-*` headers of an IMAP message are ignored (a sender can
+  write them and an IMAP server keeps them): `$authentication` always has null verdicts.
+- TLS: prefer `ImapEncryption::Ssl` (port 993, TLS from the first byte). STARTTLS (143) is supported with TLS 1.2 or
+  1.3; any byte the server sends after its `OK` and before the handshake refuses the connection.
+- Deadlines: `imap.connect_timeout`, `imap.read_timeout` per read and `imap.operation_timeout` for a whole operation
+  (a server that keeps a read alive with a trickle of bytes is cut off between two reads and the operation is retried).
+  A literal announced larger than the cap plus one byte is refused before it is read, a line without an end is cut,
+  and one operation reads at most twice the cap plus 16 MB.
 - Acknowledgement: after the sink, `SELECT`, `\Seen`, then `UID MOVE` to the processed folder (servers without MOVE:
   `UID COPY`, `\Deleted`, `UID EXPUNGE` of that UID only). A message already moved (a retry, another worker) is
   skipped. An excluded message (exclusion policy) is left untouched and unread.
@@ -1693,11 +1710,17 @@ exists and whether the processed folder exists, and reads no message. It never t
 `ImapProbeResult::$failure` is one of `host_not_allowed`, `host_unresolvable`, `connect_failed`, `auth_failed`,
 `folder_missing`, `protocol_error`, `token_missing` (null when it worked). Show these codes, not server text.
 
+The probe connects to any server the host guard accepts with the credentials it is given: expose it to **admins
+only**, behind your access control, and **rate-limit** it (per user and per tenant) so it cannot be used to probe
+servers or guess passwords. Outside an admin screen, collapse the codes to "ok" / "failed" (the codes tell a
+reachable server from a refused login).
+
 ### Errors
 
 | Failure | Result |
 | --- | --- |
-| Login refused | `MailboxGrantFailure` (`Revoked`): the mailbox is paused until `resume()` (XOAUTH2: retried once with a fresh token first) |
+| Login refused (`NO` / `BAD` to LOGIN or AUTHENTICATE) | `MailboxGrantFailure` (`Revoked`): the mailbox is paused until `resume()` (XOAUTH2: retried once with a fresh token first) |
+| Timeout, reset, `BYE`, or `NO` / `BAD` with a response code that is not about the credentials (`[UNAVAILABLE]`, `[INUSE]`, `[LIMIT]`, `[SERVERBUG]`…) during login | `MailboxProviderFailure` transient: retried, the mailbox is not paused |
 | Server unreachable, timeout, protocol error | `MailboxProviderFailure` transient: retried by the engine |
 | Server name on a private / reserved address, not resolvable, folder missing | `MailboxProviderFailure` refused (`providerCode` = the reason) |
 

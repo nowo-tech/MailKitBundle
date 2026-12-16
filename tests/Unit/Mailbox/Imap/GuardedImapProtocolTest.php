@@ -116,9 +116,9 @@ final class GuardedImapProtocolTest extends TestCase
     {
         // Audit ZLD-v-L-1: the announcement is refused before its bytes are read. Audit ZLD-v4-M-2: the library's own
         // commands never need more than GuardedImapProtocol::LIBRARY_LINE.
-        $this->send("* 1 FETCH (UID 1 BODY[]<0> {16384}\r\n* 2 FETCH (UID 2 BODY[]<0> {16385}\r\n");
+        $this->send("* 1 FETCH (UID 1 BODY[]<0> {65536}\r\n* 2 FETCH (UID 2 BODY[]<0> {65537}\r\n");
         $response = new Response(0);
-        self::assertSame("* 1 FETCH (UID 1 BODY[]<0> {16384}\r\n", $this->protocol->nextLine($response));
+        self::assertSame("* 1 FETCH (UID 1 BODY[]<0> {65536}\r\n", $this->protocol->nextLine($response));
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('literal over the limit');
         $this->protocol->nextLine($response);
@@ -128,11 +128,11 @@ final class GuardedImapProtocolTest extends TestCase
     {
         // Audit ZLD-v2-L-2: the library reads a literal from any token "{...}" whose text is numeric, wherever it is.
         $forms = [
-            'mid-line'       => "* 1 FETCH (BODY[] {16385} UID 1)\r\n",
+            'mid-line'       => "* 1 FETCH (BODY[] {65537} UID 1)\r\n",
             'exponent'       => "* 1 FETCH (UID 1 BODY[]<0> {5e6}\r\n",
-            'trailing space' => "* 1 FETCH (UID 1 BODY[]<0> {16385} \r\n",
-            'literal plus'   => "* 1 FETCH (UID 1 BODY[]<0> {16385+}\r\n",
-            'no brace'       => "* 1 FETCH (UID 1 BODY[]<0> ({163851\r\n",
+            'trailing space' => "* 1 FETCH (UID 1 BODY[]<0> {65537} \r\n",
+            'literal plus'   => "* 1 FETCH (UID 1 BODY[]<0> {65537+}\r\n",
+            'no brace'       => "* 1 FETCH (UID 1 BODY[]<0> ({655371\r\n",
         ];
         foreach ($forms as $name => $line) {
             $this->send($line);
@@ -144,18 +144,27 @@ final class GuardedImapProtocolTest extends TestCase
             }
         }
         // Within the limit, and text that only looks like a marker.
-        $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* OK {abc} {} x{99999}\r\n");
+        $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* OK {abc} {} x{999999}\r\n");
         self::assertStringEndsWith("{100}\r\n", $this->protocol->nextLine(new Response(0)));
-        self::assertSame("* OK {abc} {} x{99999}\r\n", $this->protocol->nextLine(new Response(0)));
+        self::assertSame("* OK {abc} {} x{999999}\r\n", $this->protocol->nextLine(new Response(0)));
     }
 
     public function testALibraryLineOverItsLimitIsCut(): void
     {
         // Audit ZLD-v4-M-2: the library splits a line in quadratic time, outside the deadline: never a long one.
-        $this->send('* LIST () "/" ' . str_repeat('a ', 8200) . "\r\n");
+        $this->send('* LIST () "/" ' . str_repeat('a ', 33_000) . "\r\n");
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('line over the limit');
         $this->protocol->nextLine(new Response(0));
+    }
+
+    public function testARealLongFlagsLineIsRead(): void
+    {
+        // Audit ZLD-v5-I-1: a 20.9 KB FLAGS line (many keywords) seen on a real server.
+        $flags = '* FLAGS (' . str_repeat('$Keyword123 ', 1900) . ")\r\n";
+        self::assertGreaterThan(20_900, strlen($flags));
+        $this->send($flags);
+        self::assertSame($flags, $this->protocol->nextLine(new Response(0)));
     }
 
     public function testASearchAnswerIsStreamedAndCapped(): void
@@ -164,8 +173,8 @@ final class GuardedImapProtocolTest extends TestCase
         $this->send("* OK still here\r\n* SEARCH 5 3 9 1 7 3 x 12345678901\r\n* SEARCH\r\nTAG1 OK SEARCH done\r\n");
         self::assertSame([1, 3, 5], $this->protocol->uidSearch('UID 1:*', 3));
         self::assertStringStartsWith('TAG1 UID SEARCH UID 1:*', $this->received());
-        $this->send("* SEARCH 2\r\nTAG2 OK\r\n");
-        self::assertSame([], $this->protocol->uidSearch('UID 4:*', 10, 4), 'n:* also returns the highest UID below n');
+        $this->send("* SEARCH 4294967296 4294967295 2\r\nTAG2 OK\r\n");
+        self::assertSame([4_294_967_295], $this->protocol->uidSearch('UID 4:*', 10, 4), 'n:* also returns the highest UID below n; no UID over 2^32 - 1');
         $this->send("* SEARCH\nTAG3 OK\r\n");
         self::assertSame([], $this->protocol->uidSearch('SINCE 01-Dec-2026', 10));
         $this->send("TAG4 NO [CANNOT] search refused\r\n");
@@ -276,6 +285,46 @@ final class GuardedImapProtocolTest extends TestCase
         self::assertNotNull($this->server);
         fwrite($this->server, "* 3 FETCH (BODY[]<0> {2}\r\nok UID 7)\r\nTAG3 OK\r\n");
         self::assertSame('ok', $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.100>', 100), 'a literal before the UID is kept');
+    }
+
+    public function testManyLiteralsInOneAnswerAreRefusedFast(): void
+    {
+        // Audit ZLD-v5-L-1: 20 000 empty literals (the scan was quadratic: 16.6 s for 10 000).
+        $answer = fopen('php://temp/maxmemory:0', 'w+');
+        self::assertIsResource($answer);
+        fwrite($answer, '* 1 FETCH (UID 7 X {0}' . "\r\n" . str_repeat(" {0}\r\n", 20_000) . ")\r\nTAG1 OK\r\n");
+        rewind($answer);
+        $protocol = new ScriptedImapProtocol($answer);
+        $started  = hrtime(true);
+
+        try {
+            $protocol->fetchSection(7, 'BODY.PEEK[]<0.100>', 100);
+            self::fail('Too many literals.');
+        } catch (RuntimeException $refused) {
+            self::assertSame('too many literals in one answer', $refused->getMessage());
+        }
+        self::assertLessThan(1_000_000_000, hrtime(true) - $started);
+        $protocol->stream = false;
+        fclose($answer);
+
+        // Up to the cap the answer is read, the scan going on across literals: the UID first, the body last.
+        $this->send('* 1 FETCH (UID 7 X (' . str_repeat("{1}\r\na ", 62) . ") BODY[]<0> {2}\r\nok)\r\nTAG1 OK\r\n");
+        self::assertSame('ok', $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.100>', 100));
+        // A protocol text over the limit (lines between literals add up).
+        $long = fopen('php://temp/maxmemory:0', 'w+');
+        self::assertIsResource($long);
+        fwrite($long, '* 1 FETCH (UID 7 X {0}' . "\r\n" . str_repeat(str_repeat('y', 600_000) . " {0}\r\n", 2));
+        rewind($long);
+        $scripted = new ScriptedImapProtocol($long);
+
+        try {
+            $scripted->fetchSection(7, 'BODY.PEEK[]<0.100>', 100);
+            self::fail('The protocol text is over the limit.');
+        } catch (RuntimeException $refused) {
+            self::assertSame('answer over the limit', $refused->getMessage());
+        }
+        $scripted->stream = false;
+        fclose($long);
     }
 
     public function testALiteralOfAnotherMessageIsDropped(): void

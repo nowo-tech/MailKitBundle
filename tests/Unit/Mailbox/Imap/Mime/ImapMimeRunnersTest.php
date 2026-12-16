@@ -40,11 +40,15 @@ final class ImapMimeRunnersTest extends TestCase
         self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(true, '/nonexistent/php', 10, 1024, $logger, true));
         // Audit ZLD-v4-L-2: a binary that is not a PHP CLI (FrankenPHP's, FPM's) is never used.
         self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(true, PHP_BINARY, 10, 1024, $logger, true, static fn (string $php): bool => false));
+        // Audit ZLD-v5-I-1: under PHP-FPM (services built per request) no process is started to probe; documented.
+        self::assertInstanceOf(IsolatedMimeRunner::class, ImapMimeRunners::create(true, PHP_BINARY, 10, 1024, $logger, true, static fn (string $php): bool => false, 'fpm-fcgi'));
     }
 
     public function testTheCliProbe(): void
     {
+        // Audit ZLD-v5-M-1: in the child's environment, a CLI with mbstring and iconv (the library's parse).
         self::assertTrue(ImapMimeRunners::isCli(PHP_BINARY));
+        self::assertFalse(ImapMimeRunners::isCli(PHP_BINARY . '-not-there'));
         self::assertFalse(ImapMimeRunners::isCli('/bin/sh'), 'not PHP: no "cli" printed');
         self::assertFalse(ImapMimeRunners::isCli(PHP_BINARY, 5, '/nonexistent/dir/null'), 'not started');
         $dir = sys_get_temp_dir() . '/mk-probe-' . uniqid();

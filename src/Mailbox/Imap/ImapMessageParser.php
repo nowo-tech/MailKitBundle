@@ -186,15 +186,20 @@ final readonly class ImapMessageParser
         try {
             $result = ($this->runner ?? new InProcessMimeRunner())->run($raw);
         } catch (ImapMimeAborted $aborted) {
-            // Over the CPU time or memory of the isolated parse, or it crashed: like an oversized message.
-            if ($aborted->reason === ImapMimeAborted::MEMORY) {
+            // Over the CPU time or memory of the isolated parse, or it crashed: like an oversized message. Every stop is
+            // logged with its reason (audit ZLD-v5-M-1): a body is never dropped silently.
+            $this->logger?->warning(match ($aborted->reason) {
                 // Under the cap, so the child's memory_limit is too low for this message (audit ZLD-v4-M-1).
-                $this->logger?->warning('MailKit IMAP: the isolated MIME parse ran out of memory on a message under imap.max_parse_bytes.', ['reason' => ImapMimeAborted::MEMORY, 'bytes' => $size]);
-            }
+                ImapMimeAborted::MEMORY => 'MailKit IMAP: the isolated MIME parse ran out of memory on a message under imap.max_parse_bytes; it keeps its headers only.',
+                ImapMimeAborted::TIME   => 'MailKit IMAP: the isolated MIME parse exceeded imap.parse_timeout; the message keeps its headers only.',
+                default                 => 'MailKit IMAP: the isolated MIME parse crashed; the message keeps its headers only.',
+            }, ['reason' => $aborted->reason, 'bytes' => $size]);
 
             return new ImapParsedMessage($headers, null, null, [], false);
-        } catch (ImapMimeUnavailable) {
+        } catch (ImapMimeUnavailable $unavailable) {
             // Audit ZLD-v4-L-2: not the message's doing; the operation fails as transient and is retried.
+            $this->logger?->warning('MailKit IMAP: the isolated MIME parse could not run; the message is retried.', ['reason' => ImapFailure::PARSE_UNAVAILABLE, 'detail' => $unavailable->getMessage()]);
+
             throw new ImapFailure(ImapFailure::PARSE_UNAVAILABLE, 'parse');
         }
         if (!$result instanceof ImapMimeResult) {

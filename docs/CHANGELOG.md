@@ -66,8 +66,9 @@ All notable changes to this project are documented here. The format follows
   PHP process with CPU-time and memory limits (`imap.parse_isolation`, `imap.parse_timeout`, `imap.php_binary`);
   messages over `imap.max_parse_bytes` (10 MB, lowered to `memory_limit` / 16), over the pre-scan's structure, memory
   and address bounds, or stopped by the child's limits are delivered with their headers only. The child gets 10 × the
-  cap + 64 MB, runs in its own process group (stopped as a whole) with a minimal environment; a failure of the machine
-  (disk, spawn, binary) is transient and retried; `UID SEARCH` is read by a streaming reader capped by
+  cap + 64 MB, runs in its own process group (stopped as a whole) with a minimal environment (keeping `PHPRC` /
+  `PHP_INI_SCAN_DIR`), every stop is logged with its reason; a failure of the machine (disk, spawn, binary) is
+  transient and retried; `UID SEARCH` is read by a streaming reader capped by
   `imap.max_uids_per_run` (100 000). `webklex/php-imap` < 6.2 and >= 7 are declared conflicts.
 - **IMAP Test connection probe** (`Mailbox\Imap\ImapConnectionProbeInterface`): logs in and checks the folders
   without reading any message; returns a reason code. Expose it to admins only, rate-limited.

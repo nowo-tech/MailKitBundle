@@ -113,8 +113,9 @@ To use them:
    log, so give IMAP workers `memory_limit` of at least 16 times it).
 7. The MIME parse runs in a child PHP process (`imap.parse_isolation`, `imap.parse_timeout`): it needs `proc_open()`
    and a PHP CLI binary. Under FrankenPHP or PHP-FPM set `imap.php_binary` to the CLI (`/usr/local/bin/php`); it is
-   checked once (`-r 'echo PHP_SAPI;'` must print `cli`), and without one the parse runs in process and a warning is
-   logged. The child gets 10 × `imap.max_parse_bytes` + 64 MB of memory (164 MB by default) and runs in its own
+   checked once per worker (a CLI with mbstring and iconv, in the child's environment, which keeps `PHPRC` /
+   `PHP_INI_SCAN_DIR`; not under PHP-FPM, where you must set it right), and without one the parse runs in process and
+   a warning is logged. The child gets 10 × `imap.max_parse_bytes` + 64 MB of memory (164 MB by default) and runs in its own
    process group (`setsid`, `timeout`, `prlimit` are used when present). A listing keeps at most
    `imap.max_uids_per_run` (100 000) UIDs per run.
 6. Expose the Test connection probe (`ImapConnectionProbeInterface`) to admins only, rate-limited; `SyncedMessage::$rawMime`

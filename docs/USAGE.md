@@ -1687,9 +1687,11 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
 - The MIME parse runs in a child PHP process (`imap.parse_isolation`, on by default) limited to `imap.parse_timeout`
   seconds of CPU time and 10 × `imap.max_parse_bytes` + 64 MB of memory, in its own process group (all of it is
   stopped at the deadline); a parse over those limits (or a crash) is handled the same way, and an out-of-memory end
-  is logged as `parse_memory`. It needs `proc_open()` and a PHP CLI binary (`imap.php_binary` under FrankenPHP /
-  PHP-FPM; checked once with `-r 'echo PHP_SAPI;'`). When the child cannot run at all (disk full, binary gone), the
-  read fails as transient and the message is retried, never acknowledged.
+  is logged as `parse_memory` (every stop is logged with its reason). It needs `proc_open()` and a PHP CLI binary
+  with mbstring and iconv (`imap.php_binary` under FrankenPHP / PHP-FPM; checked once per worker in the child's
+  environment, which keeps `PHPRC` / `PHP_INI_SCAN_DIR`; not checked under PHP-FPM, where it would cost a process per
+  request). When the child cannot run at all (disk full, binary gone), the read fails as transient and the message is
+  retried, never acknowledged.
 - A listing keeps at most `imap.max_uids_per_run` (100 000) UIDs, the lowest from the cursor: a larger folder is
   listed over the next runs.
 - `SyncedMessage::$rawMime` carries the exact bytes of the message (null when oversized). Bodies are sanitised like

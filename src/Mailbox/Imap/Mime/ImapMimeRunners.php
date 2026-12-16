@@ -12,6 +12,7 @@ use function fclose;
 use function function_exists;
 use function getenv;
 use function hrtime;
+use function in_array;
 use function is_executable;
 use function is_string;
 use function max;
@@ -22,6 +23,7 @@ use function proc_terminate;
 use function str_contains;
 use function str_starts_with;
 use function stream_get_contents;
+use function sys_get_temp_dir;
 use function usleep;
 
 use const PATH_SEPARATOR;
@@ -43,15 +45,24 @@ final class ImapMimeRunners
     /** … plus this much for PHP itself and the library's classes. */
     public const MEMORY_BASE = 67_108_864;
 
+    /** SAPIs that build services for every request: the binary probe (a process start) is skipped there. */
+    private const PER_REQUEST_SAPIS = ['fpm-fcgi', 'cgi-fcgi', 'apache2handler'];
+
+    /** What the probe prints for a usable binary: the CLI SAPI, then mbstring and iconv loaded (webklex's parse). */
+    private const PROBE_ANSWER = 'cli11';
+
     /**
      * @param bool $isolation `imap.parse_isolation`
      * @param string|null $phpBinary `imap.php_binary` (null: found, see {@see phpBinary()})
      * @param int $timeout `imap.parse_timeout` seconds
      * @param int $maxParseBytes `imap.max_parse_bytes`
      * @param bool|null $procOpen whether `proc_open()` can be used (tests; null: detected)
-     * @param (Closure(string): bool)|null $probe whether a binary is a PHP CLI (tests; null: {@see isCli()})
+     * @param (Closure(string): bool)|null $probe whether a binary is a PHP CLI the child can use (tests; null:
+     *                                            {@see isCli()})
+     * @param string $sapi this process's SAPI: under PHP-FPM / CGI (services built per request) the binary is not
+     *                     probed, `imap.php_binary` is trusted (documented)
      */
-    public static function create(bool $isolation, ?string $phpBinary, int $timeout, int $maxParseBytes, ?LoggerInterface $logger = null, ?bool $procOpen = null, ?Closure $probe = null): ImapMimeRunnerInterface
+    public static function create(bool $isolation, ?string $phpBinary, int $timeout, int $maxParseBytes, ?LoggerInterface $logger = null, ?bool $procOpen = null, ?Closure $probe = null, string $sapi = PHP_SAPI): ImapMimeRunnerInterface
     {
         if (!$isolation) {
             return new InProcessMimeRunner();
@@ -62,9 +73,10 @@ final class ImapMimeRunners
 
             return new InProcessMimeRunner();
         }
-        // Audit ZLD-v4-L-2: checked once, here; a binary that is not a PHP CLI would fail every parse.
-        if (!($probe ?? self::isCli(...))($php)) {
-            $logger?->warning('MailKit IMAP: the MIME parse runs in process (the PHP binary is not a PHP CLI); only the pre-scan bounds its cost.');
+        // Audits ZLD-v4-L-2, ZLD-v5-M-1: checked once (per worker / container build), here, in the child's own
+        // environment; a binary that is not a PHP CLI with the extensions the parse needs would fail every parse.
+        if (!in_array($sapi, self::PER_REQUEST_SAPIS, true) && !($probe ?? self::isCli(...))($php)) {
+            $logger?->warning('MailKit IMAP: the MIME parse runs in process (the PHP binary is not a PHP CLI with mbstring and iconv); only the pre-scan bounds its cost.');
 
             return new InProcessMimeRunner();
         }
@@ -73,13 +85,16 @@ final class ImapMimeRunners
     }
 
     /**
-     * True when `$php -r 'echo PHP_SAPI;'` prints `cli` within `$timeout` seconds (never FrankenPHP's or FPM's binary).
+     * True when `$php`, started with the child's environment ({@see IsolatedMimeRunner::environment()}), is a PHP CLI
+     * with the extensions the library's parse needs (mbstring, iconv) within `$timeout` seconds: never FrankenPHP's or
+     * FPM's binary, never a CLI that only finds its extensions through a variable the child would not get.
      *
      * @param string $devNull the binary's standard input and error output (tests)
      */
     public static function isCli(string $php, int $timeout = 5, string $devNull = '/dev/null'): bool
     {
-        $process = @proc_open([$php, '-r', 'echo PHP_SAPI;'], [0 => ['file', $devNull, 'r'], 1 => ['pipe', 'w'], 2 => ['file', $devNull, 'w']], $pipes); // @phpstan-ignore frankenphp.classic.noUnlimitedIoTimeout
+        $code    = 'echo PHP_SAPI, extension_loaded("mbstring") ? 1 : 0, extension_loaded("iconv") ? 1 : 0;';
+        $process = @proc_open([$php, '-r', $code], [0 => ['file', $devNull, 'r'], 1 => ['pipe', 'w'], 2 => ['file', $devNull, 'w']], $pipes, null, IsolatedMimeRunner::environment(sys_get_temp_dir())); // @phpstan-ignore frankenphp.classic.noUnlimitedIoTimeout
         if ($process === false) {
             return false;
         }
@@ -95,7 +110,7 @@ final class ImapMimeRunners
         fclose($pipes[1]);
         proc_close($process);
 
-        return !$status['running'] && $status['exitcode'] === 0 && $output === 'cli';
+        return !$status['running'] && $status['exitcode'] === 0 && $output === self::PROBE_ANSWER;
     }
 
     /**

@@ -83,7 +83,13 @@ class GuardedImapProtocol extends ImapProtocol
      * Longest line (and literal) of the library's own commands (folders, sizes, flags, login): the library splits a
      * line with one copy per token (quadratic), outside the operation deadline (audit ZLD-v4-M-2).
      */
-    public const LIBRARY_LINE = 16_384;
+    public const LIBRARY_LINE = 65_536;
+
+    /** Most literals in one `FETCH` answer (MailKit asks for one section: one literal). */
+    private const MAX_LITERALS = 64;
+
+    /** Largest UID (RFC 3501: a 32-bit unsigned number). */
+    private const MAX_UID = 4_294_967_295;
 
     /** Most server lines read while authenticating (continuations and untagged lines). */
     private const MAX_AUTH_LINES = 16;
@@ -180,20 +186,28 @@ class GuardedImapProtocol extends ImapProtocol
             if (!str_starts_with($line, '* ')) {
                 continue;
             }
-            // One untagged answer: its protocol text, each literal replaced by a "{#n}" placeholder.
+            // One untagged answer: its protocol text, each literal replaced by a "{#n}" placeholder, scanned as it
+            // grows (audit ZLD-v5-L-1), with at most MAX_LITERALS literals and PROTOCOL_LINE bytes of protocol text.
             $text     = '';
             $literals = [];
+            $state    = [null, null, 0];
             while (($size = self::literalSize($line)) !== null) {
                 if ($size > min($maxBytes, $this->maxLiteral)) {
                     throw new RuntimeException('literal over the limit');
                 }
+                if (count($literals) >= self::MAX_LITERALS) {
+                    throw new RuntimeException('too many literals in one answer');
+                }
                 $text .= substr($line, 0, (int) strrpos($line, '{')) . '{#' . count($literals) . '}';
-                $owner = self::fetchItems($text)[0];
+                if (strlen($text) > self::PROTOCOL_LINE) {
+                    throw new RuntimeException('answer over the limit');
+                }
+                $state = self::fetchItems($text, $state);
                 // A literal of another message is never kept: it is read and dropped.
-                $literals[] = $owner !== null && $owner !== $uid ? $this->skip($size) : $this->literal($size);
+                $literals[] = $state[0] !== null && $state[0] !== $uid ? $this->skip($size) : $this->literal($size);
                 $line       = $this->line(self::PROTOCOL_LINE);
             }
-            [$owner, $body] = self::fetchItems($text . $line);
+            [$owner, $body] = self::fetchItems($text . $line, $state);
             if ($owner === $uid && $body !== null) {
                 $found = is_int($body) ? $literals[$body] ?? null : $body;
             }
@@ -273,7 +287,7 @@ class GuardedImapProtocol extends ImapProtocol
                 $token        = $eol === false ? array_pop($words) : '';
                 foreach ($words as $word) {
                     $word = trim($word);
-                    if ($word === '' || strlen($word) > 10 || !ctype_digit($word) || (int) $word < $min || isset($seen[(int) $word])) {
+                    if ($word === '' || strlen($word) > 10 || !ctype_digit($word) || (int) $word < $min || (int) $word > self::MAX_UID || isset($seen[(int) $word])) {
                         continue;
                     }
                     $uid        = (int) $word;
@@ -342,22 +356,31 @@ class GuardedImapProtocol extends ImapProtocol
 
     /**
      * A linear scan of a `FETCH` answer's protocol text (`* n FETCH (NAME VALUE …)`, literals as "{#n}"): its UID and
-     * its `BODY[…]` value (a quoted string, unescaped, or a literal index). A cut text (read so far) is scanned as far
-     * as it goes.
+     * its `BODY[…]` value (a quoted string, unescaped, or a literal index). Resumable (audit ZLD-v5-L-1): it goes on from
+     * the state of the previous scan of the same, longer text, re-reading at most the item cut by the end of the text,
+     * so an answer is scanned in linear time however many literals it has.
      *
-     * @return array{0: int|null, 1: int|string|null}
+     * @param array{0: int|null, 1: int|string|null, 2: int} $state UID and body found so far, and the offset to go on
+     *                                                              from (0: the start; -1: not a `FETCH` answer)
+     *
+     * @return array{0: int|null, 1: int|string|null, 2: int} the same shape
      */
-    private static function fetchItems(string $text): array
+    private static function fetchItems(string $text, array $state = [null, null, 0]): array
     {
-        $uid    = null;
-        $body   = null;
-        $length = strlen($text);
-        $start  = stripos($text, ' FETCH (');
-        if (!str_starts_with($text, '* ') || $start === false || !ctype_digit(substr($text, 2, $start - 2))) {
-            return [null, null];
+        [$uid, $body, $at] = $state;
+        $length            = strlen($text);
+        if ($at === 0) {
+            $start = stripos($text, ' FETCH (');
+            if (!str_starts_with($text, '* ') || $start === false || !ctype_digit(substr($text, 2, $start - 2))) {
+                return [null, null, -1];
+            }
+            $at = $start + 8;
         }
-        $at = $start + 8;
+        if ($at < 0) {
+            return [$uid, $body, $at];
+        }
         while ($at < $length) {
+            $item = $at;
             $at += strspn($text, ' ', $at);
             if ($at >= $length || $text[$at] === ')' || $text[$at] === "\r" || $text[$at] === "\n") {
                 break;
@@ -372,14 +395,18 @@ class GuardedImapProtocol extends ImapProtocol
             $name = strtoupper(substr($text, $from, $at - $from));
             $at += strspn($text, ' ', $at);
             [$value, $at] = self::fetchValue($text, $at, $length);
-            if ($name === 'UID' && is_string($value) && ctype_digit($value)) {
+            if ($name === 'UID' && is_string($value) && strlen($value) <= 10 && ctype_digit($value) && (int) $value <= self::MAX_UID) {
                 $uid = (int) $value;
             } elseif (str_starts_with($name, 'BODY[') && ($value instanceof QuotedValue || is_int($value))) {
                 $body = $value instanceof QuotedValue ? $value->value : $value;
             }
+            if ($at >= $length) {
+                // Cut by the end of the text read so far: read again, whole, by the next scan.
+                return [$uid, $body, $item];
+            }
         }
 
-        return [$uid, $body];
+        return [$uid, $body, $at];
     }
 
     /**

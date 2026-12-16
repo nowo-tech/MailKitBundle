@@ -307,23 +307,27 @@ final class ImapMessageParserTest extends TestCase
         self::assertNull($stopped->text);
         self::assertNotSame([], $stopped->headers);
         self::assertCount(3, $runner->seen);
-        self::assertSame([], $log->records, 'a timeout is not a memory warning');
-
-        // Audit ZLD-v4-M-1: out of memory under the cap is logged apart (the child's memory_limit is too low).
-        $runner->abort = new ImapMimeAborted('The MIME parse ran out of memory.', ImapMimeAborted::MEMORY);
-        $memoryLog     = new RecordingLogger();
-        self::assertFalse((new ImapMessageParser($runner, logger: $memoryLog))->parse(ImapMessages::rich())->bounded);
-        self::assertSame(ImapMimeAborted::MEMORY, $memoryLog->records[0]['context']['reason'] ?? null);
-
-        // Audit ZLD-v4-L-2: the machine failed, not the message: transient, never acknowledged.
+        // Audit ZLD-v5-M-1: every stop is logged with its reason, and so is a parse that could not run.
+        $reasons = [];
+        foreach ([ImapMimeAborted::MEMORY, ImapMimeAborted::CRASH] as $reason) {
+            $runner->abort = new ImapMimeAborted('The MIME parse stopped.', $reason);
+            self::assertFalse($parser->parse(ImapMessages::rich())->bounded);
+        }
         $runner->abort = new ImapMimeUnavailable('The MIME parse could not start.');
 
         try {
             $parser->parse(ImapMessages::rich());
             self::fail('An unavailable parse is a transient failure.');
         } catch (ImapFailure $failure) {
+            // Audit ZLD-v4-L-2: the machine failed, not the message: transient, never acknowledged.
             self::assertSame(ImapFailure::PARSE_UNAVAILABLE, $failure->kind);
         }
+        foreach ($log->records as $record) {
+            self::assertSame('warning', $record['level']);
+            $reasons[] = $record['context']['reason'] ?? null;
+        }
+        self::assertSame([ImapMimeAborted::TIME, ImapMimeAborted::MEMORY, ImapMimeAborted::CRASH, ImapFailure::PARSE_UNAVAILABLE], $reasons);
+        self::assertTrue($log->has('ran out of memory'));
     }
 
     public function testTheCountersFollowTheLibrarysFieldRules(): void

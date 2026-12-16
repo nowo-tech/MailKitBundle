@@ -9,10 +9,10 @@ use ReflectionClass;
 
 use function bin2hex;
 use function chmod;
+use function clearstatcache;
 use function dirname;
 use function file_get_contents;
 use function file_put_contents;
-use function filemtime;
 use function function_exists;
 use function getenv;
 use function glob;
@@ -21,8 +21,11 @@ use function in_array;
 use function is_array;
 use function is_executable;
 use function is_file;
+use function is_link;
 use function is_string;
+use function lstat;
 use function mkdir;
+use function posix_geteuid;
 use function posix_kill;
 use function proc_close;
 use function proc_get_status;
@@ -38,7 +41,6 @@ use function unlink;
 use function usleep;
 
 use const GLOB_NOSORT;
-use const GLOB_ONLYDIR;
 
 /**
  * Runs the MIME library's parse in a child PHP process with hard limits (2.12.0, audits ZLD-v3-H-1 and ZLD-v4).
@@ -70,8 +72,11 @@ final readonly class IsolatedMimeRunner implements ImapMimeRunnerInterface
     /** Exchange directories older than this (seconds) are left over by a killed process and swept. */
     public const ORPHAN_SECONDS = 1800;
 
-    /** Exit codes of a child that never ran the parse: `timeout`/shell "cannot run" / "not found", wrong use. */
-    private const NOT_STARTED = [126, 127, ImapMimeChild::EXIT_USAGE];
+    /**
+     * Exit codes of a child that never ran the parse: `timeout`'s own failure, "cannot run" / "not found", wrong use
+     * (a `setsid` / `prlimit` that cannot start ends with one of these or 1, also "the machine").
+     */
+    private const NOT_STARTED = [125, 126, 127, ImapMimeChild::EXIT_USAGE];
 
     /** Exit codes of `timeout` and of a child killed for its CPU time (`SIGKILL` / `SIGXCPU` as 128 + signal). */
     private const TIMED_OUT = [124, 137, 152, ImapMimeChild::EXIT_TIME];
@@ -132,18 +137,47 @@ final readonly class IsolatedMimeRunner implements ImapMimeRunnerInterface
     }
 
     /**
-     * Removes the exchange directories (`mailkit-imap-*`) older than `$before` (a Unix time) and their files.
+     * The child's whole environment (audits ZLD-v4-I-1c, ZLD-v5-M-1): `PATH`, `LANG=C`, `TMPDIR` (its exchange
+     * directory) and, when this process has them, `PHPRC` and `PHP_INI_SCAN_DIR` (hosts that load extensions through
+     * them); nothing else of this process (no secret) reaches it.
+     *
+     * @return array<string, string>
+     */
+    public static function environment(string $tempDir): array
+    {
+        $path = getenv('PATH');
+        $env  = ['PATH' => is_string($path) && $path !== '' ? $path : '/usr/bin:/bin', 'LANG' => 'C', 'TMPDIR' => $tempDir];
+        foreach (['PHPRC', 'PHP_INI_SCAN_DIR'] as $name) {
+            $value = getenv($name);
+            if (is_string($value)) {
+                $env[$name] = $value;
+            }
+        }
+
+        return $env;
+    }
+
+    /**
+     * Removes the exchange directories (`mailkit-imap-*`) older than `$before` (a Unix time) and their two files. Only
+     * real directories (no symbolic link) owned by this process's user with mode 0700, as {@see run()} makes them, are
+     * touched; nothing is swept without ext-posix (the owner cannot be checked).
      */
     public static function sweep(string $parent, int $before): void
     {
-        $found = glob($parent . '/mailkit-imap-*', GLOB_ONLYDIR | GLOB_NOSORT);
+        if (!function_exists('posix_geteuid')) {
+            return;
+        }
+        $user  = posix_geteuid();
+        $found = glob($parent . '/mailkit-imap-*', GLOB_NOSORT);
         foreach (is_array($found) ? $found : [] as $dir) {
-            $time = @filemtime($dir);
-            if ($time === false || $time >= $before) {
+            clearstatcache(true, $dir);
+            $stat = @lstat($dir);
+            // A directory (lstat: never a link's target), ours, 0700, old enough.
+            if ($stat === false || ($stat['mode'] & 0o170777) !== 0o040700 || $stat['uid'] !== $user || $stat['mtime'] >= $before) {
                 continue;
             }
             foreach (['message', 'result'] as $file) {
-                if (is_file($dir . '/' . $file)) {
+                if (is_file($dir . '/' . $file) && !is_link($dir . '/' . $file)) {
                     @unlink($dir . '/' . $file);
                 }
             }
@@ -206,8 +240,7 @@ final readonly class IsolatedMimeRunner implements ImapMimeRunnerInterface
             $output,
         ];
         $null = ['file', $this->devNull, 'w'];
-        $path = getenv('PATH');
-        $env  = ['PATH' => is_string($path) && $path !== '' ? $path : '/usr/bin:/bin', 'LANG' => 'C', 'TMPDIR' => $dir];
+        $env  = self::environment($dir);
         // Bounded below: polled against the deadline and killed there (plus timeout / prlimit / max_execution_time).
         $process = @proc_open($command, [0 => ['file', $this->devNull, 'r'], 1 => $null, 2 => $null], $pipes, null, $env); // @phpstan-ignore frankenphp.classic.noUnlimitedIoTimeout
         if ($process === false) {

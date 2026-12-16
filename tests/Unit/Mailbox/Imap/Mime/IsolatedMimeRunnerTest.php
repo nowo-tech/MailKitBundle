@@ -13,19 +13,26 @@ use Nowo\MailKitBundle\Mailbox\Imap\Mime\IsolatedMimeRunner;
 use Nowo\MailKitBundle\Tests\Support\ImapMessages;
 use PHPUnit\Framework\TestCase;
 
+use function array_diff;
+use function array_intersect;
+use function array_keys;
+use function array_values;
 use function base64_encode;
 use function bin2hex;
+use function chmod;
 use function chunk_split;
 use function dirname;
 use function file_get_contents;
 use function file_put_contents;
 use function function_exists;
+use function getenv;
 use function glob;
 use function hrtime;
 use function is_executable;
 use function is_string;
 use function json_decode;
 use function mkdir;
+use function putenv;
 use function random_bytes;
 use function rmdir;
 use function sort;
@@ -33,6 +40,7 @@ use function str_repeat;
 use function strlen;
 use function strrpos;
 use function substr;
+use function symlink;
 use function sys_get_temp_dir;
 use function time;
 use function touch;
@@ -89,6 +97,8 @@ final class IsolatedMimeRunnerTest extends TestCase
         $this->assertUnavailable(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/silent.php'), 'no result');
         $this->assertUnavailable(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/fails.php'), 'exchange its files');
         $this->assertUnavailable(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/usage.php'), 'exit 2');
+        // timeout's own failure (125), e.g. a wrapper that cannot start.
+        $this->assertUnavailable(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/wrapper-fails.php'), 'exit 125');
         // Spawned and failed (127), or refused by posix_spawn.
         $this->assertUnavailable(new IsolatedMimeRunner('/nonexistent/php', 5, 134_217_728, []), 'exit 127|could not start');
         $this->assertUnavailable(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], null, null, '/nonexistent/dir/null'), 'could not start');
@@ -144,29 +154,66 @@ final class IsolatedMimeRunnerTest extends TestCase
         foreach ($report['pids'] as $pid) {
             self::assertFalse($this->alive($pid), 'process ' . $pid . ' survived');
         }
-        // Audit ZLD-v4-I-1c: nothing of this process's environment but PATH, LANG and TMPDIR.
+        // Audit ZLD-v4-I-1c: nothing of this process's environment but PATH, LANG, TMPDIR (and the PHP ini variables).
         $env = $report['env'];
         sort($env);
-        self::assertSame(['LANG', 'PATH', 'TMPDIR'], $env);
+        self::assertSame(array_keys(IsolatedMimeRunner::environment('/tmp')), array_values(array_intersect(array_keys(IsolatedMimeRunner::environment('/tmp')), $env)));
+        self::assertSame([], array_values(array_diff($env, ['LANG', 'PATH', 'PHPRC', 'PHP_INI_SCAN_DIR', 'TMPDIR'])));
+    }
+
+    public function testThePhpIniVariablesReachTheChild(): void
+    {
+        // Audit ZLD-v5-M-1: hosts that load extensions through PHPRC / PHP_INI_SCAN_DIR keep them in the child.
+        $saved = [getenv('PHPRC'), getenv('PHP_INI_SCAN_DIR')];
+        putenv('PHPRC=/etc/php-mailkit-test'); // @phpstan-ignore frankenphp.classic.noPutenv (a test, restored below)
+        putenv('PHP_INI_SCAN_DIR=:/etc/php-mailkit-test/conf.d'); // @phpstan-ignore frankenphp.classic.noPutenv (a test, restored below)
+        $env = IsolatedMimeRunner::environment('/tmp/x');
+        foreach (['PHPRC', 'PHP_INI_SCAN_DIR'] as $i => $name) {
+            putenv($saved[$i] === false ? $name : $name . '=' . $saved[$i]); // @phpstan-ignore frankenphp.classic.noPutenv (a test, restoring it)
+        }
+        self::assertSame('/etc/php-mailkit-test', $env['PHPRC'] ?? null);
+        self::assertSame(':/etc/php-mailkit-test/conf.d', $env['PHP_INI_SCAN_DIR'] ?? null);
+        self::assertSame(['C', '/tmp/x'], [$env['LANG'], $env['TMPDIR']]);
     }
 
     public function testOrphanDirectoriesAreSweptWhenARunnerIsBuilt(): void
     {
-        // Audit ZLD-v4-I-1d: left by a killed worker; a recent one (in use) is kept.
+        // Audit ZLD-v4-I-1d: left by a killed worker; a recent one (in use) is kept. Audit ZLD-v5-I-1: only real
+        // directories of ours with mode 0700, never a link, a file or another mode.
+        if (!function_exists('posix_geteuid')) {
+            self::markTestSkipped('Needs ext-posix.');
+        }
         $temp = $this->temp . '/mk-sweep-' . bin2hex(random_bytes(4));
         mkdir($temp);
-        foreach (['old', 'new'] as $name) {
-            mkdir($temp . '/mailkit-imap-' . $name);
-            file_put_contents($temp . '/mailkit-imap-' . $name . '/message', 'x');
-            file_put_contents($temp . '/mailkit-imap-' . $name . '/result', 'x');
+        $old = time() - IsolatedMimeRunner::ORPHAN_SECONDS - 60;
+        foreach (['old', 'new', 'open', 'target'] as $name) {
+            $dir = $temp . '/' . ($name === 'target' ? 'target' : 'mailkit-imap-' . $name);
+            mkdir($dir);
+            chmod($dir, $name === 'open' ? 0o755 : 0o700);
+            file_put_contents($dir . '/message', 'x');
+            file_put_contents($dir . '/result', 'x');
+            if ($name !== 'new') {
+                touch($dir, $old);
+            }
         }
-        touch($temp . '/mailkit-imap-old', time() - IsolatedMimeRunner::ORPHAN_SECONDS - 60);
+        symlink($temp . '/target', $temp . '/mailkit-imap-link');
+        file_put_contents($temp . '/mailkit-imap-file', 'x');
         new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], null, $temp);
         self::assertDirectoryDoesNotExist($temp . '/mailkit-imap-old');
         self::assertDirectoryExists($temp . '/mailkit-imap-new');
+        self::assertFileExists($temp . '/mailkit-imap-open/message', 'not 0700: not ours to sweep');
+        self::assertFileExists($temp . '/target/message', 'a link is never followed');
+        self::assertFileExists($temp . '/mailkit-imap-file');
         IsolatedMimeRunner::sweep($temp, time() + 60);
         self::assertDirectoryDoesNotExist($temp . '/mailkit-imap-new');
         IsolatedMimeRunner::sweep($temp . '/nonexistent', time());
+        unlink($temp . '/mailkit-imap-link');
+        unlink($temp . '/mailkit-imap-file');
+        foreach (['mailkit-imap-open', 'target'] as $dir) {
+            unlink($temp . '/' . $dir . '/message');
+            unlink($temp . '/' . $dir . '/result');
+            rmdir($temp . '/' . $dir);
+        }
         rmdir($temp);
     }
 

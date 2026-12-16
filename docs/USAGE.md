@@ -1678,9 +1678,10 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
   (`BODY.PEEK[]<0.n>`): at most `limits.max_message_bytes` + 1 bytes, whatever size the server announced. A larger
   message is never read whole: only the start of its header section (at most 256 KB) is read and the sink receives it
   `oversized`, without body, attachments or raw source.
-- A message whose MIME structure is over the parser's bounds (more than 100 header lines in a part or a part without
-  an empty line, part headers over 64 KB, more than 500 parts, nesting deeper than 8, a top-level header over 256 KB)
-  is never handed to the MIME library: it is delivered like an oversized message (headers only, no raw source) and
+- A message whose MIME structure is over the parser's bounds (larger than `imap.max_parse_bytes`, more than 100
+  header lines in a part or a part without an empty line, part headers over 64 KB, a header field over 16 KB once
+  unfolded, more than 500 parts, nesting deeper than 8, nested multiparts adding up to more than the message plus
+  1 MB, a top-level header over 256 KB) is never handed to the MIME library: it is delivered like an oversized message (headers only, no raw source) and
   acknowledged, so it is not redelivered.
 - `SyncedMessage::$rawMime` carries the exact bytes of the message (null when oversized). Bodies are sanitised like
   every other provider; attachments are listed from the parts (the message is parsed once per sync) and
@@ -1694,7 +1695,9 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
 - TLS: prefer `ImapEncryption::Ssl` (port 993, TLS from the first byte). STARTTLS (143) is supported with TLS 1.2 or
   1.3; any byte the server sends after its `OK` and before the handshake refuses the connection.
 - Deadlines: `imap.connect_timeout`, `imap.read_timeout` per read and `imap.operation_timeout` for a whole operation
-  (a server that keeps a read alive with a trickle of bytes is cut off and the operation is retried).
+  (a server that keeps a read alive with a trickle of bytes is cut off between two reads and the operation is retried).
+  A literal announced larger than the cap plus one byte is refused before it is read, a line without an end is cut,
+  and one operation reads at most twice the cap plus 16 MB.
 - Acknowledgement: after the sink, `SELECT`, `\Seen`, then `UID MOVE` to the processed folder (servers without MOVE:
   `UID COPY`, `\Deleted`, `UID EXPUNGE` of that UID only). A message already moved (a retry, another worker) is
   skipped. An excluded message (exclusion policy) is left untouched and unread.
@@ -1717,7 +1720,7 @@ reachable server from a refused login).
 | Failure | Result |
 | --- | --- |
 | Login refused (`NO` / `BAD` to LOGIN or AUTHENTICATE) | `MailboxGrantFailure` (`Revoked`): the mailbox is paused until `resume()` (XOAUTH2: retried once with a fresh token first) |
-| Timeout, reset, `BYE` or `NO [UNAVAILABLE]` during login | `MailboxProviderFailure` transient: retried, the mailbox is not paused |
+| Timeout, reset, `BYE`, or `NO` / `BAD` with a response code that is not about the credentials (`[UNAVAILABLE]`, `[INUSE]`, `[LIMIT]`, `[SERVERBUG]`…) during login | `MailboxProviderFailure` transient: retried, the mailbox is not paused |
 | Server unreachable, timeout, protocol error | `MailboxProviderFailure` transient: retried by the engine |
 | Server name on a private / reserved address, not resolvable, folder missing | `MailboxProviderFailure` refused (`providerCode` = the reason) |
 

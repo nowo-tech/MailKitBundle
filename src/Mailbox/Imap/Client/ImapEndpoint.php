@@ -15,12 +15,25 @@ use Nowo\MailKitBundle\Mailbox\Imap\ImapEncryption;
  */
 final readonly class ImapEndpoint
 {
+    /** Bytes an operation may read beyond two literals (status lines, UID lists, sizes). */
+    public const BUDGET_SLACK = 16_777_216;
+
+    /**
+     * The bytes one operation may read in all.
+     */
+    public function byteBudget(): int
+    {
+        return 2 * $this->maxReadBytes + self::BUDGET_SLACK;
+    }
+
     /**
      * @param string $host host name (or IP literal) checked against the server certificate and sent as SNI
      * @param string $address IP address the guard resolved and accepted
      * @param int $connectTimeout seconds to open the connection (TCP and TLS)
      * @param int $readTimeout seconds of silence tolerated on every later read
      * @param int $operationTimeout seconds the whole operation (connect, login, commands, reads) may take
+     * @param int $maxReadBytes largest literal (message or header section) one read may announce; the operation reads at
+     *                          most twice this plus {@see self::BUDGET_SLACK} bytes in all
      */
     public function __construct(
         public string $host,
@@ -30,6 +43,7 @@ final readonly class ImapEndpoint
         public int $connectTimeout = 10,
         public int $readTimeout = 30,
         public int $operationTimeout = 120,
+        public int $maxReadBytes = 33_554_432,
     ) {
     }
 }

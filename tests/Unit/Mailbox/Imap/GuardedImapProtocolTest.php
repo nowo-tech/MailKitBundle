@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap;
 use Nowo\MailKitBundle\Mailbox\Imap\Client\GuardedImapProtocol;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
+use SensitiveParameter;
 use Webklex\PHPIMAP\Config;
 use Webklex\PHPIMAP\Connection\Protocols\Response;
 use Webklex\PHPIMAP\Exceptions\ConnectionFailedException;
@@ -22,9 +23,11 @@ use function str_repeat;
 use function stream_get_contents;
 use function stream_set_blocking;
 use function stream_socket_pair;
+use function stream_socket_shutdown;
 
 use const STREAM_IPPROTO_IP;
 use const STREAM_PF_UNIX;
+use const STREAM_SHUT_WR;
 use const STREAM_SOCK_STREAM;
 
 /**
@@ -85,6 +88,55 @@ final class GuardedImapProtocolTest extends TestCase
         $this->protocol->nextLine(new Response(0));
     }
 
+    public function testAWaitEndsAtTheDeadline(): void
+    {
+        // Nothing arrives: the wait is cut by the operation deadline, not by the (longer) per-read timeout.
+        $this->protocol->setDeadline((int) hrtime(true) + 200_000_000);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('operation deadline exceeded');
+        $this->protocol->nextLine(new Response(0));
+    }
+
+    public function testASilentReadTimesOut(): void
+    {
+        $this->protocol->setReadLimits(1, 1000, 10_000);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('read timed out');
+        $this->protocol->nextLine(new Response(0));
+    }
+
+    public function testALiteralOverTheLimitIsRefusedUnread(): void
+    {
+        // Audit ZLD-v-L-1: the announcement is refused before its bytes are read.
+        $this->protocol->setReadLimits(30, 100, 1_000_000);
+        $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* 2 FETCH (UID 2 BODY[]<0> {101}\r\n");
+        $response = new Response(0);
+        self::assertSame("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n", $this->protocol->nextLine($response));
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('literal over the limit');
+        $this->protocol->nextLine($response);
+    }
+
+    public function testALineWithoutAnEndIsCut(): void
+    {
+        $this->protocol->setReadLimits(30, 10, 1_000_000);
+        $this->send(str_repeat('x', 70_000));
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('line over the limit');
+        $this->protocol->nextLine(new Response(0));
+    }
+
+    public function testTheOperationByteBudget(): void
+    {
+        $this->protocol->setReadLimits(30, 1000, 30);
+        $this->send("* OK one\r\n* OK two\r\n* OK three and more\r\n");
+        $response = new Response(0);
+        // The first read takes everything the server sent (all of it counts against the budget).
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('operation byte budget exceeded');
+        $this->protocol->nextLine($response);
+    }
+
     public function testNotConnected(): void
     {
         $this->protocol->stream = false;
@@ -108,6 +160,13 @@ final class GuardedImapProtocolTest extends TestCase
         self::assertSame([true], $this->protocol->authenticate('inbox@example.com', 'fake-token')->data());
     }
 
+    public function testTheTokenIsASensitiveParameter(): void
+    {
+        $token = (new ReflectionMethod(GuardedImapProtocol::class, 'authenticate'))->getParameters()[1];
+        self::assertSame('token', $token->getName());
+        self::assertCount(1, $token->getAttributes(SensitiveParameter::class));
+    }
+
     public function testXOAuth2WithoutAnEnd(): void
     {
         $this->send(str_repeat("* NOISE\r\n", 20));
@@ -127,7 +186,9 @@ final class GuardedImapProtocolTest extends TestCase
     public function testStartTlsFailsWithoutAHandshake(): void
     {
         $this->send("TAG1 OK Begin TLS\r\n");
-        stream_set_blocking($this->protocol->stream, false);
+        // The server stops sending: the handshake reads the end of the stream.
+        self::assertNotNull($this->server);
+        stream_socket_shutdown($this->server, STREAM_SHUT_WR);
         $this->expectException(ConnectionFailedException::class);
         $this->expectExceptionMessage('failed to enable TLS');
         $this->startTls();

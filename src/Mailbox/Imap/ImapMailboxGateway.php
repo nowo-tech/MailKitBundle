@@ -617,7 +617,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $address = $this->guard->resolve($account->host);
 
         return $this->connector->connect(
-            new ImapEndpoint($account->host, $address, $account->port, $account->encryption, $this->connectTimeout, $this->readTimeout, $this->operationTimeout),
+            new ImapEndpoint($account->host, $address, $account->port, $account->encryption, $this->connectTimeout, $this->readTimeout, $this->operationTimeout, max($this->maxMessageBytes, self::MAX_HEADER_BYTES) + 1),
             $account->username,
             $secret,
             $account->authMode,

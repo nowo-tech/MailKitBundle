@@ -39,13 +39,14 @@ final class WebklexImapClientTest extends TestCase
     {
         $protocol = $this->protocol();
         $protocol->expects(self::once())->method('setDeadline')->with(self::greaterThan((int) hrtime(true) + 59_000_000_000));
+        $protocol->expects(self::once())->method('setReadLimits')->with(20, 1001, 2002 + ImapEndpoint::BUDGET_SLACK);
         $protocol->expects(self::once())->method('setConnectionTimeout')->with(7)->willReturnSelf();
         $protocol->expects(self::once())->method('setSslOptions')->with(self::callback(static fn (array $options): bool => $options['peer_name'] === 'imap.example.com' && $options['verify_peer'] === true && $options['verify_peer_name'] === true && $options['allow_self_signed'] === false))->willReturnSelf();
         $protocol->expects(self::once())->method('connect')->with('[2606:2800::1]', 993)->willReturn(true);
         $protocol->method('getStream')->willReturn(fopen('php://memory', 'r+'));
         $protocol->expects(self::once())->method('login')->with('inbox@example.com', 'secret')->willReturn(self::response(['OK']));
         $connector  = new WebklexImapConnector(static fn (ImapEncryption $encryption): GuardedImapProtocol => $protocol);
-        $connection = $connector->connect(new ImapEndpoint('imap.example.com', '2606:2800::1', 993, ImapEncryption::Ssl, 7, 20, 60), 'inbox@example.com', 'secret', ImapAuthMode::Password);
+        $connection = $connector->connect(new ImapEndpoint('imap.example.com', '2606:2800::1', 993, ImapEncryption::Ssl, 7, 20, 60, 1001), 'inbox@example.com', 'secret', ImapAuthMode::Password);
         self::assertInstanceOf(WebklexImapConnection::class, $connection);
 
         $xoauth = $this->protocol(true);
@@ -73,10 +74,22 @@ final class WebklexImapClientTest extends TestCase
         $token->method('authenticate')->willThrowException(new ImapServerErrorException('BAD invalid token'));
         $this->assertFailure(ImapFailure::AUTH, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): GuardedImapProtocol => $token))->connect($endpoint, 'u', 't', ImapAuthMode::XOAuth2));
 
-        // Audit ZLD-L-2: only NO / BAD is a refusal; BYE, [UNAVAILABLE], a timeout or a reset is retried.
+        // A credential response code (or an alert) is a refusal too.
+        foreach (['NO [ALERT] Application-specific password required ', 'NO [EXPIRED] Password expired ', 'no [authorizationfailed] Not allowed '] as $status) {
+            $denied = $this->protocol(true);
+            $denied->method('connect')->willReturn(true);
+            $denied->method('login')->willThrowException(new ImapServerErrorException($status));
+            $this->assertFailure(ImapFailure::AUTH, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): GuardedImapProtocol => $denied))->connect($endpoint, 'u', 'p', ImapAuthMode::Password));
+        }
+
+        // Audit ZLD-L-2 / ZLD-v-I-1: only NO / BAD is a refusal; BYE, [UNAVAILABLE], a timeout or a reset is retried.
         $transient = [
             new ImapServerErrorException('BYE server shutting down '),
             new ImapServerErrorException('NO [UNAVAILABLE] Try again later '),
+            new ImapServerErrorException('NO [INUSE] Mailbox in use '),
+            new ImapServerErrorException('NO [LIMIT] Too many connections '),
+            new ImapServerErrorException('BAD [SERVERBUG] Internal error '),
+            new ImapServerErrorException('NO [OVERQUOTA] Over quota '),
             new AuthFailedException('failed to authenticate', 0, new WebklexRuntimeException('empty response')),
             new WebklexRuntimeException('operation deadline exceeded'),
         ];

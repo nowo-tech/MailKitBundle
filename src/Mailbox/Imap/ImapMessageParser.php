@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Mailbox\Imap;
 use Stringable;
 use Throwable;
 use Webklex\PHPIMAP\Attachment;
+use Webklex\PHPIMAP\Config;
 use Webklex\PHPIMAP\Message;
 
 use function array_slice;
@@ -62,7 +63,8 @@ final readonly class ImapMessageParser
         }
 
         try {
-            $message     = Message::fromString($raw);
+            // A malformed Date header must not cost the body: the library falls back instead of throwing.
+            $message     = Message::fromString($raw, Config::make(['options' => ['fallback_date' => '1970-01-01 00:00:00']]));
             $text        = $message->hasTextBody() ? $message->getTextBody() : null;
             $html        = $message->hasHTMLBody() ? $message->getHTMLBody() : null;
             $attachments = [];

@@ -94,7 +94,7 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertNull($this->gateway->renew($session, 'sub', 1));
         $this->gateway->unsubscribe($session, 'sub');
         self::assertFalse($this->gateway->stillExists($session, new ProviderMessageId('1-1')));
-        $mail  = new OutgoingMailboxMail(OutgoingKind::New, null, [new MailAddress('pedro@example.org')], [], [], 'S', 'T', null, [], 'key-1');
+        $mail  = new OutgoingMailboxMail(OutgoingKind::New, null, [new MailAddress('pedro@example.org')], [], [], 'S', 'T', null, [], 'imap-refusal-key-0001');
         $draft = new DraftRef(new ProviderMessageId('d1'), 'd1@example.org', null);
         $calls = [
             fn (): RemoteSubscription => $this->gateway->subscribe($session, FolderRef::inbox(), 'https://app.example.com/x', 'state', 1),

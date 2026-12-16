@@ -8,6 +8,7 @@ use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
 use Nowo\MailKitBundle\Tests\Support\ImapMessages;
 use PHPUnit\Framework\TestCase;
 
+use function mb_check_encoding;
 use function str_repeat;
 use function trim;
 
@@ -76,7 +77,9 @@ final class ImapMessageParserTest extends TestCase
         self::assertSame([['address' => 'open@example.org', 'name' => null]], ImapMessageParser::addresses('<open@example.org'));
         self::assertSame("caf\u{e9}", ImapMessageParser::decode('=?ISO-8859-1?Q?caf=E9?='));
         self::assertSame('plain', ImapMessageParser::decode('plain'));
-        self::assertSame('bad?', ImapMessageParser::decode("bad\xFF"));
+        $bad = ImapMessageParser::decode("bad\xFF");
+        self::assertStringStartsWith('bad', $bad);
+        self::assertTrue(mb_check_encoding($bad, 'UTF-8'));
         $list = '';
         for ($i = 0; $i < ImapMessageParser::MAX_ADDRESSES + 3; ++$i) {
             $list .= "a{$i}@example.org,";

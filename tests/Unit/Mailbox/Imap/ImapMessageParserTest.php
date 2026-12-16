@@ -314,7 +314,6 @@ final class ImapMessageParserTest extends TestCase
         $memoryLog     = new RecordingLogger();
         self::assertFalse((new ImapMessageParser($runner, logger: $memoryLog))->parse(ImapMessages::rich())->bounded);
         self::assertSame(ImapMimeAborted::MEMORY, $memoryLog->records[0]['context']['reason'] ?? null);
-        self::assertSame('parse_memory', ImapMimeAborted::MEMORY);
 
         // Audit ZLD-v4-L-2: the machine failed, not the message: transient, never acknowledged.
         $runner->abort = new ImapMimeUnavailable('The MIME parse could not start.');

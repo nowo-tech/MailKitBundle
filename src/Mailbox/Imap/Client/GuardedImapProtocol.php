@@ -490,6 +490,10 @@ class GuardedImapProtocol extends ImapProtocol
 
             return $line . "\n";
         }
+        if ($eol >= $limit) {
+            // A line read whole from the socket (its end in the last chunk) may still be over the limit.
+            throw new RuntimeException('line over the limit');
+        }
         $line = substr($this->buffer, 0, $eol + 1);
         // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
         $this->buffer = substr($this->buffer, $eol + 1);

@@ -164,10 +164,8 @@ final readonly class IsolatedMimeRunner implements ImapMimeRunnerInterface
      */
     public static function sweep(string $parent, int $before): void
     {
-        if (!function_exists('posix_geteuid')) {
-            return;
-        }
-        $user  = posix_geteuid();
+        // Without ext-posix no owner matches (-1): nothing is swept.
+        $user  = function_exists('posix_geteuid') ? posix_geteuid() : -1;
         $found = glob($parent . '/mailkit-imap-*', GLOB_NOSORT);
         foreach (is_array($found) ? $found : [] as $dir) {
             clearstatcache(true, $dir);

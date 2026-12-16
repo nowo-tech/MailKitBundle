@@ -278,7 +278,7 @@ final class GuardedImapProtocolTest extends TestCase
         self::assertLessThan(1_000_000_000, hrtime(true) - $started);
         // Odd answers: not a FETCH, a bad sequence number, nested lists with quotes, a cut list, a cut placeholder,
         // a cut quote, a bracketed name with a list inside, the body before the UID.
-        $answers = "* 2 EXPUNGE\r\n* x FETCH (UID 7 BODY[]<0> \"no\")\r\n* 3 FETCH (UID 7 BODY[]<0> \"cut\\\r\n* 3 FETCH (UID 7 FLAGS (\\Seen\r\n"
+        $answers = "* 2 EXPUNGE\r\n* 2 LIST () \"/\" {1}\r\na {1}\r\nb\r\n* x FETCH (UID 7 BODY[]<0> \"no\")\r\n* 3 FETCH (UID 7 BODY[]<0> \"cut\\\r\n* 3 FETCH (UID 7 FLAGS (\\Seen\r\n"
             . "* 3 FETCH (UID 7 X {}\r\n* 3 FETCH (UID 7 X {1x}\r\n* 3 FETCH (UID 7 X {#zz\r\n* 3 FETCH (FLAGS (\\Seen \"a)(\" (b)) UID 7 BODY[HEADER.FIELDS (A B)]<0> \"hd\")\r\n* 3 FETCH (UID\r\nTAG2 OK\r\n";
         $this->send($answers);
         self::assertSame('hd', $this->protocol->fetchSection(7, 'BODY.PEEK[HEADER]<0.100>', 100));

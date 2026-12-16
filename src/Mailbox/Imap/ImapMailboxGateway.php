@@ -91,8 +91,9 @@ use const FILEINFO_MIME_TYPE;
  * - **Cursor**: `imap1:<UIDVALIDITY>:<last UID>`; the first sweep searches the window (`SINCE`), later ones the UIDs
  *   above the cursor, `page_size` per page. A changed UIDVALIDITY throws {@see CursorExpired}: the engine resyncs from
  *   the resync window and the host deduplicates on Message-ID (the provider ids change with the UIDs).
- * - **Size cap before download**: `RFC822.SIZE` first; a message over `limits.max_message_bytes` is never downloaded
- *   (only its header section), and reaches the sink oversized.
+ * - **Size cap before download**: `RFC822.SIZE` first; reads are partial fetches of at most the cap plus one byte (the
+ *   header section of a larger message: at most 256 KB), so a message over `limits.max_message_bytes` is never read
+ *   whole and reaches the sink oversized. A MIME structure over {@see ImapMessageParser}'s bounds is handled the same.
  * - **Raw MIME**: every message within the cap reaches the sink with its source in {@see SyncedMessage::$rawMime}
  *   (the host may parse it itself), plus the usual normalised fields (sanitised HTML, attachments listed, read on
  *   demand). Reads use `EXAMINE`: reading never sets `\Seen`.
@@ -117,6 +118,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
      * @param int $maxMessageBytes `limits.max_message_bytes`: larger messages are never downloaded
      * @param int $connectTimeout seconds to open a connection (TCP and TLS)
      * @param int $readTimeout seconds of silence tolerated on every later read
+     * @param int $operationTimeout seconds one operation (connect, login, commands, reads) may take in all
      */
     public function __construct(
         private ImapConnectorInterface $connector,
@@ -128,6 +130,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         private int $connectTimeout = 10,
         private int $readTimeout = 30,
         private ?LoggerInterface $logger = null,
+        private int $operationTimeout = 120,
     ) {
     }
 
@@ -241,19 +244,23 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
                 return null;
             }
             if ($size <= $max) {
-                $raw = $connection->fetchRaw($uid);
+                // A partial fetch: never more than one byte over the cap, whatever the size answered.
+                $raw = $connection->fetchRaw($uid, $max + 1);
                 if ($raw === null) {
                     return null;
                 }
                 if (strlen($raw) <= $max) {
-                    return ['raw' => $raw, 'size' => strlen($raw), 'parsed' => $parser->parse($raw)];
+                    $parsed = $parser->parse($raw);
+
+                    // A MIME structure over the parser's bounds is handled like an oversized message.
+                    return ['raw' => $parsed->bounded ? $raw : null, 'size' => strlen($raw), 'parsed' => $parsed];
                 }
 
                 // The server under-reported the size: only the header section is kept.
                 return ['raw' => null, 'size' => strlen($raw), 'parsed' => $parser->parse($raw, false)];
             }
-            // Over the cap: never downloaded, only its header section (when small).
-            $header = $connection->fetchHeader($uid);
+            // Over the cap: only the start of its header section is read.
+            $header = $connection->fetchHeader($uid, self::MAX_HEADER_BYTES + 1);
             if ($header === null) {
                 return null;
             }
@@ -396,11 +403,15 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
             if ($size === null) {
                 throw new MailboxProviderFailure('IMAP message is gone.', MailboxProviderFailure::NOT_FOUND, 404);
             }
-            $raw = $size <= $max ? $connection->fetchRaw($uid) : null;
+            $raw = $size <= $max ? $connection->fetchRaw($uid, $max + 1) : null;
             if ($raw === null || strlen($raw) > $max) {
                 throw new MailboxProviderFailure('IMAP message exceeds limits.max_message_bytes; its attachments are not read.', MailboxProviderFailure::TOO_LARGE, 413);
             }
-            $found = $parser->parse($raw)->attachments[$index] ?? null;
+            $parsed = $parser->parse($raw);
+            if (!$parsed->bounded) {
+                throw new MailboxProviderFailure('IMAP message structure exceeds the MIME parser bounds; its attachments are not read.', MailboxProviderFailure::TOO_LARGE, 413);
+            }
+            $found = $parsed->attachments[$index] ?? null;
             if (!$found instanceof ImapParsedAttachment) {
                 throw new MailboxProviderFailure('IMAP attachment is gone.', MailboxProviderFailure::NOT_FOUND, 404);
             }
@@ -606,7 +617,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $address = $this->guard->resolve($account->host);
 
         return $this->connector->connect(
-            new ImapEndpoint($account->host, $address, $account->port, $account->encryption, $this->connectTimeout, $this->readTimeout),
+            new ImapEndpoint($account->host, $address, $account->port, $account->encryption, $this->connectTimeout, $this->readTimeout, $this->operationTimeout),
             $account->username,
             $secret,
             $account->authMode,
@@ -698,6 +709,11 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
     {
         $headers = [];
         foreach ($parsed->headers as $name => $values) {
+            if ($name === 'authentication-results' || str_starts_with($name, 'x-ms-exchange-organization-')) {
+                // Audit ZLD-M-1: anyone can write these into a message an IMAP server stores; only an Exchange
+                // mailbox read through Graph has them stamped by the server. The verdicts stay empty.
+                continue;
+            }
             foreach ($values as $value) {
                 $headers[] = ['name' => $name, 'value' => $value];
             }

@@ -15,12 +15,15 @@ final readonly class ImapParsedMessage
     /**
      * @param array<string, list<string>> $headers unfolded raw values (encoded words not decoded)
      * @param list<ImapParsedAttachment> $attachments
+     * @param bool $bounded false when the MIME structure exceeded the parser's bounds: the body was not parsed (the
+     *                      message is handled like an oversized one)
      */
     public function __construct(
         public array $headers,
         public ?string $text,
         public ?string $html,
         public array $attachments,
+        public bool $bounded = true,
     ) {
     }
 

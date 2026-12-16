@@ -53,14 +53,18 @@ All notable changes to this project are documented here. The format follows
 
 - **Read-only IMAP mailboxes** (`mailboxes.imap`, `MailboxProvider::Imap`; needs `webklex/php-imap` ^6.2, pure PHP):
   the engine sweeps one folder per mailbox by UID with a `UIDVALIDITY` cursor (a new UIDVALIDITY resyncs the window),
-  reads the size before the download (`limits.max_message_bytes`: larger messages are delivered `oversized`, never
-  downloaded), passes the raw MIME source (`SyncedMessage::$rawMime`) to the sink and, only after the sink answered,
+  reads the size before the download and only with partial fetches (`limits.max_message_bytes` + 1 bytes at most:
+  larger messages are delivered `oversized`, never read whole), keeps messages whose MIME structure is over the
+  parser's bounds out of the MIME library (delivered as oversized), passes the raw MIME source (`SyncedMessage::$rawMime`) to the sink and, only after the sink answered,
   flags the message `\Seen` and moves it to a processed folder (created when missing; `UID MOVE`, else `UID COPY` +
   `UID EXPUNGE` of that UID). TLS (implicit or STARTTLS) is mandatory with certificate verification; the server name
   goes through a private / reserved address guard and the connection uses the checked address. Password or XOAUTH2
-  login; the account comes from the new `Mailbox\Port\MailboxImapAccountProviderInterface`. Sending stays on SMTP.
+  login (only a `NO` / `BAD` answer pauses the mailbox); connect, read and per-operation deadlines
+  (`imap.operation_timeout`); `Authentication-Results` and `X-MS-Exchange-Organization-*` headers of IMAP messages are
+  ignored. The account comes from the new `Mailbox\Port\MailboxImapAccountProviderInterface`. Sending stays on SMTP.
+  `webklex/php-imap` < 6.2 is a declared conflict.
 - **IMAP Test connection probe** (`Mailbox\Imap\ImapConnectionProbeInterface`): logs in and checks the folders
-  without reading any message; returns a reason code.
+  without reading any message; returns a reason code. Expose it to admins only, rate-limited.
 - `Mailbox\Imap\Client\ImapConnectorInterface`: the IMAP client seam (default on `webklex/php-imap`); the bundle's
   tests run on an in-memory server behind it (no network in CI).
 - `MailboxProvider::isReadOnly()` and `hasChangeNotifications()`.

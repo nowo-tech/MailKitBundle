@@ -96,17 +96,18 @@ final class InMemoryImapConnection implements ImapConnectionInterface
     /**
      * {@inheritDoc}
      */
-    public function fetchRaw(int $uid): ?string
+    public function fetchRaw(int $uid, int $maxBytes): ?string
     {
         $this->server->step('fetch', (string) $uid);
+        $raw = $this->server->message($this->current(), $uid)['raw'] ?? null;
 
-        return $this->server->message($this->current(), $uid)['raw'] ?? null;
+        return $raw === null ? null : substr($raw, 0, $maxBytes);
     }
 
     /**
      * {@inheritDoc}
      */
-    public function fetchHeader(int $uid): ?string
+    public function fetchHeader(int $uid, int $maxBytes): ?string
     {
         $this->server->step('header', (string) $uid);
         $raw = $this->server->message($this->current(), $uid)['raw'] ?? null;
@@ -115,7 +116,7 @@ final class InMemoryImapConnection implements ImapConnectionInterface
         }
         $end = strpos($raw, "\r\n\r\n");
 
-        return $end === false ? $raw : substr($raw, 0, $end + 2);
+        return substr($end === false ? $raw : substr($raw, 0, $end + 2), 0, $maxBytes);
     }
 
     /**

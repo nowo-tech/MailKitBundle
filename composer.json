@@ -117,7 +117,8 @@
         "nowo-tech/brand-contracts": "<1.0 || >=2.0",
         "nowo-tech/doctrine-encrypt-bundle": "<2.10",
         "nowo-tech/instance-settings-bundle": "<1.3.1",
-        "nowo-tech/user-kit-bundle": "<1.12"
+        "nowo-tech/user-kit-bundle": "<1.12",
+        "webklex/php-imap": "<6.2"
     },
     "suggest": {
         "doctrine/orm": "^3.3 — the sent-mail log (log.enabled, the default) and its admin pages; without it set log.enabled: false (since 2.0 no longer required)",

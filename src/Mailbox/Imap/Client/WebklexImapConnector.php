@@ -48,7 +48,9 @@ final readonly class WebklexImapConnector implements ImapConnectorInterface
     public function connect(ImapEndpoint $endpoint, string $username, #[SensitiveParameter] string $secret, ImapAuthMode $mode): ImapConnectionInterface
     {
         $protocol = $this->protocols instanceof Closure ? ($this->protocols)($endpoint->encryption) : new ImapProtocol(Config::make(), true, $endpoint->encryption->value);
+        // @igor-ignore - The protocol object is built for this connection only (one per call) and never shared.
         $protocol->setConnectionTimeout($endpoint->connectTimeout);
+        // @igor-ignore - The protocol object is built for this connection only (one per call) and never shared.
         $protocol->setSslOptions([
             'peer_name'         => $endpoint->host,
             'SNI_enabled'       => true,

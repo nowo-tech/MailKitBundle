@@ -197,6 +197,7 @@ final class WebklexImapConnection implements ImapConnectionInterface
         if ($this->closed) {
             return;
         }
+        // @igor-ignore - A connection object lives for one operation (built per call, closed in finally), never shared.
         $this->closed = true;
 
         try {

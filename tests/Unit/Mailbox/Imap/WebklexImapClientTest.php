@@ -13,6 +13,7 @@ use Nowo\MailKitBundle\Mailbox\Imap\Client\WebklexImapConnection;
 use Nowo\MailKitBundle\Mailbox\Imap\Client\WebklexImapConnector;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapAuthMode;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapEncryption;
+use Nowo\MailKitBundle\Tests\Support\QuietImapProtocol;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -34,8 +35,8 @@ final class WebklexImapClientTest extends TestCase
     public function testConnectPinsTheAddressAndVerifiesTheCertificate(): void
     {
         $protocol = $this->protocol();
-        $protocol->expects(self::once())->method('setConnectionTimeout')->with(7);
-        $protocol->expects(self::once())->method('setSslOptions')->with(self::callback(static fn (array $options): bool => $options['peer_name'] === 'imap.example.com' && $options['verify_peer'] === true && $options['verify_peer_name'] === true && $options['allow_self_signed'] === false));
+        $protocol->expects(self::once())->method('setConnectionTimeout')->with(7)->willReturnSelf();
+        $protocol->expects(self::once())->method('setSslOptions')->with(self::callback(static fn (array $options): bool => $options['peer_name'] === 'imap.example.com' && $options['verify_peer'] === true && $options['verify_peer_name'] === true && $options['allow_self_signed'] === false))->willReturnSelf();
         $protocol->expects(self::once())->method('connect')->with('[2606:2800::1]', 993)->willReturn(true);
         $protocol->method('getStream')->willReturn(fopen('php://memory', 'r+'));
         $protocol->expects(self::once())->method('login')->with('inbox@example.com', 'secret')->willReturn(self::response(['OK']));
@@ -43,7 +44,7 @@ final class WebklexImapClientTest extends TestCase
         $connection = $connector->connect(new ImapEndpoint('imap.example.com', '2606:2800::1', 993, ImapEncryption::Ssl, 7, 20), 'inbox@example.com', 'secret', ImapAuthMode::Password);
         self::assertInstanceOf(WebklexImapConnection::class, $connection);
 
-        $xoauth = $this->protocol();
+        $xoauth = $this->protocol(true);
         $xoauth->method('connect')->willReturn(true);
         $xoauth->method('getStream')->willReturn(false);
         $xoauth->expects(self::once())->method('authenticate')->with('inbox@example.com', 'token')->willReturn(self::response(['OK']));
@@ -53,17 +54,17 @@ final class WebklexImapClientTest extends TestCase
     public function testConnectAndLoginFailuresAreFixed(): void
     {
         $endpoint = new ImapEndpoint('imap.example.com', '93.184.215.14', 993, ImapEncryption::Ssl);
-        $down     = $this->protocol();
+        $down     = $this->protocol(true);
         $down->method('connect')->willThrowException(new ConnectionFailedException('connection failed'));
         $down->expects(self::once())->method('logout');
         $this->assertFailure(ImapFailure::CONNECT, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): ImapProtocol => $down))->connect($endpoint, 'u', 'p', ImapAuthMode::Password));
 
-        $refused = $this->protocol();
+        $refused = $this->protocol(true);
         $refused->method('connect')->willReturn(true);
         $refused->method('login')->willThrowException(new ImapServerErrorException('A1 NO LOGIN u p'));
         $this->assertFailure(ImapFailure::AUTH, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): ImapProtocol => $refused))->connect($endpoint, 'u', 'p', ImapAuthMode::Password));
 
-        $token = $this->protocol();
+        $token = $this->protocol(true);
         $token->method('connect')->willReturn(true);
         $token->method('authenticate')->willReturn(self::response(['NO'])->addError('got failure response'));
         $this->assertFailure(ImapFailure::AUTH, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): ImapProtocol => $token))->connect($endpoint, 'u', 't', ImapAuthMode::XOAuth2));
@@ -201,11 +202,20 @@ final class WebklexImapClientTest extends TestCase
     }
 
     /**
-     * @return ImapProtocol&MockObject
+     * A protocol double; with `$connector` its fluent setters return itself (PHPUnit cannot double the abstract
+     * parent their declared return type names).
+     *
+     * @return MockObject&QuietImapProtocol
      */
-    private function protocol(): ImapProtocol
+    private function protocol(bool $connector = false): QuietImapProtocol
     {
-        return $this->createMock(ImapProtocol::class);
+        $protocol = $this->createMock(QuietImapProtocol::class);
+        if ($connector) {
+            $protocol->method('setConnectionTimeout')->willReturnSelf();
+            $protocol->method('setSslOptions')->willReturnSelf();
+        }
+
+        return $protocol;
     }
 
     private static function response(mixed $result): Response

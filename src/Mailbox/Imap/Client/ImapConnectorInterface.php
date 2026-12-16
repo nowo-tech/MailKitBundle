@@ -5,12 +5,11 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Imap\Client;
 
 use Nowo\MailKitBundle\Mailbox\Imap\ImapAuthMode;
-use Nowo\MailKitBundle\Mailbox\Imap\Testing\InMemoryImapServer;
 use SensitiveParameter;
 
 /**
- * Opens authenticated IMAP connections (2.12.0). The default implementation drives `webklex/php-imap`; the in-memory
- * {@see InMemoryImapServer} serves tests without a network.
+ * Opens authenticated IMAP connections (2.12.0). The default implementation drives `webklex/php-imap`; tests plug in
+ * an in-memory implementation (no network).
  */
 interface ImapConnectorInterface
 {

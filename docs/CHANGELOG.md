@@ -61,7 +61,8 @@ All notable changes to this project are documented here. The format follows
   login; the account comes from the new `Mailbox\Port\MailboxImapAccountProviderInterface`. Sending stays on SMTP.
 - **IMAP Test connection probe** (`Mailbox\Imap\ImapConnectionProbeInterface`): logs in and checks the folders
   without reading any message; returns a reason code.
-- `Mailbox\Imap\Testing\InMemoryImapServer`: an in-memory IMAP server for your own tests (no network).
+- `Mailbox\Imap\Client\ImapConnectorInterface`: the IMAP client seam (default on `webklex/php-imap`); the bundle's
+  tests run on an in-memory server behind it (no network in CI).
 - `MailboxProvider::isReadOnly()` and `hasChangeNotifications()`.
 
 ### Changed

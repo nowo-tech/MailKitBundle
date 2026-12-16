@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Nowo\MailKitBundle\Mailbox\Imap\Testing;
+namespace Nowo\MailKitBundle\Tests\Support\Imap;
 
 use DateTimeImmutable;
 use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapConnectionInterface;

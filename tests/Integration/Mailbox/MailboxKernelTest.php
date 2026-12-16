@@ -9,9 +9,7 @@ use LogicException;
 use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncEngine;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
-use Nowo\MailKitBundle\Mailbox\Imap\ImapAccount;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapConnectionProbeInterface;
-use Nowo\MailKitBundle\Mailbox\Imap\ImapEncryption;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapProbeResult;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
@@ -347,8 +345,8 @@ final class MailboxKernelTest extends KernelTestCase
         );
         self::assertFalse($this->container($kernel)->has(MailboxGraphWebhookController::class));
         $probe = $this->service($kernel, ImapConnectionProbeInterface::class);
-        self::assertSame(ImapProbeResult::HOST_NOT_ALLOWED, $probe->probe(ImapAccount::withPassword('10.20.30.40', null, ImapEncryption::Ssl, 'inbox@example.com', 'secret'))->failure);
-        self::assertSame(ImapProbeResult::CONNECT_FAILED, $probe->probe(ImapAccount::withPassword('127.0.0.1', 1, ImapEncryption::Ssl, 'inbox@example.com', 'secret'))->failure);
+        self::assertSame(ImapProbeResult::HOST_NOT_ALLOWED, $probe->probe(MemoryImapAccounts::account('10.20.30.40'))->failure);
+        self::assertSame(ImapProbeResult::CONNECT_FAILED, $probe->probe(MemoryImapAccounts::account('127.0.0.1', port: 1))->failure);
     }
 
     public function testARetryingHttpClientFailsTheBuild(): void

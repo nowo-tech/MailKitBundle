@@ -26,9 +26,9 @@ final class MemoryImapAccounts implements MailboxImapAccountProviderInterface
     /** Asked accounts. */
     public int $asked = 0;
 
-    public static function account(string $host = 'imap.example.com', string $password = 'secret', string $processed = 'Processed'): ImapAccount
+    public static function account(string $host = 'imap.example.com', string $password = 'secret', string $processed = 'Processed', ?int $port = null): ImapAccount
     {
-        return ImapAccount::withPassword($host, null, ImapEncryption::Ssl, 'inbox@example.com', $password, 'INBOX', $processed);
+        return ImapAccount::withPassword($host, $port, ImapEncryption::Ssl, 'inbox@example.com', $password, 'INBOX', $processed);
     }
 
     public function add(string $mailbox, ImapAccount $account): self

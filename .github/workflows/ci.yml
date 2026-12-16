@@ -195,7 +195,7 @@ jobs:
       - name: Downgrade to DBAL 3
         if: env.HEAVY == 'true' && matrix.db.dbal == '3'
         run: |
-          composer update doctrine/dbal --with 'doctrine/dbal:^3.8' --with-all-dependencies --prefer-dist --no-progress --no-interaction
+          composer update doctrine/dbal carbonphp/carbon-doctrine-types --with 'doctrine/dbal:^3.8' --with-all-dependencies --prefer-dist --no-progress --no-interaction
           composer show doctrine/dbal
 
       - name: Sent-mail log tests (recorder, erasure, search)

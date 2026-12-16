@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Imap;
 
+use Closure;
 use Stringable;
 use Throwable;
 use Webklex\PHPIMAP\Attachment;
@@ -50,6 +51,13 @@ final readonly class ImapMessageParser
     public const MAX_ATTACHMENTS = 100;
 
     /**
+     * @param (Closure(string): Message)|null $mime MIME parser of a whole message (default: the library's offline parser)
+     */
+    public function __construct(private ?Closure $mime = null)
+    {
+    }
+
+    /**
      * Headers and, when `$withBody`, bodies and attachments.
      */
     public function parse(string $raw, bool $withBody = true): ImapParsedMessage
@@ -64,7 +72,7 @@ final readonly class ImapMessageParser
 
         try {
             // A malformed Date header must not cost the body: the library falls back instead of throwing.
-            $message     = Message::fromString($raw, Config::make(['options' => ['fallback_date' => '1970-01-01 00:00:00']]));
+            $message     = $this->mime instanceof Closure ? ($this->mime)($raw) : Message::fromString($raw, Config::make(['options' => ['fallback_date' => '1970-01-01 00:00:00']]));
             $text        = $message->hasTextBody() ? $message->getTextBody() : null;
             $html        = $message->hasHTMLBody() ? $message->getHTMLBody() : null;
             $attachments = [];

@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
 use Nowo\MailKitBundle\Tests\Support\ImapMessages;
 use PHPUnit\Framework\TestCase;
+use RuntimeException;
 
 use function mb_check_encoding;
 use function str_repeat;
@@ -46,6 +47,10 @@ final class ImapMessageParserTest extends TestCase
         $noBody = $parser->parse("Subject: only headers\r\nX-Bad Name: dropped\r\n: no name\r\nno colon line");
         self::assertSame(['subject' => ['only headers']], $noBody->headers);
         self::assertNull($noBody->html);
+
+        $broken = (new ImapMessageParser(static fn (string $raw): never => throw new RuntimeException('unparsable')))->parse("Subject: kept\r\n\r\nbody");
+        self::assertSame('kept', $broken->header('subject'));
+        self::assertNull($broken->text, 'a body the MIME parser rejects is dropped, the headers are kept');
 
         $lf = $parser->parse("Subject: lf\n\nbody\n");
         self::assertSame('lf', $lf->header('subject'));

@@ -14,6 +14,7 @@ use Nowo\MailKitBundle\Mailbox\Engine\MailboxSendOptions;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncEngine;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncOptions;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxResyncedEvent;
+use Nowo\MailKitBundle\Mailbox\Exception\MailboxGrantFailure;
 use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapHostGuard;
@@ -24,6 +25,7 @@ use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
 use Nowo\MailKitBundle\Mailbox\Value\ExclusionDecision;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
+use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxSettings;
@@ -77,6 +79,8 @@ final class ImapMailboxEngineTest extends TestCase
 
     private MailboxId $ana;
 
+    private MemoryImapAccounts $accounts;
+
     protected function setUp(): void
     {
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
@@ -92,9 +96,10 @@ final class ImapMailboxEngineTest extends TestCase
         $this->events = new RecordingEventDispatcher();
         $dns          = $this->createStub(HostnameDnsLookupInterface::class);
         $dns->method('dnsGetRecord')->willReturnCallback(static fn (string $host, int $type): array => $type === DNS_A ? [['ip' => '93.184.215.14']] : []);
-        $gateway = new ImapMailboxGateway(
+        $this->accounts = (new MemoryImapAccounts())->add('mbx-ana', MemoryImapAccounts::account());
+        $gateway        = new ImapMailboxGateway(
             $this->server,
-            (new MemoryImapAccounts())->add('mbx-ana', MemoryImapAccounts::account()),
+            $this->accounts,
             new ImapHostGuard([], false, $dns),
             new GraphMessageNormalizer(new MailHtmlSanitizer(RemoteImages::Blocked)),
             logger: $log,
@@ -168,10 +173,28 @@ final class ImapMailboxEngineTest extends TestCase
         self::assertSame('imap1:9:1', $this->store->cursor($this->ana, 'inbox')['cursor'] ?? null);
     }
 
+    public function testRefusedCredentialsAtTheAcknowledgementPauseTheMailbox(): void
+    {
+        $this->server->deliver('INBOX', ImapMessages::text('one'), [], new DateTimeImmutable('2026-12-15 09:00 UTC'));
+        $accounts            = $this->accounts;
+        $this->ports->policy = static function () use ($accounts): ExclusionDecision {
+            // The password is changed while the message is being delivered.
+            $accounts->override = static fn (): never => throw new MailboxGrantFailure(GrantFailureReason::Revoked, 'Password changed.');
+
+            return ExclusionDecision::keep();
+        };
+        self::assertSame(MailboxStatus::Active, $this->engine->start($this->ana)->status);
+        $this->drain();
+        self::assertCount(1, $this->ports->stored, 'stored first; the acknowledgement runs again after resume()');
+        self::assertCount(1, $this->server->messages('INBOX'));
+        self::assertSame(MailboxStatus::PausedGrant, $this->engine->status($this->ana)->status);
+    }
+
     public function testSendingThroughAnImapMailboxIsRefused(): void
     {
-        $this->engine->start($this->ana);
+        self::assertSame(MailboxStatus::Active, $this->engine->start($this->ana)->status);
         $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('This mailbox is read-only (imap)');
         $this->sender->send($this->ana, new OutgoingMailboxMail(OutgoingKind::New, null, [new MailAddress('pedro@example.org')], [], [], 'S', 'T', null, [], 'imap-key-0001'));
     }
 

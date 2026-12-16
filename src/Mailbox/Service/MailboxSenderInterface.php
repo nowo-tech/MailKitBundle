@@ -33,7 +33,8 @@ interface MailboxSenderInterface
      * forget the send): use a dedicated `mailboxes.connection` when your handlers run in a transaction. Do not reuse a
      * key that was in flight after `MailboxSyncInterface::disconnect()` (its row is gone; use a new key).
      *
-     * @throws InvalidArgumentException the message breaks a configured `send.*` limit (nothing was claimed)
+     * @throws InvalidArgumentException the message breaks a configured `send.*` limit, or the mailbox is read-only (IMAP,
+     *                                  2.12.0: send through the Mailer) (nothing was claimed)
      * @throws LogicException called inside a transaction on the mailbox connection (nothing was claimed)
      * @throws MailboxNotActive the mailbox is paused or unknown
      * @throws MailboxSendInProgress another call holds the key, or the outcome is being reconciled: retry with the same key

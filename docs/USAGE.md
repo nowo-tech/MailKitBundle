@@ -20,6 +20,7 @@
 - [Inbound mail from a Graph mailbox](#inbound-mail-from-a-graph-mailbox)
 - [Delegated Outlook mailboxes (2.5.0)](#delegated-outlook-mailboxes-250)
 - [Send-only Gmail mailboxes (2.6.0)](#send-only-gmail-mailboxes-260)
+- [Read-only IMAP mailboxes (2.12.0)](#read-only-imap-mailboxes-2120)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Open and click tracking](#open-and-click-tracking)
 - [Admin UI](#admin-ui)
@@ -1617,6 +1618,88 @@ row and its state machine are the Outlook ones (one claim per key, conditional u
 one winner per takeover); with no draft to check, a stale `sending` row is settled `unknown` instead of resubmitted.
 MailKit stores nothing for a Gmail mailbox but its status row (account id hash) and the send rows (ids only, purged
 after `send.retention`).
+
+## Read-only IMAP mailboxes (2.12.0)
+
+An IMAP mailbox is **read-only** in MailKit: the engine sweeps one folder (default `INBOX`), hands each message to
+your sink with its **raw MIME source**, and only after your sink answered (stored or duplicate) flags it `\Seen` and
+moves it to a processed folder. Sending stays on the Mailer (SMTP): `MailboxSenderInterface::send()` refuses an IMAP
+mailbox with `InvalidArgumentException`.
+
+Install the IMAP library (pure PHP, `ext-imap` is not needed) and enable the provider:
+
+```bash
+composer require webklex/php-imap:^6.2
+```
+
+```yaml
+nowo_mail_kit:
+    mailboxes:
+        enabled: true
+        token_provider: App\Mail\MailboxTokens      # XOAUTH2 accounts only; password accounts never call it
+        directory: App\Mail\MailboxDirectory
+        sink: App\Mail\MailboxSink
+        imap:
+            enabled: true
+            account_provider: App\Mail\ImapAccounts
+```
+
+### The account provider
+
+`Mailbox\Port\MailboxImapAccountProviderInterface::imapAccount(MailboxId)` returns the account of a mailbox. Build it
+per call from your settings (the password comes from your encrypted storage; never keep it in a property):
+
+```php
+use Nowo\MailKitBundle\Mailbox\Imap\ImapAccount;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapEncryption;
+
+return ImapAccount::withPassword(
+    host: $settings->host,                                   // imap.example.com
+    port: null,                                              // 993 for ssl, 143 for starttls
+    encryption: ImapEncryption::fromConfig($settings->tls),  // 'ssl' or 'starttls'; plain is refused
+    username: $settings->username,
+    password: $this->secrets->reveal($settings->passwordRef),
+    folder: 'INBOX',
+    processedFolder: 'Processed',                            // created when missing
+);
+// ImapAccount::withXOAuth2(...) for servers that take an OAuth token: the token comes from token_provider.
+```
+
+The directory lists the mailbox with `MailboxProvider::Imap`, its address and the single folder `FolderRef::inbox()`
+(the key `inbox` stands for the account's `folder`; any other folder key is refused).
+
+### How a sweep works
+
+- The cursor is `imap1:<UIDVALIDITY>:<last UID>`. The first sweep reads the `sync.initial_window` (`SEARCH SINCE`);
+  later sweeps read the UIDs above the cursor, `sync.page_size` at a time. A changed UIDVALIDITY expires the cursor:
+  the engine resyncs the `sync.resync_window` (`MailboxResyncedEvent`); your sink sees duplicates as `Duplicate`.
+- Folders are opened with `EXAMINE` (read-only) for listing and reading, so a read never sets `\Seen`.
+- The size (`RFC822.SIZE`) is read **before** the download. A message larger than `limits.max_message_bytes` is never
+  downloaded: only its header section (at most 256 KB) is read and the sink receives it `oversized`, without body,
+  attachments or raw source.
+- `SyncedMessage::$rawMime` carries the exact bytes of the message (null when oversized). Bodies are sanitised like
+  every other provider; attachments are listed from the parts and `MailboxAttachmentReaderInterface::open()` re-reads
+  the message to return one of them.
+- `Authentication-Results` headers of an IMAP message are not trusted: `$authentication` stays empty.
+- Acknowledgement: after the sink, `SELECT`, `\Seen`, then `UID MOVE` to the processed folder (servers without MOVE:
+  `UID COPY`, `\Deleted`, `UID EXPUNGE` of that UID only). A message already moved (a retry, another worker) is
+  skipped. An excluded message (exclusion policy) is left untouched and unread.
+- Every operation opens one connection and closes it before returning (worker mode: no connection is kept).
+
+### Test connection
+
+`Mailbox\Imap\ImapConnectionProbeInterface::probe(ImapAccount, ?MailboxAccessToken)` logs in, checks that the folder
+exists and whether the processed folder exists, and reads no message. It never throws for a server problem; the
+`ImapProbeResult::$failure` is one of `host_not_allowed`, `host_unresolvable`, `connect_failed`, `auth_failed`,
+`folder_missing`, `protocol_error`, `token_missing` (null when it worked). Show these codes, not server text.
+
+### Errors
+
+| Failure | Result |
+| --- | --- |
+| Login refused | `MailboxGrantFailure` (`Revoked`): the mailbox is paused until `resume()` (XOAUTH2: retried once with a fresh token first) |
+| Server unreachable, timeout, protocol error | `MailboxProviderFailure` transient: retried by the engine |
+| Server name on a private / reserved address, not resolvable, folder missing | `MailboxProviderFailure` refused (`providerCode` = the reason) |
 
 ## Stored e-mail templates (2.7.0)
 

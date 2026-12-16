@@ -424,6 +424,14 @@ nowo_mail_kit:
                 client_rate_limit: { limit: 60, interval: '1 minute' }
         gmail:
             enabled: false           # 2.6.0: send-only (scopes openid email gmail.send)
+        imap:
+            enabled: false           # 2.12.0: read-only IMAP mailboxes (needs webklex/php-imap)
+            account_provider: ~      # your MailboxImapAccountProviderInterface service
+            allowed_hosts: []        # env-only: servers accepted on a private address
+            allow_private: false     # env-only: development only
+            connect_timeout: 10
+            read_timeout: 30
+            dns_timeout: 2.0
 ```
 
 | Key | Default | Description |
@@ -473,6 +481,29 @@ nowo_mail_kit:
 | Key | Default | Description |
 | --- | --- | --- |
 | `gmail.enabled` | `false` | Gmail provider, **send-only** (owner decision D-20261124-09). Needs `mailboxes.enabled: true` (the build fails otherwise). Your OAuth flow requests exactly `openid email https://www.googleapis.com/auth/gmail.send` (`Mailbox\Gmail\GmailScopes::REQUESTED`); no `gmail.readonly`, so no CASA assessment. A Gmail mailbox has no folders, no inbox, no sync, no webhook, no attachment download and no sent copy: only `MailboxSenderInterface::send()` of new messages. It uses `http_client`, `timeout`, `connection`, `send.*` (Gmail's own limit is 35 MB for the encoded message) and `html.remote_images` (outgoing remote images are dropped unless `allowed`). Only `https://openidconnect.googleapis.com/v1/userinfo` and `https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send` receive the token. Setup: [GOOGLE-GMAIL-SETUP](GOOGLE-GMAIL-SETUP.md). |
+
+### mailboxes.imap (2.12.0, read-only)
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `imap.enabled` | `false` | IMAP provider (`MailboxProvider::Imap`), **read-only**: one folder per mailbox swept by UID; each message the sink answered for is flagged `\Seen` and moved to the processed folder. Sending stays on the Mailer (SMTP); `MailboxSenderInterface::send()` refuses an IMAP mailbox. Needs `mailboxes.enabled: true` and `composer require webklex/php-imap` (pure PHP, no `ext-imap`); the build fails otherwise. Also registers the Test connection probe `Mailbox\Imap\ImapConnectionProbeInterface` (public service). |
+| `imap.account_provider` | — | Required with `enabled`. Service id implementing `Mailbox\Port\MailboxImapAccountProviderInterface`: returns the `ImapAccount` (server, port, TLS mode, user name, password or XOAUTH2, followed folder, processed folder) of a mailbox. **The password is a secret**: keep it in your encrypted settings (REQ-RUNTIME-004 provider) and build the account per call; MailKit never stores or logs it. |
+| `imap.allowed_hosts` | `[]` | **Env-only** (not a runtime setting). Exact server names accepted even when they resolve to a private, loopback or link-local address. Cloud-metadata addresses are always refused. |
+| `imap.allow_private` | `false` | **Env-only**. Accept any server on a private / loopback / link-local address (development only). Cloud metadata stays refused. |
+| `imap.connect_timeout` | `10` | Seconds to open the TCP and TLS connection (1..60). |
+| `imap.read_timeout` | `30` | Seconds of silence tolerated on every later read (1..300). |
+| `imap.dns_timeout` | `2.0` | Deadline of the server name lookup, in seconds. |
+
+Account rules (`ImapAccount`, validated when built; invalid values throw `InvalidArgumentException`):
+
+- **TLS is mandatory**: `ImapEncryption::Ssl` (implicit TLS, port 993 by default) or `ImapEncryption::StartTls` (143);
+  `ImapEncryption::fromConfig()` maps `ssl` / `tls` / `imaps` / `starttls` and refuses anything else (plain). The
+  certificate is always verified against the server name; there is no option to turn verification off.
+- `folder` defaults to `INBOX`; `processedFolder` defaults to `Processed` and must differ from `folder`. The processed
+  folder is created on the first acknowledgement when missing.
+- Password: 1..1024 bytes, no NUL / CR / LF. XOAUTH2 accounts take the token from `token_provider`.
+- Limits reused from the section: `limits.max_message_bytes` (a larger message is never downloaded, see USAGE),
+  `limits.max_html_bytes`, `html.remote_images`, `sync.*`.
 
 ## templates
 

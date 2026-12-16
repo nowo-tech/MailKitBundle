@@ -49,6 +49,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Read-only IMAP mailboxes** (`mailboxes.imap`, `MailboxProvider::Imap`; needs `webklex/php-imap` ^6.2, pure PHP):
+  the engine sweeps one folder per mailbox by UID with a `UIDVALIDITY` cursor (a new UIDVALIDITY resyncs the window),
+  reads the size before the download (`limits.max_message_bytes`: larger messages are delivered `oversized`, never
+  downloaded), passes the raw MIME source (`SyncedMessage::$rawMime`) to the sink and, only after the sink answered,
+  flags the message `\Seen` and moves it to a processed folder (created when missing; `UID MOVE`, else `UID COPY` +
+  `UID EXPUNGE` of that UID). TLS (implicit or STARTTLS) is mandatory with certificate verification; the server name
+  goes through a private / reserved address guard and the connection uses the checked address. Password or XOAUTH2
+  login; the account comes from the new `Mailbox\Port\MailboxImapAccountProviderInterface`. Sending stays on SMTP.
+- **IMAP Test connection probe** (`Mailbox\Imap\ImapConnectionProbeInterface`): logs in and checks the folders
+  without reading any message; returns a reason code.
+- `Mailbox\Imap\Client\ImapConnectorInterface`: the IMAP client seam (default on `webklex/php-imap`); the bundle's
+  tests run on an in-memory server behind it (no network in CI).
+- `MailboxProvider::isReadOnly()` and `hasChangeNotifications()`.
+
 ### Changed
 
 - Dependency updates (2026-12) and the code/test fixes the new tool versions require; no runtime change.

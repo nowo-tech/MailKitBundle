@@ -79,6 +79,9 @@ use function substr;
  *   sweep finds deleted (not moved) forgets its writer.
  * - **Send-only providers** (phase B2, Gmail, {@see SendOnlyMailboxGatewayInterface}): start / resume only check the
  *   account (and bind it); no cursor, subscription, sweep, renewal or sent copy ever runs for such a mailbox.
+ * - **Acknowledging providers** (2.12.0, IMAP, {@see AcknowledgingMailboxGatewayInterface}): after the sink answered
+ *   for a synced message, the gateway is told (IMAP flags it `\Seen` and moves it to the processed folder); an excluded
+ *   message is never acknowledged. Providers without change notifications get no subscription: swept only.
  */
 final class MailboxSyncEngine implements MailboxSyncInterface
 {
@@ -399,6 +402,17 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         }
         $outcome = $this->sink->store($synced);
         $this->logger?->info('Mailbox message delivered to the sink.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'outcome' => $outcome->value, 'origin' => $origin->value, 'attachments' => count($synced->attachments)]);
+        if ($gateway instanceof AcknowledgingMailboxGatewayInterface && $origin !== MessageOrigin::SentCopy) {
+            // 2.12.0 (IMAP): only now that the host answered for it (stored or duplicate) is the message flagged and
+            // moved; a failure is retried and the redelivery is a duplicate for the sink.
+            try {
+                $gateway->acknowledge($session, $folder, $message);
+            } catch (MailboxGrantFailure $failure) {
+                $this->grantFailed($mailbox, $settings->provider, $failure->reason);
+
+                throw $failure;
+            }
+        }
 
         return true;
     }
@@ -710,7 +724,8 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             }
         }
         $url = $this->options->notificationUrl;
-        if ($url === null) {
+        if ($url === null || !$settings->provider->hasChangeNotifications()) {
+            // 2.12.0: a provider without change notifications (IMAP) is swept only.
             return;
         }
         $now    = $this->now();

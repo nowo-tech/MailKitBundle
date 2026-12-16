@@ -24,7 +24,8 @@
 - DoctrineBundle, `nowo-tech/outbound-url-guard-bundle` ^1.3 (host rules, no bundle registration needed), UiKit,
   FormKit, `twig/extra-bundle` + `twig/string-extra` — installed as dependencies
 - Optional: `symfony/resend-mailer` (Resend section), `nowo-tech/auth-kit-bundle` (readiness adapter),
-  `symfony/messenger` (async mail)
+  `symfony/messenger` (async mail), `webklex/php-imap` ^6.2 (read-only IMAP mailboxes, `mailboxes.imap`, 2.12.0;
+  pure PHP, `ext-imap` is not needed)
 
 ## Install with Composer
 

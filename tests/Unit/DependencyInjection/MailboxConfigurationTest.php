@@ -74,6 +74,10 @@ final class MailboxConfigurationTest extends TestCase
         self::assertNull($mailboxes['tracking_policy']);
         self::assertNull($mailboxes['signature_provider']);
         self::assertNull($mailboxes['writer_resolver']);
+        self::assertSame(['enabled' => false, 'account_provider' => null, 'allowed_hosts' => [], 'allow_private' => false, 'connect_timeout' => 10, 'read_timeout' => 30, 'dns_timeout' => 2.0], $mailboxes['imap']);
+        $imap = $this->process(['enabled' => true, 'imap' => ['enabled' => true, 'account_provider' => 'app.imap_accounts', 'allowed_hosts' => ['mail.corp.example']]] + self::PORTS)['imap'];
+        self::assertTrue($imap['enabled']);
+        self::assertSame(['mail.corp.example'], $imap['allowed_hosts']);
         self::assertSame('P365D', $this->process(['send' => ['writer_retention' => 'P365D']])['send']['writer_retention']);
         self::assertSame('X-Sent-On-Behalf-Of', $this->process(['send' => ['on_behalf_header' => 'X-Sent-On-Behalf-Of']])['send']['on_behalf_header']);
 
@@ -94,6 +98,10 @@ final class MailboxConfigurationTest extends TestCase
         yield 'enabled without ports' => [['enabled' => true]];
         yield 'graph without mailboxes' => [['graph' => ['enabled' => true]]];
         yield 'gmail without mailboxes' => [['gmail' => ['enabled' => true]]];
+        yield 'imap without mailboxes' => [['imap' => ['enabled' => true, 'account_provider' => 'app.imap_accounts']]];
+        yield 'imap without account provider' => [['enabled' => true, 'imap' => ['enabled' => true]] + self::PORTS];
+        yield 'imap read timeout' => [['imap' => ['read_timeout' => 0]]];
+        yield 'imap connect timeout' => [['imap' => ['connect_timeout' => 61]]];
         yield 'gmail sync options' => [['gmail' => ['topic' => 'projects/x/topics/y']]];
         yield 'window in minutes' => [['sync' => ['initial_window' => 'PT30M']]];
         yield 'initial over max' => [['sync' => ['initial_window' => 'P100D']]];

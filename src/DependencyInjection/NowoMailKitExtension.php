@@ -100,6 +100,12 @@ use Nowo\MailKitBundle\Mailbox\Gmail\GmailMailboxGateway;
 use Nowo\MailKitBundle\Mailbox\Graph\GraphMailboxGateway;
 use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapConnectorInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\WebklexImapConnector;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapConnectionProbeInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapHostGuard;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapMailboxGateway;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxSchemaCommand;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxStatusCommand;
@@ -121,6 +127,7 @@ use Nowo\MailKitBundle\Mailbox\Port\KeepAllExclusionPolicy;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxCallObserverInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxDirectoryInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxExclusionPolicyInterface;
+use Nowo\MailKitBundle\Mailbox\Port\MailboxImapAccountProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageIndexInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageSinkInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxSignatureProviderInterface;
@@ -215,6 +222,7 @@ use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\CacheStorage;
+use Webklex\PHPIMAP\Connection\Protocols\ImapProtocol;
 
 use function array_key_exists;
 use function class_exists;
@@ -716,7 +724,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      */
     private function registerMailboxes(ContainerBuilder $container, array $mailboxes, array $doctrine, bool $hasDoctrine, bool $hasOrm, bool $tracking = false, bool $personalData = false, string $trackingRetention = 'P90D'): void
     {
-        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, tracking_policy: string|null, writer_resolver: string|null, signature_provider: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, writer_retention: string|null, on_behalf_header: string|null, on_behalf_header_on_replies: bool, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}} $mailboxes */
+        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, tracking_policy: string|null, writer_resolver: string|null, signature_provider: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, writer_retention: string|null, on_behalf_header: string|null, on_behalf_header_on_replies: bool, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}, imap: array{enabled: bool, account_provider: string|null, allowed_hosts: list<string>, allow_private: bool, connect_timeout: int, read_timeout: int, dns_timeout: float}} $mailboxes */
         if (!$mailboxes['enabled']) {
             return;
         }
@@ -807,6 +815,10 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
                 $outgoing,
             ]));
             $gateways[MailboxProvider::Graph->value] = new Reference(GraphMailboxGateway::class);
+        }
+        if ($mailboxes['imap']['enabled']) {
+            $this->registerImap($container, $mailboxes, $logger);
+            $gateways[MailboxProvider::Imap->value] = new Reference(ImapMailboxGateway::class);
         }
         if ($mailboxes['gmail']['enabled']) {
             // Phase B2 (D-20261124-09): send-only; only the userinfo and messages.send endpoints are ever called.
@@ -951,6 +963,40 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             new Reference(MailboxWriterPersonalDataInterface::class),
             new Reference(MailboxWriterResolverInterface::class),
         ]))->addTag('nowo_user_kit.personal_data.export_provider', ['priority' => MailboxWritersPersonalDataExportProvider::PRIORITY]));
+    }
+
+    /**
+     * 2.12.0 (Beacon request MK-IMAP): the read-only IMAP gateway on webklex/php-imap, its env-only host guard, the
+     * default connector and the public *Test connection* probe.
+     *
+     * @param array{imap: array{account_provider: string|null, allowed_hosts: list<string>, allow_private: bool, connect_timeout: int, read_timeout: int, dns_timeout: float}, html: array{remote_images: string}, limits: array{max_message_bytes: int, max_html_bytes: int}} $mailboxes
+     */
+    private function registerImap(ContainerBuilder $container, array $mailboxes, Reference $logger): void
+    {
+        self::requireInterface(ImapProtocol::class, 'NowoMailKitBundle: nowo_mail_kit.mailboxes.imap requires webklex/php-imap (composer require webklex/php-imap; pure PHP, ext-imap is not needed).');
+        $imap = $mailboxes['imap'];
+        $container->setAlias(MailboxImapAccountProviderInterface::class, (string) $imap['account_provider']);
+        $container->setDefinition(ImapHostGuard::class, new Definition(ImapHostGuard::class, [
+            Configuration::lower($imap['allowed_hosts']),
+            $imap['allow_private'],
+            new Definition(HostnameDnsLookup::class, [$imap['dns_timeout']]),
+        ]));
+        $container->setDefinition(WebklexImapConnector::class, new Definition(WebklexImapConnector::class));
+        $container->setAlias(ImapConnectorInterface::class, WebklexImapConnector::class);
+        $container->setDefinition(ImapMailboxGateway::class, new Definition(ImapMailboxGateway::class, [
+            new Reference(ImapConnectorInterface::class),
+            new Reference(MailboxImapAccountProviderInterface::class),
+            new Reference(ImapHostGuard::class),
+            new Definition(GraphMessageNormalizer::class, [
+                new Definition(MailHtmlSanitizer::class, [RemoteImages::from($mailboxes['html']['remote_images']), $mailboxes['limits']['max_html_bytes']]),
+            ]),
+            new Definition(ImapMessageParser::class),
+            $mailboxes['limits']['max_message_bytes'],
+            $imap['connect_timeout'],
+            $imap['read_timeout'],
+            $logger,
+        ]));
+        $container->setAlias(ImapConnectionProbeInterface::class, ImapMailboxGateway::class)->setPublic(true);
     }
 
     /**

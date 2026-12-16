@@ -9,6 +9,8 @@ use LogicException;
 use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncEngine;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapConnectionProbeInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapProbeResult;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Webhook\MailboxGraphWebhookController;
@@ -30,6 +32,7 @@ use Nowo\MailKitBundle\Tests\Support\HostTrackingPolicy;
 use Nowo\MailKitBundle\Tests\Support\MailboxGmailFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxTeamPorts;
+use Nowo\MailKitBundle\Tests\Support\MemoryImapAccounts;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RequestTenantSenderProvider;
 use Nowo\MailKitBundle\Tests\Support\StaticDsnProvider;
@@ -314,6 +317,36 @@ final class MailboxKernelTest extends KernelTestCase
         }
         self::assertCount(50, $google->sent);
         self::assertSame([], $ports->stored, 'no sent copy: there is no inbox');
+    }
+
+    public function testImapWiresTheGatewayAndTheConnectionProbe(): void
+    {
+        // 2.12.0: read-only IMAP, the probe as a public service; no real server (guard refusal, closed local port).
+        $kernel = $this->bootKernel(
+            [
+                'mailer'    => ['dsn_provider' => StaticDsnProvider::class, 'sender_provider' => RequestTenantSenderProvider::class],
+                'log'       => ['enabled' => false],
+                'mailboxes' => [
+                    'enabled'        => true,
+                    'token_provider' => MemoryMailboxPorts::class,
+                    'directory'      => MemoryMailboxPorts::class,
+                    'sink'           => MemoryMailboxPorts::class,
+                    'imap'           => ['enabled' => true, 'account_provider' => MemoryImapAccounts::class, 'allowed_hosts' => ['127.0.0.1'], 'connect_timeout' => 2, 'read_timeout' => 2],
+                ],
+            ],
+            without: ['orm', 'instance_settings'],
+            extra: static function (ContainerConfigurator $container): void {
+                $services = $container->services();
+                $services->set(MemoryMailboxPorts::class)->public();
+                $services->set(MemoryImapAccounts::class)->public();
+                $services->set(StaticDsnProvider::class)->args(['memory://default']);
+                $services->set(RequestTenantSenderProvider::class)->args([service('request_stack')]);
+            },
+        );
+        self::assertFalse($this->container($kernel)->has(MailboxGraphWebhookController::class));
+        $probe = $this->service($kernel, ImapConnectionProbeInterface::class);
+        self::assertSame(ImapProbeResult::HOST_NOT_ALLOWED, $probe->probe(MemoryImapAccounts::account('10.20.30.40'))->failure);
+        self::assertSame(ImapProbeResult::CONNECT_FAILED, $probe->probe(MemoryImapAccounts::account('127.0.0.1', port: 1))->failure);
     }
 
     public function testARetryingHttpClientFailsTheBuild(): void

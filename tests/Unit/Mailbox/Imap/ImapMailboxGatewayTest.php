@@ -51,8 +51,10 @@ use PHPUnit\Framework\TestCase;
 
 use function array_filter;
 use function array_map;
+use function array_slice;
 use function array_values;
 use function json_encode;
+use function range;
 use function str_contains;
 use function str_repeat;
 use function str_starts_with;
@@ -171,13 +173,33 @@ final class ImapMailboxGatewayTest extends TestCase
 
     public function testAFirstSweepWithoutUidNextStartsAfterTheHighestUid(): void
     {
-        foreach ([[[3, 9], 'imap1:7:9'], [[], 'imap1:7:0']] as [$all, $cursor]) {
+        foreach ([[9, 'imap1:7:9'], [0, 'imap1:7:0']] as [$highest, $cursor]) {
             $connection = $this->createStub(ImapConnectionInterface::class);
             $connection->method('examine')->willReturn(new ImapFolderStatus(7, 0, 2));
             $connection->method('searchSince')->willReturn([]);
-            $connection->method('searchFrom')->willReturn($all);
+            $connection->method('highestUid')->willReturn($highest);
             self::assertSame($cursor, $this->gateway($connection)->changes($this->session(), FolderRef::inbox(), null, 0, 50)->cursor);
         }
+    }
+
+    public function testAListingKeepsAtMostTheUidCapAndGoesOnFromTheCursor(): void
+    {
+        // Audit ZLD-v4-M-2: imap.max_uids_per_run; never fewer than one page and one more (to report more).
+        $limits     = [];
+        $connection = $this->createStub(ImapConnectionInterface::class);
+        $connection->method('examine')->willReturn(new ImapFolderStatus(7, 9, 8));
+        $connection->method('searchFrom')->willReturnCallback(static function (int $uid, int $limit) use (&$limits): array {
+            $limits[] = $limit;
+
+            return array_slice(range($uid, $uid + 7), 0, $limit);
+        });
+        $gateway = $this->gateway($connection, maxUidsPerRun: 3);
+        $page    = $gateway->changes($this->session(), FolderRef::inbox(), 'imap1:7:0', 0, 2);
+        self::assertCount(2, $page->items);
+        self::assertSame('imap1:7:2', $page->cursor);
+        self::assertFalse($page->complete);
+        $gateway->changes($this->session(), FolderRef::inbox(), $page->cursor, 0, 50);
+        self::assertSame([3, 51], $limits);
     }
 
     public function testAChangedUidValidityExpiresTheCursor(): void
@@ -386,6 +408,23 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertSame('get_attachment', $this->ports->calls[0]->operation);
     }
 
+    public function testAttachmentsOfOneMessageAreParsedOnce(): void
+    {
+        // Audit ZLD-v2-H-1: the second attachment reuses the parse (the login and folder check still run).
+        $uid = $this->server->deliver('INBOX', ImapMessages::rich());
+        $id  = ImapMailboxGateway::messageId(1, $uid);
+        $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-1'), 1000)->close();
+        $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-0'), 100_000)->close();
+        try {
+            $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-9'), 1000);
+            self::fail('No such part.');
+        } catch (MailboxProviderFailure $failure) {
+            self::assertSame(MailboxProviderFailure::NOT_FOUND, $failure->reason);
+        }
+        self::assertCount(1, array_filter($this->server->log, static fn (string $line): bool => $line === 'fetch ' . $uid));
+        self::assertCount(3, array_filter($this->server->log, static fn (string $line): bool => $line === 'examine INBOX'));
+    }
+
     public function testOpenFailures(): void
     {
         $uid   = $this->server->deliver('INBOX', ImapMessages::rich());
@@ -543,6 +582,15 @@ final class ImapMailboxGatewayTest extends TestCase
                 self::assertSame('list', $failure->operation);
             }
         }
+        // Audit ZLD-v4-L-2: an isolated parse that could not run is retried, never acknowledged.
+        $this->server->failNext('search', ImapFailure::PARSE_UNAVAILABLE);
+
+        try {
+            $this->gateway->changes($this->session(), FolderRef::inbox(), null, 0, 10);
+            self::fail('parse_unavailable');
+        } catch (MailboxProviderFailure $failure) {
+            self::assertSame(MailboxProviderFailure::TRANSIENT, $failure->reason);
+        }
         $this->accounts->add('mbx-ana', MemoryImapAccounts::account('192.168.1.10'));
 
         try {
@@ -582,7 +630,7 @@ final class ImapMailboxGatewayTest extends TestCase
         return new MailboxSession(new MailboxId('mbx-ana'), MailboxProvider::Imap, $address, null, $this->ports, $this->ports, $this->log);
     }
 
-    private function gateway(?ImapConnectionInterface $connection = null, ?ImapConnectorInterface $connector = null, int $maxMessageBytes = 26_214_400): ImapMailboxGateway
+    private function gateway(?ImapConnectionInterface $connection = null, ?ImapConnectorInterface $connector = null, int $maxMessageBytes = 26_214_400, int $maxUidsPerRun = 100_000): ImapMailboxGateway
     {
         if ($connection instanceof ImapConnectionInterface) {
             $stub = $this->createStub(ImapConnectorInterface::class);
@@ -600,6 +648,7 @@ final class ImapMailboxGatewayTest extends TestCase
             new GraphMessageNormalizer(new MailHtmlSanitizer(RemoteImages::Blocked)),
             maxMessageBytes: $maxMessageBytes,
             logger: $this->log,
+            maxUidsPerRun: $maxUidsPerRun,
         );
     }
 }

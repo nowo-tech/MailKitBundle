@@ -60,6 +60,7 @@ use function fopen;
 use function fread;
 use function fwrite;
 use function hrtime;
+use function in_array;
 use function intdiv;
 use function is_resource;
 use function is_string;
@@ -119,6 +120,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
      * @param int $connectTimeout seconds to open a connection (TCP and TLS)
      * @param int $readTimeout seconds of silence tolerated on every later read
      * @param int $operationTimeout seconds one operation (connect, login, commands, reads) may take in all
+     * @param int $maxUidsPerRun most UIDs one listing keeps (`imap.max_uids_per_run`); the rest come in later runs
      */
     public function __construct(
         private ImapConnectorInterface $connector,
@@ -131,6 +133,8 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         private int $readTimeout = 30,
         private ?LoggerInterface $logger = null,
         private int $operationTimeout = 120,
+        private ImapParsedMessageMemo $memo = new ImapParsedMessageMemo(),
+        private int $maxUidsPerRun = ImapConnectionInterface::MAX_UIDS,
     ) {
     }
 
@@ -192,12 +196,15 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $this->assertFolder($folder);
         $position = $this->cursor($cursor);
 
-        return $this->run($session, 'list', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($position, $since, $pageSize): ChangePage {
+        // At least one more than a page, so a cut answer still reports more to come.
+        $limit = max($this->maxUidsPerRun, $pageSize + 1);
+
+        return $this->run($session, 'list', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($position, $since, $pageSize, $limit): ChangePage {
             $status = $connection->examine($account->folder);
             if ($position !== null && $position[0] !== $status->uidValidity) {
                 throw new CursorExpired();
             }
-            $uids = $position === null ? $connection->searchSince(new DateTimeImmutable('@' . $since)) : $connection->searchFrom($position[1] + 1);
+            $uids = $position === null ? $connection->searchSince(new DateTimeImmutable('@' . $since), $limit) : $connection->searchFrom($position[1] + 1, $limit);
             $page = array_slice($uids, 0, max(1, $pageSize));
             if ($page !== []) {
                 $last = max($page);
@@ -206,8 +213,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
             } elseif ($status->uidNext > 0) {
                 $last = $status->uidNext - 1;
             } else {
-                $all  = $connection->searchFrom(1);
-                $last = $all === [] ? 0 : max($all);
+                $last = $connection->highestUid();
             }
             $items = [];
             foreach ($page as $uid) {
@@ -382,7 +388,8 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
     /**
      * {@inheritDoc}
      *
-     * Reads the message again (size checked first) and returns the attachment part.
+     * Reads the message again (size checked first) and returns the attachment part; the parsed message is reused for
+     * the next attachment of the same message for a short while ({@see ImapParsedMessageMemo}).
      */
     public function open(MailboxSession $session, ProviderMessageId $message, ProviderAttachmentId $attachment, int $maxBytes): FetchedAttachment
     {
@@ -394,10 +401,18 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $index            = (int) $match[1];
         $parser           = $this->parser;
         $max              = $this->maxMessageBytes;
+        $memo             = $this->memo;
+        $mailbox          = $session->mailbox->value;
 
-        $part = $this->run($session, 'get_attachment', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($validity, $uid, $index, $parser, $max): ImapParsedAttachment {
+        $part = $this->run($session, 'get_attachment', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($validity, $uid, $index, $parser, $max, $memo, $mailbox): ImapParsedAttachment {
             if ($connection->examine($account->folder)->uidValidity !== $validity) {
                 throw new MailboxProviderFailure('IMAP message is gone.', MailboxProviderFailure::NOT_FOUND, 404);
+            }
+            // Several attachments of one message: fetched and parsed once (audit ZLD-v2-H-1).
+            $key    = $mailbox . "\0" . $account->accountId() . "\0" . $account->folder . "\0" . $validity . "\0" . $uid;
+            $parsed = $memo->get($key);
+            if ($parsed instanceof ImapParsedMessage) {
+                return $parsed->attachments[$index] ?? throw new MailboxProviderFailure('IMAP attachment is gone.', MailboxProviderFailure::NOT_FOUND, 404);
             }
             $size = $connection->sizes([$uid])[$uid] ?? null;
             if ($size === null) {
@@ -411,6 +426,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
             if (!$parsed->bounded) {
                 throw new MailboxProviderFailure('IMAP message structure exceeds the MIME parser bounds; its attachments are not read.', MailboxProviderFailure::TOO_LARGE, 413);
             }
+            $memo->put($key, $parsed);
             $found = $parsed->attachments[$index] ?? null;
             if (!$found instanceof ImapParsedAttachment) {
                 throw new MailboxProviderFailure('IMAP attachment is gone.', MailboxProviderFailure::NOT_FOUND, 404);
@@ -634,7 +650,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         if ($failure->kind === ImapFailure::AUTH) {
             return new MailboxGrantFailure(GrantFailureReason::Revoked, 'IMAP login refused the mailbox credentials (' . $operation . ').');
         }
-        $transient = $failure->kind === ImapFailure::CONNECT || $failure->kind === ImapFailure::PROTOCOL;
+        $transient = in_array($failure->kind, [ImapFailure::CONNECT, ImapFailure::PROTOCOL, ImapFailure::PARSE_UNAVAILABLE], true);
 
         return new MailboxProviderFailure(
             'IMAP ' . $operation . ' failed (' . $failure->kind . ').',

@@ -74,7 +74,7 @@ final class MailboxConfigurationTest extends TestCase
         self::assertNull($mailboxes['tracking_policy']);
         self::assertNull($mailboxes['signature_provider']);
         self::assertNull($mailboxes['writer_resolver']);
-        self::assertSame(['enabled' => false, 'account_provider' => null, 'allowed_hosts' => [], 'allow_private' => false, 'connect_timeout' => 10, 'read_timeout' => 30, 'operation_timeout' => 120, 'max_parse_bytes' => 10_485_760, 'dns_timeout' => 2.0], $mailboxes['imap']);
+        self::assertSame(['enabled' => false, 'account_provider' => null, 'allowed_hosts' => [], 'allow_private' => false, 'connect_timeout' => 10, 'read_timeout' => 30, 'operation_timeout' => 120, 'max_uids_per_run' => 100_000, 'max_parse_bytes' => 10_485_760, 'parse_isolation' => true, 'parse_timeout' => 10, 'php_binary' => null, 'dns_timeout' => 2.0], $mailboxes['imap']);
         $imap = $this->process(['enabled' => true, 'imap' => ['enabled' => true, 'account_provider' => 'app.imap_accounts', 'allowed_hosts' => ['mail.corp.example']]] + self::PORTS)['imap'];
         self::assertTrue($imap['enabled']);
         self::assertSame(['mail.corp.example'], $imap['allowed_hosts']);
@@ -101,7 +101,9 @@ final class MailboxConfigurationTest extends TestCase
         yield 'imap without mailboxes' => [['imap' => ['enabled' => true, 'account_provider' => 'app.imap_accounts']]];
         yield 'imap without account provider' => [['enabled' => true, 'imap' => ['enabled' => true]] + self::PORTS];
         yield 'imap read timeout' => [['imap' => ['read_timeout' => 0]]];
+        yield 'imap parse timeout' => [['imap' => ['parse_timeout' => 0]]];
         yield 'imap max parse bytes' => [['imap' => ['max_parse_bytes' => 1024]]];
+        yield 'imap max uids per run' => [['imap' => ['max_uids_per_run' => 10]]];
         yield 'imap operation timeout' => [['imap' => ['operation_timeout' => 5]]];
         yield 'imap connect timeout' => [['imap' => ['connect_timeout' => 61]]];
         yield 'gmail sync options' => [['gmail' => ['topic' => 'projects/x/topics/y']]];

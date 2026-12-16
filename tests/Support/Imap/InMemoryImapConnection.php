@@ -9,8 +9,10 @@ use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapConnectionInterface;
 use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapFailure;
 use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapFolderStatus;
 
+use function array_slice;
 use function array_values;
 use function count;
+use function max;
 use function strlen;
 use function strpos;
 use function substr;
@@ -53,17 +55,17 @@ final class InMemoryImapConnection implements ImapConnectionInterface
     /**
      * {@inheritDoc}
      */
-    public function searchSince(DateTimeImmutable $day): array
+    public function searchSince(DateTimeImmutable $day, int $limit = self::MAX_UIDS): array
     {
         $this->server->step('search', 'since ' . $day->format('Y-m-d'));
 
-        return $this->server->uids($this->current(), $day);
+        return array_slice($this->server->uids($this->current(), $day), 0, $limit);
     }
 
     /**
      * {@inheritDoc}
      */
-    public function searchFrom(int $uid): array
+    public function searchFrom(int $uid, int $limit = self::MAX_UIDS): array
     {
         $this->server->step('search', 'from ' . $uid);
         $found = [];
@@ -73,7 +75,18 @@ final class InMemoryImapConnection implements ImapConnectionInterface
             }
         }
 
-        return $found;
+        return array_slice($found, 0, $limit);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function highestUid(): int
+    {
+        $this->server->step('search', 'highest');
+        $all = $this->server->uids($this->current());
+
+        return $all === [] ? 0 : max($all);
     }
 
     /**

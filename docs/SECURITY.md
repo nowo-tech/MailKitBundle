@@ -322,12 +322,49 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   over 256 KB keeps the message out of the library (delivered as oversized, acknowledged, never redelivered).
   Memory (audit ZLD-v): the library keeps about three copies of a part per nesting level, so the nested multiparts
   may add up to the message size plus 1 MB only, a header field may be 16 KB once unfolded, and nothing larger than
-  `imap.max_parse_bytes` (10 MB by default) is parsed.
+  `imap.max_parse_bytes` (10 MB by default, counted after the LF to CRLF conversion, lowered to `memory_limit` / 16
+  with one warning log) is parsed. CPU (audit ZLD-v2, ZLD-v3): the library pays for every word of every display name
+  of every part, so the address fields of all header blocks may hold 4000 "address words" (each line charged 1 plus
+  its commas, spaces and tabs), fields are delimited as the library does (any whitespace continues a line, the name
+  runs to the first colon) and all part headers may take 256 KB; `open()` reuses the parse of a message for its next
+  attachment (30 s, one entry, released at expiry).
+- **Parse isolation** (audit ZLD-v3, `imap.parse_isolation`, on by default): the pre-scan is only a cheap first
+  filter; the library's parse itself runs in a child PHP process with hard limits: `memory_limit` = 10 × the parse cap
+  + 64 MB (audit ZLD-v4-M-1: a message at the cap inside a forwarded message parses), `max_execution_time` and (when
+  present) `prlimit --cpu --as` = `imap.parse_timeout` (10 s), `timeout -s KILL`, and a stop at the wall-clock
+  deadline. The child runs in its own process group (`setsid`) with only `PATH`, `LANG`, `TMPDIR` and (when set)
+  `PHPRC` / `PHP_INI_SCAN_DIR` in its environment; at the deadline the whole group gets `SIGTERM`, then `SIGKILL` after half a second, so no process
+  survives (audit ZLD-v4-L-1). The message and the result go through files in a new private directory (0700, files
+  0600) under the system temporary directory, deleted afterwards (directories left by a killed worker are swept after
+  30 minutes, when a runner is built: only real directories of this user with mode 0700, never a link); the result is plain arrays (no object is unserialised). A timeout, an
+  out-of-memory end or a crash handles the message like an oversized one (headers only from MailKit's own header
+  parser, acknowledged, never redelivered), and every stop is logged with its reason (`parse_time`, `parse_memory`,
+  `parse_crash`). A failure of the machine (exchange files not written, child or wrapper not started, exit 125–127, a
+  binary missing or not a PHP CLI, a result not read back) fails the operation as transient instead (audit
+  ZLD-v4-L-2) and is logged (`parse_unavailable`): the message is retried, never acknowledged. The PHP binary
+  (configured, or found in an absolute `PATH` directory) is checked once when the runner is built, in the child's
+  environment: it must report the `cli` SAPI with mbstring and iconv loaded (what the library's parse needs), so
+  FrankenPHP's or FPM's binary, or a CLI that would miss its extensions, is never used. Under PHP-FPM / CGI, where
+  services are built for every request, this check (a process start) is skipped and `imap.php_binary` is trusted:
+  point it at a CLI with mbstring and iconv. Without
+  `proc_open()` or a PHP CLI binary (`imap.php_binary`), the parse runs in process behind the pre-scan only, and one
+  warning is logged.
 - **Socket reads** (audit ZLD-v): non-blocking reads in 8 KB chunks; the per-read timeout and the operation deadline
-  are checked between reads, a `{N}` literal over the read cap is refused unread, a line without an end is cut, and
-  an operation has a byte budget (twice the cap plus 16 MB).
+  are checked between reads, a line without an end is cut, and an operation has a byte budget (twice the cap plus
+  16 MB). Message sections (audit ZLD-v3) are read by MailKit's own literal-aware reader: only protocol lines are
+  checked for a literal marker (`{N}` at the end of a line, N within the requested size), a literal is read as exactly
+  N bytes into one string (about twice the message in memory, never the library's per-line copies), and literal
+  content is never read as protocol (a message containing `{1e9}` fetches normally); the answer is read by a linear
+  scanner (no regular expression over server text) that goes on across literals instead of re-reading the answer,
+  an answer may hold at most 64 literals and 1 MB of protocol text, and a literal of another message is read and
+  dropped, never kept (audits ZLD-v4-I-1, ZLD-v5-L-1). `UID SEARCH` (audit ZLD-v4-M-2) is read by MailKit's streaming reader in linear time under the
+  deadline and the byte budget, keeping only the `imap.max_uids_per_run` (100 000) lowest UIDs from the cursor, so a
+  huge folder is listed over several runs; a "UID" above 4294967295 is ignored. The library's own commands (folders, sizes, flags, login) split a line in
+  quadratic time outside the deadline, so their lines (and literals, in any form the library reads: mid-line, `{5e6}`,
+  `{N+}`, without a closing brace) are limited to 64 KB (a FLAGS line with many keywords is about 20 KB).
 - **Login failures**: only `NO` / `BAD` to LOGIN / AUTHENTICATE without a response code or with a credential one
-  (`AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED`, `PRIVACYREQUIRED`, `CONTACTADMIN`, `NOPERM`, `ALERT`)
+  (`AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED`, `PRIVACYREQUIRED`, `CONTACTADMIN`, `NOPERM`, `ALERT`,
+  `WEBALERT`)
   pauses the mailbox; timeouts, resets, `BYE` and other codes (`UNAVAILABLE`, `INUSE`, `LIMIT`, `SERVERBUG`…) are
   retried. The XOAUTH2 token is a `#[SensitiveParameter]`. The library's XOAUTH2 code writes server challenges to the PHP error log: MailKit
   uses its own XOAUTH2 exchange, which logs nothing.

@@ -42,8 +42,8 @@ use function strtoupper;
  */
 final readonly class WebklexImapConnector implements ImapConnectorInterface
 {
-    /** Response codes (RFC 5530, RFC 2060 `ALERT`) that are a verdict on the credentials or the account. */
-    public const REFUSAL_CODES = ['AUTHENTICATIONFAILED', 'AUTHORIZATIONFAILED', 'EXPIRED', 'PRIVACYREQUIRED', 'CONTACTADMIN', 'NOPERM', 'ALERT'];
+    /** Response codes (RFC 5530, RFC 2060 `ALERT`, Gmail `WEBALERT`: the user must act) that are a verdict on the credentials or the account. */
+    public const REFUSAL_CODES = ['AUTHENTICATIONFAILED', 'AUTHORIZATIONFAILED', 'EXPIRED', 'PRIVACYREQUIRED', 'CONTACTADMIN', 'NOPERM', 'ALERT', 'WEBALERT'];
 
     /**
      * @param (Closure(ImapEncryption): GuardedImapProtocol)|null $protocols builds the protocol object (tests); null = a

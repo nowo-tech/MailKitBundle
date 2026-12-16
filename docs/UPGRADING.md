@@ -109,7 +109,15 @@ To use them:
 3. List IMAP mailboxes in your directory with `MailboxProvider::Imap` and the single folder `FolderRef::inbox()`.
 4. Optional: `imap.allowed_hosts` / `imap.allow_private` (env-only) for a server on a private network.
 5. Optional: `imap.connect_timeout`, `imap.read_timeout`, `imap.operation_timeout` (120 s for a whole operation), `imap.max_parse_bytes`
-   (10 MB: larger messages keep their headers only; lower it for workers with a small `memory_limit`).
+   (10 MB: larger messages keep their headers only; it is lowered to `memory_limit` / 16 automatically, with a warning
+   log, so give IMAP workers `memory_limit` of at least 16 times it).
+7. The MIME parse runs in a child PHP process (`imap.parse_isolation`, `imap.parse_timeout`): it needs `proc_open()`
+   and a PHP CLI binary. Under FrankenPHP or PHP-FPM set `imap.php_binary` to the CLI (`/usr/local/bin/php`); it is
+   checked once per worker (a CLI with mbstring and iconv, in the child's environment, which keeps `PHPRC` /
+   `PHP_INI_SCAN_DIR`; not under PHP-FPM, where you must set it right), and without one the parse runs in process and
+   a warning is logged. The child gets 10 × `imap.max_parse_bytes` + 64 MB of memory (164 MB by default) and runs in its own
+   process group (`setsid`, `timeout`, `prlimit` are used when present). A listing keeps at most
+   `imap.max_uids_per_run` (100 000) UIDs per run.
 6. Expose the Test connection probe (`ImapConnectionProbeInterface`) to admins only, rate-limited; `SyncedMessage::$rawMime`
    is stored by you, so its retention and erasure are yours.
 

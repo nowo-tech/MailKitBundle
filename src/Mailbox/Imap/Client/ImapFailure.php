@@ -31,6 +31,9 @@ final class ImapFailure extends RuntimeException
     /** The server's name resolves to no address (no connection made). */
     public const HOST_UNRESOLVABLE = 'host_unresolvable';
 
+    /** The isolated MIME parse could not run (disk, child process, PHP binary): not the message's doing. */
+    public const PARSE_UNAVAILABLE = 'parse_unavailable';
+
     /**
      * @param string $kind one of the constants
      */

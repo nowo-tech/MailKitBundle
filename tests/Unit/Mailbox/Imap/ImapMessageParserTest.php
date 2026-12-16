@@ -250,8 +250,8 @@ final class ImapMessageParserTest extends TestCase
         self::assertTrue((new ImapMessageParser(null, 200, null, '-1'))->parse(str_replace("\n", "\r\n", $lf))->bounded, 'CRLF already');
 
         $logger = $this->createMock(LoggerInterface::class);
-        $logger->expects(self::once())->method('warning')->with(self::stringContains('memory_limit'), ['configured' => 10_485_760, 'effective' => 5_592_405]);
-        self::assertSame(5_592_405, (new ImapMessageParser(null, 10_485_760, $logger, '64M'))->effectiveMaxParseBytes);
+        $logger->expects(self::once())->method('warning')->with(self::stringContains('memory_limit'), ['configured' => 10_485_760, 'effective' => 4_194_304]);
+        self::assertSame(4_194_304, (new ImapMessageParser(null, 10_485_760, $logger, '64M'))->effectiveMaxParseBytes);
         self::assertSame(10_485_760, (new ImapMessageParser(null, 10_485_760, null, '1G'))->effectiveMaxParseBytes);
         self::assertSame(10_485_760, (new ImapMessageParser(null, 10_485_760, null, '-1'))->effectiveMaxParseBytes);
         self::assertGreaterThan(0, (new ImapMessageParser())->effectiveMaxParseBytes);

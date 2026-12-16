@@ -263,13 +263,7 @@ class GuardedImapProtocol extends ImapProtocol
         } finally {
             stream_set_blocking($stream, true);
         }
-        if (strlen($this->buffer) === $size) {
-            $literal = $this->buffer;
-            // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
-            $this->buffer = '';
-
-            return $literal;
-        }
+        // A whole-string substr() returns the same string (no copy).
         $literal = substr($this->buffer, 0, $size);
         // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
         $this->buffer = substr($this->buffer, $size);

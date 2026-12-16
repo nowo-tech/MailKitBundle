@@ -58,7 +58,8 @@ final class IsolatedMimeRunnerTest extends TestCase
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/crashes.php'), 'exit 3');
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/garbage.php'), 'no result');
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/silent.php'), 'no result');
-        $this->assertAborted(new IsolatedMimeRunner('', 5, 134_217_728, []), 'could not start');
+        $this->assertAborted(new IsolatedMimeRunner('/nonexistent/php', 5, 134_217_728, []), 'exit 127');
+        $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], null, null, '/nonexistent/dir/null'), 'could not start');
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], null, '/nonexistent-mailkit-dir'), 'could not start');
         // A tiny memory limit: the real parse ends with a fatal error.
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 2_097_152, []), 'exit');

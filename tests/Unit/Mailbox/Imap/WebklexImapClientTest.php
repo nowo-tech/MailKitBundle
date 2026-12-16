@@ -171,6 +171,7 @@ final class WebklexImapClientTest extends TestCase
         $broken->method('fetchSection')->willThrowException(new RuntimeException('x'));
         $this->assertFailure(ImapFailure::PROTOCOL, static fn (): array => (new WebklexImapConnection($broken))->searchFrom(1));
         $this->assertFailure(ImapFailure::PROTOCOL, static fn (): ?string => (new WebklexImapConnection($broken))->fetchRaw(1, 10));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn (): array => (new WebklexImapConnection($broken))->sizes([1]));
         $odd = $this->protocol();
         $odd->method('search')->willReturn(self::response('no list'));
         $odd->method('fetch')->willReturn(self::response('no list'));

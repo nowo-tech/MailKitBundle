@@ -6,7 +6,6 @@ namespace Nowo\MailKitBundle\Mailbox\Imap\Mime;
 
 use Composer\Autoload\ClassLoader;
 use ReflectionClass;
-use ValueError;
 
 use function bin2hex;
 use function chmod;
@@ -62,6 +61,7 @@ final readonly class IsolatedMimeRunner implements ImapMimeRunnerInterface
      * @param list<string>|null $wrapper command prefix (null: `timeout` / `prlimit` when found, see {@see wrapper()})
      * @param string|null $script child entry point (tests; null: the bundle's `bin/mailkit-imap-mime-child.php`)
      * @param string|null $tempDir parent of the private exchange directories (null: the system temporary directory)
+     * @param string $devNull the child's standard input and outputs (tests)
      */
     public function __construct(
         private string $php,
@@ -70,6 +70,7 @@ final readonly class IsolatedMimeRunner implements ImapMimeRunnerInterface
         ?array $wrapper = null,
         ?string $script = null,
         private ?string $tempDir = null,
+        private string $devNull = '/dev/null',
     ) {
         $this->wrapper  = $wrapper ?? self::wrapper($timeout, $memoryLimit);
         $this->script   = $script ?? dirname(__DIR__, 4) . '/bin/mailkit-imap-mime-child.php';
@@ -149,13 +150,9 @@ final readonly class IsolatedMimeRunner implements ImapMimeRunnerInterface
             $input,
             $output,
         ];
-        $null = ['file', '/dev/null', 'w'];
-        try {
-            // Bounded below: polled against the deadline and killed there (plus timeout / prlimit / max_execution_time).
-            $process = @proc_open($command, [0 => ['file', '/dev/null', 'r'], 1 => $null, 2 => $null], $pipes); // @phpstan-ignore frankenphp.classic.noUnlimitedIoTimeout
-        } catch (ValueError) {
-            $process = false;
-        }
+        $null = ['file', $this->devNull, 'w'];
+        // Bounded below: polled against the deadline and killed there (plus timeout / prlimit / max_execution_time).
+        $process = @proc_open($command, [0 => ['file', $this->devNull, 'r'], 1 => $null, 2 => $null], $pipes); // @phpstan-ignore frankenphp.classic.noUnlimitedIoTimeout
         if ($process === false) {
             throw new ImapMimeAborted('The MIME parse could not start.');
         }

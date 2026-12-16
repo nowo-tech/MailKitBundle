@@ -12,14 +12,19 @@ use Webklex\PHPIMAP\Exceptions\ImapServerErrorException;
 use Webklex\PHPIMAP\Exceptions\RuntimeException;
 
 use function base64_encode;
+use function explode;
 use function feof;
 use function fread;
 use function hrtime;
 use function intdiv;
+use function is_numeric;
 use function is_resource;
 use function is_string;
+use function ltrim;
 use function min;
-use function preg_match;
+use function rtrim;
+use function str_contains;
+use function str_ends_with;
 use function str_starts_with;
 use function stream_get_meta_data;
 use function stream_select;
@@ -41,8 +46,8 @@ use const STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
  * - **Deadline**: reads are non-blocking `fread()` calls in small chunks with a wait (`stream_select()`) bounded by the
  *   per-read timeout and an absolute deadline for the whole operation, checked between reads, so a server that drips
  *   bytes cannot hold a worker (audit ZLD-v-L-1).
- * - **Byte limits**: a line (a literal's chunk included) is cut at the literal limit plus 64 KB, a `{N}` literal over
- *   the limit is refused before it is read, and an operation reads at most its byte budget.
+ * - **Byte limits**: a line (a literal's chunk included) is cut at the literal limit plus 64 KB, a literal marker over
+ *   the limit is refused before it is read (in any form the library reads: mid-line, `{5e6}`, `{N+}`), and an operation reads at most its byte budget.
  * - **STARTTLS**: TLS 1.2 or 1.3; bytes the server sent after its `OK` and before the handshake (response injection)
  *   refuse the connection instead of being read later as if they came over TLS.
  * - **XOAUTH2**: nothing is written to the PHP error log (the library logs server challenges); a `NO` / `BAD` answer
@@ -143,7 +148,7 @@ class GuardedImapProtocol extends ImapProtocol
             // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
             $this->buffer = substr($this->buffer, $eol + 1);
         }
-        if (preg_match('/\{(\d{1,19})\}\r?\n\z/', $line, $literal) === 1 && (int) $literal[1] > $this->maxLiteral) {
+        if ($this->literalOverLimit($line)) {
             throw new RuntimeException('literal over the limit');
         }
         // The library documents an array, and passes each line as a string (as here).
@@ -151,6 +156,34 @@ class GuardedImapProtocol extends ImapProtocol
         $response->addResponse($line); // @phpstan-ignore argument.type
 
         return $line;
+    }
+
+    /**
+     * True when the line holds a literal marker the library would read that announces more than the limit. The library
+     * takes any space-separated token starting with `{` (after `(`) whose text up to the first `}` (all but the last
+     * character without one) passes `is_numeric()`: also `{5e6}`, a marker mid-line or followed by spaces. `{N+}`
+     * (LITERAL+) is checked as `{N}`. Tokens inside quoted strings are checked too (stricter than the library).
+     */
+    private function literalOverLimit(string $line): bool
+    {
+        if (!str_contains($line, '{')) {
+            return false;
+        }
+        foreach (explode(' ', rtrim($line)) as $token) {
+            $token = ltrim($token, '(');
+            if (!str_starts_with($token, '{')) {
+                continue;
+            }
+            // As the library reads it: up to the first "}", or (without one) all but the last character.
+            $end  = strpos($token, '}');
+            $size = $end === false ? substr($token, 1, -1) : substr($token, 1, $end - 1);
+            $size = str_ends_with($size, '+') ? substr($size, 0, -1) : $size;
+            if (is_numeric($size) && (float) $size > $this->maxLiteral) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

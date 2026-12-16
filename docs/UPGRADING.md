@@ -109,7 +109,8 @@ To use them:
 3. List IMAP mailboxes in your directory with `MailboxProvider::Imap` and the single folder `FolderRef::inbox()`.
 4. Optional: `imap.allowed_hosts` / `imap.allow_private` (env-only) for a server on a private network.
 5. Optional: `imap.connect_timeout`, `imap.read_timeout`, `imap.operation_timeout` (120 s for a whole operation), `imap.max_parse_bytes`
-   (10 MB: larger messages keep their headers only; lower it for workers with a small `memory_limit`).
+   (10 MB: larger messages keep their headers only; it is lowered to `memory_limit` / 12 automatically, with a warning
+   log, so give IMAP workers `memory_limit` of at least 12 times it).
 6. Expose the Test connection probe (`ImapConnectionProbeInterface`) to admins only, rate-limited; `SyncedMessage::$rawMime`
    is stored by you, so its retention and erasure are yours.
 

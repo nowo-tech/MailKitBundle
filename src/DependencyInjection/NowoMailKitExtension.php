@@ -990,7 +990,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             new Definition(GraphMessageNormalizer::class, [
                 new Definition(MailHtmlSanitizer::class, [RemoteImages::from($mailboxes['html']['remote_images']), $mailboxes['limits']['max_html_bytes']]),
             ]),
-            new Definition(ImapMessageParser::class, [null, $imap['max_parse_bytes']]),
+            new Definition(ImapMessageParser::class, [null, $imap['max_parse_bytes'], $logger]),
             $mailboxes['limits']['max_message_bytes'],
             $imap['connect_timeout'],
             $imap['read_timeout'],

@@ -117,6 +117,32 @@ final class GuardedImapProtocolTest extends TestCase
         $this->protocol->nextLine($response);
     }
 
+    public function testEveryLiteralFormTheLibraryReadsIsChecked(): void
+    {
+        // Audit ZLD-v2-L-2: the library reads a literal from any token "{...}" whose text is numeric, wherever it is.
+        $forms = [
+            'mid-line'       => "* 1 FETCH (BODY[] {101} UID 1)\r\n",
+            'exponent'       => "* 1 FETCH (UID 1 BODY[]<0> {5e6}\r\n",
+            'trailing space' => "* 1 FETCH (UID 1 BODY[]<0> {101} \r\n",
+            'literal plus'   => "* 1 FETCH (UID 1 BODY[]<0> {101+}\r\n",
+            'no brace'       => "* 1 FETCH (UID 1 BODY[]<0> ({1011\r\n",
+        ];
+        foreach ($forms as $name => $line) {
+            $this->protocol->setReadLimits(30, 100, 1_000_000);
+            $this->send($line);
+            try {
+                $this->protocol->nextLine(new Response(0));
+                self::fail($name);
+            } catch (RuntimeException $refused) {
+                self::assertSame('literal over the limit', $refused->getMessage(), $name);
+            }
+        }
+        // Within the limit, and text that only looks like a marker.
+        $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* OK {abc} {} x{999}\r\n");
+        self::assertStringEndsWith("{100}\r\n", $this->protocol->nextLine(new Response(0)));
+        self::assertSame("* OK {abc} {} x{999}\r\n", $this->protocol->nextLine(new Response(0)));
+    }
+
     public function testALineWithoutAnEndIsCut(): void
     {
         $this->protocol->setReadLimits(30, 10, 1_000_000);

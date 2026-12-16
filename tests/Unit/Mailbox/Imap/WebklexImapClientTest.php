@@ -75,7 +75,7 @@ final class WebklexImapClientTest extends TestCase
         $this->assertFailure(ImapFailure::AUTH, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): GuardedImapProtocol => $token))->connect($endpoint, 'u', 't', ImapAuthMode::XOAuth2));
 
         // A credential response code (or an alert) is a refusal too.
-        foreach (['NO [ALERT] Application-specific password required ', 'NO [EXPIRED] Password expired ', 'no [authorizationfailed] Not allowed '] as $status) {
+        foreach (['NO [WEBALERT https://accounts.example.com/continue] Web login required ', 'NO [ALERT] Application-specific password required ', 'NO [EXPIRED] Password expired ', 'no [authorizationfailed] Not allowed '] as $status) {
             $denied = $this->protocol(true);
             $denied->method('connect')->willReturn(true);
             $denied->method('login')->willThrowException(new ImapServerErrorException($status));

@@ -7,8 +7,11 @@ namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
 use Nowo\MailKitBundle\Tests\Support\ImapMessages;
 use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
 use RuntimeException;
 
+use function array_fill;
+use function implode;
 use function mb_check_encoding;
 use function str_repeat;
 use function str_replace;
@@ -209,5 +212,59 @@ final class ImapMessageParserTest extends TestCase
 
         // A part without an empty line but with few lines: its lines are all header (as the library reads it).
         self::assertTrue(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\nX-No-Blank: 1\r\n--b--\r\n"));
+    }
+
+    public function testAddressesAndPartHeadersHaveAMessageBudget(): void
+    {
+        // Audit ZLD-v2-H-1: the library decodes every address of every part; each field alone stays under 16 KB.
+        $field = 'To: ' . implode(', ', array_fill(0, 600, 'a@example.org')) . "\r\n";
+        self::assertLessThan(ImapMessageParser::MAX_HEADER_FIELD_BYTES, strlen($field));
+        $part = "--b\r\nContent-Type: text/plain\r\n" . $field . "\r\nx\r\n";
+        $raw  = "Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" . str_repeat($part, 4) . "--b--\r\n";
+        self::assertFalse(ImapMessageParser::mimeBounded($raw), '4 x 600 addresses > MAX_MIME_ADDRESSES');
+        self::assertTrue(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" . str_repeat($part, 3) . "--b--\r\n"));
+        // Folded continuation lines of an address field count; other fields do not.
+        $list = implode(",\r\n ", array_fill(0, 700, 'a@b.c')) . "\r\n";
+        self::assertFalse(ImapMessageParser::mimeBounded(str_repeat('Reply-To: ' . $list, 3) . "\r\nbody\r\n"));
+        self::assertTrue(ImapMessageParser::mimeBounded(str_repeat('X-List: ' . $list, 3) . "\r\nbody\r\n"));
+
+        // All part headers together: 60 parts x 5 KB of headers > MAX_PART_HEADERS_TOTAL_BYTES.
+        $wide = "--b\r\nContent-Type: text/plain\r\nX-Pad: " . str_repeat('p', 5000) . "\r\n\r\nx\r\n";
+        self::assertFalse(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" . str_repeat($wide, 60) . "--b--\r\n"));
+        self::assertTrue(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" . str_repeat($wide, 40) . "--b--\r\n"));
+    }
+
+    public function testTheParseCapCountsTheCrlfConversionAndTheMemoryLimit(): void
+    {
+        // Audit ZLD-v2-L-1: 60 LF-only lines of 2 bytes are 120 bytes, 180 once converted.
+        $lf = "Subject: s\n\n" . str_repeat("x\n", 60);
+        self::assertTrue((new ImapMessageParser(null, 200, null, '-1'))->parse($lf)->bounded);
+        self::assertFalse((new ImapMessageParser(null, 190, null, '-1'))->parse($lf)->bounded, '132 bytes, 194 once converted');
+        self::assertTrue((new ImapMessageParser(null, 200, null, '-1'))->parse(str_replace("\n", "\r\n", $lf))->bounded, 'CRLF already');
+
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::once())->method('warning')->with(self::stringContains('memory_limit'), ['configured' => 10_485_760, 'effective' => 5_592_405]);
+        self::assertSame(5_592_405, (new ImapMessageParser(null, 10_485_760, $logger, '64M'))->effectiveMaxParseBytes);
+        self::assertSame(10_485_760, (new ImapMessageParser(null, 10_485_760, null, '1G'))->effectiveMaxParseBytes);
+        self::assertSame(10_485_760, (new ImapMessageParser(null, 10_485_760, null, '-1'))->effectiveMaxParseBytes);
+        self::assertGreaterThan(0, (new ImapMessageParser())->effectiveMaxParseBytes);
+        self::assertSame(1024, ImapMessageParser::bytes('1k'));
+        self::assertSame(3 * 1_073_741_824, ImapMessageParser::bytes(' 3G '));
+        self::assertSame(512, ImapMessageParser::bytes('512'));
+        self::assertSame(0, ImapMessageParser::bytes('-1'));
+        self::assertSame(0, ImapMessageParser::bytes('lots'));
+    }
+
+    public function testAnInjectedMimeParserIsAlsoBehindThePreScan(): void
+    {
+        // Audit ZLD-v2-I-1.
+        $called = false;
+        $parser = new ImapMessageParser(static function (string $raw) use (&$called): never {
+            $called = true;
+
+            throw new RuntimeException('not reached');
+        });
+        self::assertFalse($parser->parse(ImapMessages::crafted())->bounded);
+        self::assertFalse($called);
     }
 }

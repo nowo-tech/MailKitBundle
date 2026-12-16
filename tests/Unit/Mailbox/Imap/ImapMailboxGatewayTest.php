@@ -386,6 +386,23 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertSame('get_attachment', $this->ports->calls[0]->operation);
     }
 
+    public function testAttachmentsOfOneMessageAreParsedOnce(): void
+    {
+        // Audit ZLD-v2-H-1: the second attachment reuses the parse (the login and folder check still run).
+        $uid = $this->server->deliver('INBOX', ImapMessages::rich());
+        $id  = ImapMailboxGateway::messageId(1, $uid);
+        $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-1'), 1000)->close();
+        $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-0'), 100_000)->close();
+        try {
+            $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-9'), 1000);
+            self::fail('No such part.');
+        } catch (MailboxProviderFailure $failure) {
+            self::assertSame(MailboxProviderFailure::NOT_FOUND, $failure->reason);
+        }
+        self::assertCount(1, array_filter($this->server->log, static fn (string $line): bool => $line === 'fetch ' . $uid));
+        self::assertCount(3, array_filter($this->server->log, static fn (string $line): bool => $line === 'examine INBOX'));
+    }
+
     public function testOpenFailures(): void
     {
         $uid   = $this->server->deliver('INBOX', ImapMessages::rich());

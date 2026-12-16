@@ -322,12 +322,17 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   over 256 KB keeps the message out of the library (delivered as oversized, acknowledged, never redelivered).
   Memory (audit ZLD-v): the library keeps about three copies of a part per nesting level, so the nested multiparts
   may add up to the message size plus 1 MB only, a header field may be 16 KB once unfolded, and nothing larger than
-  `imap.max_parse_bytes` (10 MB by default) is parsed.
+  `imap.max_parse_bytes` (10 MB by default, counted after the LF to CRLF conversion, lowered to `memory_limit` / 12
+  with one warning log) is parsed. CPU (audit ZLD-v2): the library decodes every address of every part, so all
+  address fields together may hold 2000 addresses and all part headers 256 KB; `open()` reuses the parse of a message
+  for its next attachment (30 s, one entry).
 - **Socket reads** (audit ZLD-v): non-blocking reads in 8 KB chunks; the per-read timeout and the operation deadline
-  are checked between reads, a `{N}` literal over the read cap is refused unread, a line without an end is cut, and
+  are checked between reads, a literal over the read cap is refused unread (every marker the library would read:
+  mid-line, `{5e6}`, `{N+}`, without a closing brace), a line without an end is cut, and
   an operation has a byte budget (twice the cap plus 16 MB).
 - **Login failures**: only `NO` / `BAD` to LOGIN / AUTHENTICATE without a response code or with a credential one
-  (`AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED`, `PRIVACYREQUIRED`, `CONTACTADMIN`, `NOPERM`, `ALERT`)
+  (`AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED`, `PRIVACYREQUIRED`, `CONTACTADMIN`, `NOPERM`, `ALERT`,
+  `WEBALERT`)
   pauses the mailbox; timeouts, resets, `BYE` and other codes (`UNAVAILABLE`, `INUSE`, `LIMIT`, `SERVERBUG`…) are
   retried. The XOAUTH2 token is a `#[SensitiveParameter]`. The library's XOAUTH2 code writes server challenges to the PHP error log: MailKit
   uses its own XOAUTH2 exchange, which logs nothing.

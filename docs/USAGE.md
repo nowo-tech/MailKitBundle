@@ -1681,12 +1681,14 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
 - A message whose MIME structure is over the parser's bounds (larger than `imap.max_parse_bytes`, more than 100
   header lines in a part or a part without an empty line, part headers over 64 KB, a header field over 16 KB once
   unfolded, more than 500 parts, nesting deeper than 8, nested multiparts adding up to more than the message plus
-  1 MB, a top-level header over 256 KB) is never handed to the MIME library: it is delivered like an oversized message (headers only, no raw source) and
+  1 MB, a top-level header over 256 KB, part headers over 256 KB in all, more than 2000 addresses in the address
+  fields of all header blocks) is never handed to the MIME library: it is delivered like an oversized message (headers only, no raw source) and
   acknowledged, so it is not redelivered.
 - `SyncedMessage::$rawMime` carries the exact bytes of the message (null when oversized). Bodies are sanitised like
   every other provider; attachments are listed from the parts (the message is parsed once per sync) and
   `MailboxAttachmentReaderInterface::open()` re-reads and re-parses the message (within the same bounds) to return one
-  of them.
+  of them; the parsed message is reused for the next attachment of the same message for 30 seconds (one entry per
+  worker).
 - **`rawMime` is personal data you store**: MailKit keeps no copy (it only passes it to your sink), so its retention
   and its erasure are yours. MailKit's erasure paths (`forgetAddress()`, the UserKit eraser, `disconnect()`) only clear
   MailKit's own tables; delete or anonymise the stored source together with the rest of the synced message.
@@ -1696,7 +1698,7 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
   1.3; any byte the server sends after its `OK` and before the handshake refuses the connection.
 - Deadlines: `imap.connect_timeout`, `imap.read_timeout` per read and `imap.operation_timeout` for a whole operation
   (a server that keeps a read alive with a trickle of bytes is cut off between two reads and the operation is retried).
-  A literal announced larger than the cap plus one byte is refused before it is read, a line without an end is cut,
+  A literal announced larger than the cap plus one byte (in any form the library reads) is refused before it is read, a line without an end is cut,
   and one operation reads at most twice the cap plus 16 MB.
 - Acknowledgement: after the sink, `SELECT`, `\Seen`, then `UID MOVE` to the processed folder (servers without MOVE:
   `UID COPY`, `\Deleted`, `UID EXPUNGE` of that UID only). A message already moved (a retry, another worker) is

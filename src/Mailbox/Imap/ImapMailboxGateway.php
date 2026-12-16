@@ -131,6 +131,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         private int $readTimeout = 30,
         private ?LoggerInterface $logger = null,
         private int $operationTimeout = 120,
+        private ImapParsedMessageMemo $memo = new ImapParsedMessageMemo(),
     ) {
     }
 
@@ -382,7 +383,8 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
     /**
      * {@inheritDoc}
      *
-     * Reads the message again (size checked first) and returns the attachment part.
+     * Reads the message again (size checked first) and returns the attachment part; the parsed message is reused for
+     * the next attachment of the same message for a short while ({@see ImapParsedMessageMemo}).
      */
     public function open(MailboxSession $session, ProviderMessageId $message, ProviderAttachmentId $attachment, int $maxBytes): FetchedAttachment
     {
@@ -394,10 +396,18 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $index            = (int) $match[1];
         $parser           = $this->parser;
         $max              = $this->maxMessageBytes;
+        $memo             = $this->memo;
+        $mailbox          = $session->mailbox->value;
 
-        $part = $this->run($session, 'get_attachment', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($validity, $uid, $index, $parser, $max): ImapParsedAttachment {
+        $part = $this->run($session, 'get_attachment', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($validity, $uid, $index, $parser, $max, $memo, $mailbox): ImapParsedAttachment {
             if ($connection->examine($account->folder)->uidValidity !== $validity) {
                 throw new MailboxProviderFailure('IMAP message is gone.', MailboxProviderFailure::NOT_FOUND, 404);
+            }
+            // Several attachments of one message: fetched and parsed once (audit ZLD-v2-H-1).
+            $key    = $mailbox . "\0" . $account->accountId() . "\0" . $account->folder . "\0" . $validity . "\0" . $uid;
+            $parsed = $memo->get($key);
+            if ($parsed instanceof ImapParsedMessage) {
+                return $parsed->attachments[$index] ?? throw new MailboxProviderFailure('IMAP attachment is gone.', MailboxProviderFailure::NOT_FOUND, 404);
             }
             $size = $connection->sizes([$uid])[$uid] ?? null;
             if ($size === null) {
@@ -411,6 +421,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
             if (!$parsed->bounded) {
                 throw new MailboxProviderFailure('IMAP message structure exceeds the MIME parser bounds; its attachments are not read.', MailboxProviderFailure::TOO_LARGE, 413);
             }
+            $memo->put($key, $parsed);
             $found = $parsed->attachments[$index] ?? null;
             if (!$found instanceof ImapParsedAttachment) {
                 throw new MailboxProviderFailure('IMAP attachment is gone.', MailboxProviderFailure::NOT_FOUND, 404);

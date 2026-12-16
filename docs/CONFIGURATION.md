@@ -433,6 +433,9 @@ nowo_mail_kit:
             read_timeout: 30
             operation_timeout: 120
             max_parse_bytes: 10485760
+            parse_isolation: true
+            parse_timeout: 10
+            php_binary: null
             dns_timeout: 2.0
 ```
 
@@ -494,7 +497,10 @@ nowo_mail_kit:
 | `imap.allow_private` | `false` | **Env-only**. Accept any server on a private / loopback / link-local address (development only). Cloud metadata stays refused. |
 | `imap.connect_timeout` | `10` | Seconds to open the TCP and TLS connection (1..60). |
 | `imap.read_timeout` | `30` | Seconds of silence tolerated on every later read (1..300). |
-| `imap.max_parse_bytes` | `10485760` | Largest message given to the MIME parser (64 KB..64 MB), counted after the LF to CRLF conversion; a larger one is delivered with its headers only, like an oversized one, and acknowledged. Bounds the parser's memory: keep `memory_limit` at least 12 times this value; when it is lower, the cap is lowered to `memory_limit` / 12 (logged once per worker). |
+| `imap.max_parse_bytes` | `10485760` | Largest message given to the MIME parser (64 KB..64 MB), counted after the LF to CRLF conversion; a larger one is delivered with its headers only, like an oversized one, and acknowledged. Keep the worker's `memory_limit` at least 16 times this value; when it is lower, the cap is lowered to `memory_limit` / 16 (logged once per worker). The isolated parse gets `memory_limit` = 4 × this + 64 MB. |
+| `imap.parse_isolation` | `true` | Run the MIME parse of each message in a child PHP process with hard CPU-time and memory limits (needs `proc_open()` and a PHP CLI binary; otherwise in process, with one warning). A parse over its limits keeps the message's headers only. |
+| `imap.parse_timeout` | `10` | Seconds of CPU time (and wall clock) of one isolated parse (1..120). |
+| `imap.php_binary` | `null` | PHP CLI binary of the isolated parse (null: this binary under the CLI, else `php` on the `PATH`; set it under FrankenPHP or PHP-FPM). |
 | `imap.operation_timeout` | `120` | Seconds one operation (connect, login, commands, reads) may take in all (10..900); then it fails and is retried. Cuts off a server that keeps a read alive with a trickle of bytes. |
 | `imap.dns_timeout` | `2.0` | Deadline of the server name lookup, in seconds. |
 

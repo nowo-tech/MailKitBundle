@@ -26,6 +26,8 @@ final class ImapParsedMessageMemoTest extends TestCase
         self::assertNull($memo->get('b'));
         $now = ImapParsedMessageMemo::TTL_SECONDS * 1_000_000_000;
         self::assertNull($memo->get('a'), 'expired');
+        $now = 0;
+        self::assertNull($memo->get('a'), 'released at expiry, not only hidden');
         $memo->put('b', $message);
         self::assertNull($memo->get('a'), 'replaced');
         $clock = new ImapParsedMessageMemo();

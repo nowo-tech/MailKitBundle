@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap;
 
 use Nowo\MailKitBundle\Mailbox\Imap\Client\GuardedImapProtocol;
+use Nowo\MailKitBundle\Tests\Support\Imap\ScriptedImapProtocol;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 use SensitiveParameter;
@@ -16,14 +17,20 @@ use Webklex\PHPIMAP\Exceptions\RuntimeException;
 
 use function base64_encode;
 use function fclose;
+use function fopen;
 use function fwrite;
 use function hrtime;
 use function is_array;
+use function memory_get_peak_usage;
+use function memory_get_usage;
+use function memory_reset_peak_usage;
+use function rewind;
 use function str_repeat;
 use function stream_get_contents;
 use function stream_set_blocking;
 use function stream_socket_pair;
 use function stream_socket_shutdown;
+use function strlen;
 
 use const STREAM_IPPROTO_IP;
 use const STREAM_PF_UNIX;
@@ -141,6 +148,88 @@ final class GuardedImapProtocolTest extends TestCase
         $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* OK {abc} {} x{999}\r\n");
         self::assertStringEndsWith("{100}\r\n", $this->protocol->nextLine(new Response(0)));
         self::assertSame("* OK {abc} {} x{999}\r\n", $this->protocol->nextLine(new Response(0)));
+    }
+
+    public function testSectionsAreReadByTheLiteralAwareReader(): void
+    {
+        // Audit ZLD-v3: a body that contains literal markers is data, never checked as protocol.
+        $body = "Subject: {1e9} and {99999999}\r\n\r\nline {5000000}\r\n{4}\r\n";
+        $this->send("+ go ahead\r\n* OK still here\r\n* 2 FETCH (FLAGS (\\Seen))\r\n* 4 FETCH (UID 8 BODY[]<0> {3}\r\nxyz)\r\n* 3 FETCH (UID 7 BODY[]<0> {" . strlen($body) . "}\r\n" . $body . ")\r\nTAG1 OK FETCH completed\r\n");
+        self::assertSame($body, $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.1001>', 1000));
+        self::assertStringStartsWith('TAG1 UID FETCH 7 (UID BODY.PEEK[]<0.1001>)', $this->received());
+
+        $this->send("* 3 FETCH (BODY[HEADER]<0> \"Subject: \\\"q\\\"\" UID 7)\r\nTAG2 OK\r\n");
+        self::assertSame('Subject: "q"', $this->protocol->fetchSection(7, 'BODY.PEEK[HEADER]<0.100>', 100));
+        $this->send("* 3 FETCH (UID 7 BODY[]<0> NIL)\r\nTAG3 OK\r\n");
+        self::assertNull($this->protocol->fetchSection(7, 'BODY.PEEK[]<0.100>', 100), 'gone');
+        $this->send("TAG4 NO [EXPUNGEISSUED] Some messages were expunged\r\n");
+        try {
+            $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.100>', 100);
+            self::fail('NO is an error.');
+        } catch (ImapServerErrorException $error) {
+            self::assertStringStartsWith('NO', $error->getMessage());
+        }
+    }
+
+    public function testAMarkerAfterALiteralIsAProtocolLine(): void
+    {
+        // Audit ZLD-v3-L-2: a literal ending mid-line, then a marker over the limit.
+        $this->send("* 3 FETCH (UID 7 BODY[]<0> {3}\r\nabc{5000000}\r\n");
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('literal over the limit');
+        $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.1001>', 1000);
+    }
+
+    public function testALiteralOverTheRequestedSizeIsRefused(): void
+    {
+        $this->send("* 3 FETCH (UID 7 BODY[]<0> {101}\r\n");
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('literal over the limit');
+        $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.101>', 100);
+    }
+
+    public function testALiteralCutByTheServer(): void
+    {
+        $this->send("* 3 FETCH (UID 7 BODY[]<0> {10}\r\nabc");
+        self::assertNotNull($this->server);
+        stream_socket_shutdown($this->server, STREAM_SHUT_WR);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('connection closed in a literal');
+        $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.100>', 100);
+    }
+
+    public function testALargeSectionIsHeldAboutTwice(): void
+    {
+        // A 4 MB section: the library's line-by-line response kept tens of copies; the reader about two.
+        $size   = 4_194_304;
+        $answer = fopen('php://temp/maxmemory:0', 'w+');
+        self::assertIsResource($answer);
+        fwrite($answer, '* 1 FETCH (UID 9 BODY[]<0> {' . $size . "}\r\n");
+        for ($i = 0; $i < 4096; ++$i) {
+            fwrite($answer, str_repeat("\r\n", 512));
+        }
+        fwrite($answer, ")\r\nTAG1 OK\r\n");
+        rewind($answer);
+        $protocol = new ScriptedImapProtocol($answer);
+        $protocol->setReadLimits(30, $size, 2 * $size + 16_777_216);
+        memory_reset_peak_usage();
+        $base    = memory_get_usage();
+        $section = $protocol->fetchSection(9, 'BODY.PEEK[]<0.' . $size . '>', $size);
+        self::assertSame($size, strlen((string) $section));
+        self::assertLessThan(3 * $size, memory_get_peak_usage() - $base);
+        $protocol->stream = false;
+        fclose($answer);
+    }
+
+    public function testNotConnectedForASection(): void
+    {
+        $memory = fopen('php://memory', 'r');
+        self::assertIsResource($memory);
+        $protocol         = new ScriptedImapProtocol($memory);
+        $protocol->stream = false;
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('not connected');
+        $protocol->fetchSection(1, 'BODY.PEEK[]<0.10>', 10);
     }
 
     public function testALineWithoutAnEndIsCut(): void

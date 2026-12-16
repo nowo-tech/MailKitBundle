@@ -4,7 +4,10 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Imap;
 
-use Closure;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeAborted;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeResult;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeRunnerInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\InProcessMimeRunner;
 use Psr\Log\LoggerInterface;
 use Stringable;
 use Throwable;
@@ -95,16 +98,18 @@ final readonly class ImapMessageParser
     public const DEFAULT_MAX_PARSE_BYTES = 10_485_760;
 
     /**
-     * Most addresses in the address fields of all header blocks (audit ZLD-v2-H-1: the library decodes every address
-     * of every part, about 0.3 ms each). Counted conservatively: one per field plus, per line, its commas or `@` signs.
+     * Most "address words" in the address fields of all header blocks (audit ZLD-v2-H-1, ZLD-v3-H-1): the library
+     * splits every address list and matches every address with a pattern whose cost grows with each space-separated
+     * word of the display name (about 0.3 ms each). Every line of an address field is charged 1 plus its commas,
+     * spaces and tabs.
      */
-    public const MAX_MIME_ADDRESSES = 2000;
+    public const MAX_ADDRESS_WORDS = 4000;
 
     /** Most bytes of all part header blocks together (the top-level header has its own bound). */
     public const MAX_PART_HEADERS_TOTAL_BYTES = 262_144;
 
     /** The parse cap is lowered to `memory_limit` divided by this (the library holds several copies of a message). */
-    public const MEMORY_LIMIT_DIVISOR = 12;
+    public const MEMORY_LIMIT_DIVISOR = 16;
 
     /** Header fields the library decodes as address lists (names lower-cased, `-` read as `_`). */
     private const ADDRESS_FIELDS = ['from', 'to', 'cc', 'bcc', 'reply_to', 'sender', 'return_path', 'envelope_from', 'envelope_to', 'delivered_to'];
@@ -116,7 +121,9 @@ final readonly class ImapMessageParser
     public int $effectiveMaxParseBytes;
 
     /**
-     * @param (Closure(string): Message)|null $mime MIME parser of a whole message (default: the library's offline parser)
+     * @param ImapMimeRunnerInterface|null $runner runs the library's MIME parse (default: in this process; the bundle
+     *                                             wires {@see Mime\IsolatedMimeRunner}, a child process with CPU and
+     *                                             memory limits, unless `imap.parse_isolation` is off)
      * @param int $maxParseBytes largest message given to the MIME parser (`imap.max_parse_bytes`, counted after the
      *                           library's LF to CRLF conversion); a larger one keeps its headers only and is flagged
      *                           unbounded. Lowered to `memory_limit` / {@see MEMORY_LIMIT_DIVISOR} (logged once, when
@@ -124,7 +131,7 @@ final readonly class ImapMessageParser
      * @param string|null $memoryLimit the `memory_limit` setting (null: read from the PHP configuration)
      */
     public function __construct(
-        private ?Closure $mime = null,
+        private ?ImapMimeRunnerInterface $runner = null,
         int $maxParseBytes = self::DEFAULT_MAX_PARSE_BYTES,
         ?LoggerInterface $logger = null,
         ?string $memoryLimit = null,
@@ -173,24 +180,42 @@ final readonly class ImapMessageParser
         }
 
         try {
-            // A malformed Date header must not cost the body: the library falls back instead of throwing.
-            $message     = $this->mime instanceof Closure ? ($this->mime)($raw) : Message::fromString($raw, Config::make(['options' => ['fallback_date' => '1970-01-01 00:00:00']]));
-            $text        = $message->hasTextBody() ? $message->getTextBody() : null;
-            $html        = $message->hasHTMLBody() ? $message->getHTMLBody() : null;
-            $attachments = [];
-            foreach ($message->getAttachments() as $attachment) {
-                if (count($attachments) >= self::MAX_ATTACHMENTS) {
-                    break;
-                }
-                if ($attachment instanceof Attachment) {
-                    $attachments[] = $this->attachment($attachment);
-                }
-            }
-        } catch (Throwable) {
+            $result = ($this->runner ?? new InProcessMimeRunner())->run($raw);
+        } catch (ImapMimeAborted) {
+            // Over the CPU time or memory of the isolated parse, or it crashed: like an oversized message.
+            return new ImapParsedMessage($headers, null, null, [], false);
+        }
+        if (!$result instanceof ImapMimeResult) {
+            // The library could not read the body: the message keeps its headers and raw source.
             return new ImapParsedMessage($headers, null, null, []);
         }
 
-        return new ImapParsedMessage($headers, self::utf8($text), self::utf8($html), $attachments);
+        return new ImapParsedMessage($headers, $result->text, $result->html, $result->attachments);
+    }
+
+    /**
+     * The library's MIME parse of a whole message (what a runner executes, in this process or a child): bodies as
+     * valid UTF-8 and at most {@see MAX_ATTACHMENTS} attachments.
+     *
+     * @throws Throwable the library could not read the message
+     */
+    public static function library(string $raw): ImapMimeResult
+    {
+        // A malformed Date header must not cost the body: the library falls back instead of throwing.
+        $message     = Message::fromString($raw, Config::make(['options' => ['fallback_date' => '1970-01-01 00:00:00']]));
+        $text        = $message->hasTextBody() ? $message->getTextBody() : null;
+        $html        = $message->hasHTMLBody() ? $message->getHTMLBody() : null;
+        $attachments = [];
+        foreach ($message->getAttachments() as $attachment) {
+            if (count($attachments) >= self::MAX_ATTACHMENTS) {
+                break;
+            }
+            if ($attachment instanceof Attachment) {
+                $attachments[] = self::attachment($attachment);
+            }
+        }
+
+        return new ImapMimeResult(self::utf8($text), self::utf8($html), $attachments);
     }
 
     /**
@@ -205,7 +230,7 @@ final readonly class ImapMessageParser
         $blob   = str_contains($raw, "\r\n") ? $raw : str_replace("\n", "\r\n", $raw);
         $header = strpos($blob, "\r\n\r\n");
         $header = $header === false ? 0 : $header;
-        $budget = [0, strlen($blob) + self::MIME_NESTED_SLACK, self::MAX_PART_HEADERS_TOTAL_BYTES, self::MAX_MIME_ADDRESSES];
+        $budget = [0, strlen($blob) + self::MIME_NESTED_SLACK, self::MAX_PART_HEADERS_TOTAL_BYTES, self::MAX_ADDRESS_WORDS];
         if ($header > self::MAX_MIME_HEADER_BYTES || !self::fieldsBounded($blob, 0, $header, $budget)) {
             return false;
         }
@@ -348,7 +373,7 @@ final readonly class ImapMessageParser
         return ['address' => $address, 'name' => $name];
     }
 
-    private function attachment(Attachment $attachment): ImapParsedAttachment
+    private static function attachment(Attachment $attachment): ImapParsedAttachment
     {
         $type        = strtolower(trim((string) $attachment->getContentType()));
         $type        = trim(explode(';', $type)[0]);
@@ -449,10 +474,11 @@ final readonly class ImapMessageParser
     /**
      * True when no unfolded header field of `[$start, $end)` (a line and its continuation lines) is longer than
      * {@see MAX_HEADER_FIELD_BYTES} (the library splits and decodes each field) and the address fields keep the
-     * message within {@see MAX_MIME_ADDRESSES}. Every block given here ends at a line break (or is empty), so no search
-     * runs past it.
+     * message within {@see MAX_ADDRESS_WORDS}. Every block given here ends at a line break (or is empty), so no search
+     * runs past it. Fields are delimited as the library does: a line starting with any whitespace (space, tab, `\v`,
+     * `\f`, `\r`, `\n`) continues the previous one, and the name runs up to the first colon wherever it is.
      *
-     * @param array{0: int, 1: int, 2: int, 3: int} $budget parts seen so far, nested segment bytes left, part header bytes left, addresses left
+     * @param array{0: int, 1: int, 2: int, 3: int} $budget parts seen so far, nested segment bytes left, part header bytes left, address words left
      */
     private static function fieldsBounded(string $blob, int $start, int $end, array &$budget): bool
     {
@@ -462,17 +488,20 @@ final readonly class ImapMessageParser
             $eol    = strpos($blob, "\r\n", $start);
             $stop   = $eol === false || $eol > $end ? $end : $eol;
             $length = $stop - $start;
-            if ($length > 0 && ($blob[$start] === ' ' || $blob[$start] === "\t")) {
+            if ($length > self::MAX_HEADER_FIELD_BYTES) {
+                return false;
+            }
+            if ($length > 0 && str_contains(" \t\x0B\f\r\n", $blob[$start])) {
                 $field += $length;
             } else {
                 $field   = $length;
-                $colon   = strpos(substr($blob, $start, min($length, 64)), ':');
-                $name    = $colon === false ? '' : str_replace(['-', ' '], '_', strtolower(trim(substr($blob, $start, $colon))));
+                $line    = substr($blob, $start, $length);
+                $colon   = strpos($line, ':');
+                $name    = $colon === false || $colon === 0 ? '' : str_replace('-', '_', strtolower(trim(substr($line, 0, $colon))));
                 $address = in_array($name, self::ADDRESS_FIELDS, true);
-                $budget[3] -= $address ? 1 : 0;
             }
             if ($address && $length > 0) {
-                $budget[3] -= max(substr_count($blob, ',', $start, $length), substr_count($blob, '@', $start, $length));
+                $budget[3] -= 1 + substr_count($blob, ',', $start, $length) + substr_count($blob, ' ', $start, $length) + substr_count($blob, "\t", $start, $length);
             }
             if ($field > self::MAX_HEADER_FIELD_BYTES || $budget[3] < 0) {
                 return false;

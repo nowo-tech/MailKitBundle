@@ -5,12 +5,18 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap;
 
 use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapParsedAttachment;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeAborted;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeResult;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeRunnerInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\InProcessMimeRunner;
 use Nowo\MailKitBundle\Tests\Support\ImapMessages;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 
 use function array_fill;
+use function bin2hex;
 use function implode;
 use function mb_check_encoding;
 use function str_repeat;
@@ -53,7 +59,8 @@ final class ImapMessageParserTest extends TestCase
         self::assertSame(['subject' => ['only headers']], $noBody->headers);
         self::assertNull($noBody->html);
 
-        $broken = (new ImapMessageParser(static fn (string $raw): never => throw new RuntimeException('unparsable')))->parse("Subject: kept\r\n\r\nbody");
+        $broken = (new ImapMessageParser(new InProcessMimeRunner(static fn (string $raw): never => throw new RuntimeException('unparsable'))))->parse("Subject: kept\r\n\r\nbody");
+        self::assertTrue($broken->bounded, 'unreadable, not aborted: the raw source is kept');
         self::assertSame('kept', $broken->header('subject'));
         self::assertNull($broken->text, 'a body the MIME parser rejects is dropped, the headers are kept');
 
@@ -221,7 +228,7 @@ final class ImapMessageParserTest extends TestCase
         self::assertLessThan(ImapMessageParser::MAX_HEADER_FIELD_BYTES, strlen($field));
         $part = "--b\r\nContent-Type: text/plain\r\n" . $field . "\r\nx\r\n";
         $raw  = "Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" . str_repeat($part, 4) . "--b--\r\n";
-        self::assertFalse(ImapMessageParser::mimeBounded($raw), '4 x 600 addresses > MAX_MIME_ADDRESSES');
+        self::assertFalse(ImapMessageParser::mimeBounded($raw), '4 x 1201 address words > MAX_ADDRESS_WORDS');
         self::assertTrue(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n" . str_repeat($part, 3) . "--b--\r\n"));
         // Folded continuation lines of an address field count; other fields do not.
         $list = implode(",\r\n ", array_fill(0, 700, 'a@b.c')) . "\r\n";
@@ -255,16 +262,61 @@ final class ImapMessageParserTest extends TestCase
         self::assertSame(0, ImapMessageParser::bytes('lots'));
     }
 
-    public function testAnInjectedMimeParserIsAlsoBehindThePreScan(): void
+    public function testTheRunnerIsBehindThePreScanAndItsAbortIsHeadersOnly(): void
     {
-        // Audit ZLD-v2-I-1.
-        $called = false;
-        $parser = new ImapMessageParser(static function (string $raw) use (&$called): never {
-            $called = true;
+        // Audit ZLD-v2-I-1 / ZLD-v3-H-1, with a fake child runner: success, could not read, stopped (time, memory, crash).
+        $runner = new class implements ImapMimeRunnerInterface {
+            /** @var list<string> */
+            public array $seen = [];
 
-            throw new RuntimeException('not reached');
-        });
+            public ?ImapMimeResult $answer = null;
+
+            public bool $abort = false;
+
+            public function run(string $raw): ?ImapMimeResult
+            {
+                $this->seen[] = $raw;
+                if ($this->abort) {
+                    throw new ImapMimeAborted('The MIME parse exceeded its time.');
+                }
+
+                return $this->answer;
+            }
+        };
+        $parser = new ImapMessageParser($runner);
         self::assertFalse($parser->parse(ImapMessages::crafted())->bounded);
-        self::assertFalse($called);
+        self::assertSame([], $runner->seen, 'never given what the pre-scan refuses');
+
+        $runner->answer = new ImapMimeResult('text', '<p>html</p>', [new ImapParsedAttachment('a.txt', 'text/plain', false, null, 'a')]);
+        $parsed         = $parser->parse(ImapMessages::rich());
+        self::assertSame(['text', '<p>html</p>', 'a.txt'], [$parsed->text, $parsed->html, $parsed->attachments[0]->filename]);
+        self::assertTrue($parsed->bounded);
+
+        $runner->answer = null;
+        $unread         = $parser->parse(ImapMessages::rich());
+        self::assertTrue($unread->bounded);
+        self::assertNull($unread->text);
+
+        $runner->abort = true;
+        $stopped       = $parser->parse(ImapMessages::rich());
+        self::assertFalse($stopped->bounded, 'timeout / out of memory / crash: headers only, acknowledged');
+        self::assertNull($stopped->text);
+        self::assertNotSame([], $stopped->headers);
+        self::assertCount(3, $runner->seen);
+    }
+
+    public function testTheCountersFollowTheLibrarysFieldRules(): void
+    {
+        // Audit ZLD-v3-H-1: display-name words are charged; any whitespace continues a field; the colon may be far.
+        $words = 'To: x' . str_repeat(' ', 5000) . "x <a@b.c>\r\n";
+        self::assertFalse(ImapMessageParser::mimeBounded($words . "\r\nbody\r\n"), '5000 spaces in a display name');
+        foreach (["\x0B", "\f", "\r"] as $space) {
+            $folded = 'To: a@b.c' . str_repeat("\r\n" . $space . 'x y z w v u t s r q p o n m l k j i h g f e d c b a', 160) . "\r\n";
+            self::assertFalse(ImapMessageParser::mimeBounded($folded . "\r\nbody\r\n"), 'continuation by ' . bin2hex($space));
+        }
+        $far = 'X-Padding-' . str_repeat('n', 100) . ': y' . "\r\n";
+        self::assertTrue(ImapMessageParser::mimeBounded($far . "\r\nbody\r\n"));
+        $farCc = 'Cc' . str_repeat(' ', 70) . ': ' . str_repeat('w ', 4100) . "\r\n";
+        self::assertFalse(ImapMessageParser::mimeBounded("Subject: s\r\n" . $farCc . "\r\nbody\r\n"), 'a colon past 64 bytes');
     }
 }

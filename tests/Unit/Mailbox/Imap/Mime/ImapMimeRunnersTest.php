@@ -1,0 +1,57 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap\Mime;
+
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeRunners;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\InProcessMimeRunner;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\IsolatedMimeRunner;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\LoggerInterface;
+
+use function chmod;
+use function file_put_contents;
+use function mkdir;
+use function rmdir;
+use function sys_get_temp_dir;
+use function uniqid;
+use function unlink;
+
+use const PATH_SEPARATOR;
+use const PHP_BINARY;
+
+/**
+ * 2.12.0: isolation when it can run, in process (one warning) otherwise; the PHP CLI binary lookup.
+ */
+final class ImapMimeRunnersTest extends TestCase
+{
+    public function testTheRunnerChoice(): void
+    {
+        self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(false, null, 10, 1024));
+        self::assertInstanceOf(IsolatedMimeRunner::class, ImapMimeRunners::create(true, PHP_BINARY, 10, 1024, null, true));
+
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects(self::exactly(2))->method('warning')->with(self::stringContains('in process'));
+        self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(true, PHP_BINARY, 10, 1024, $logger, false));
+        self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(true, '/nonexistent/php', 10, 1024, $logger, true));
+    }
+
+    public function testThePhpBinary(): void
+    {
+        self::assertSame(PHP_BINARY, ImapMimeRunners::phpBinary(PHP_BINARY));
+        self::assertNull(ImapMimeRunners::phpBinary('/nonexistent/php'));
+        self::assertSame(PHP_BINARY, ImapMimeRunners::phpBinary(null, 'cli', PHP_BINARY));
+        self::assertNotNull(ImapMimeRunners::phpBinary(null), 'the test runner is a CLI');
+
+        $dir = sys_get_temp_dir() . '/mk-php-' . uniqid();
+        mkdir($dir);
+        file_put_contents($dir . '/php', "#!/bin/sh\n");
+        chmod($dir . '/php', 0o755);
+        self::assertSame($dir . '/php', ImapMimeRunners::phpBinary(null, 'frankenphp', '', '' . PATH_SEPARATOR . '/nonexistent' . PATH_SEPARATOR . $dir));
+        self::assertNull(ImapMimeRunners::phpBinary(null, 'fpm-fcgi', '', '/nonexistent'));
+        self::assertNull(ImapMimeRunners::phpBinary(null, 'fpm-fcgi', '', ''));
+        unlink($dir . '/php');
+        rmdir($dir);
+    }
+}

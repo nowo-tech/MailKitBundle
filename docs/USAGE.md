@@ -1681,9 +1681,12 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
 - A message whose MIME structure is over the parser's bounds (larger than `imap.max_parse_bytes`, more than 100
   header lines in a part or a part without an empty line, part headers over 64 KB, a header field over 16 KB once
   unfolded, more than 500 parts, nesting deeper than 8, nested multiparts adding up to more than the message plus
-  1 MB, a top-level header over 256 KB, part headers over 256 KB in all, more than 2000 addresses in the address
-  fields of all header blocks) is never handed to the MIME library: it is delivered like an oversized message (headers only, no raw source) and
-  acknowledged, so it is not redelivered.
+  1 MB, a top-level header over 256 KB, part headers over 256 KB in all, more than 4000 "address words" in the
+  address fields of all header blocks) is never handed to the MIME library: it is delivered like an oversized message
+  (headers only, no raw source) and acknowledged, so it is not redelivered.
+- The MIME parse runs in a child PHP process (`imap.parse_isolation`, on by default) limited to `imap.parse_timeout`
+  seconds of CPU time and 4 × `imap.max_parse_bytes` + 64 MB of memory; a parse over those limits (or a crash) is
+  handled the same way. It needs `proc_open()` and a PHP CLI binary (`imap.php_binary` under FrankenPHP / PHP-FPM).
 - `SyncedMessage::$rawMime` carries the exact bytes of the message (null when oversized). Bodies are sanitised like
   every other provider; attachments are listed from the parts (the message is parsed once per sync) and
   `MailboxAttachmentReaderInterface::open()` re-reads and re-parses the message (within the same bounds) to return one

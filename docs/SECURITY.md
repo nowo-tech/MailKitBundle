@@ -322,14 +322,29 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   over 256 KB keeps the message out of the library (delivered as oversized, acknowledged, never redelivered).
   Memory (audit ZLD-v): the library keeps about three copies of a part per nesting level, so the nested multiparts
   may add up to the message size plus 1 MB only, a header field may be 16 KB once unfolded, and nothing larger than
-  `imap.max_parse_bytes` (10 MB by default, counted after the LF to CRLF conversion, lowered to `memory_limit` / 12
-  with one warning log) is parsed. CPU (audit ZLD-v2): the library decodes every address of every part, so all
-  address fields together may hold 2000 addresses and all part headers 256 KB; `open()` reuses the parse of a message
-  for its next attachment (30 s, one entry).
+  `imap.max_parse_bytes` (10 MB by default, counted after the LF to CRLF conversion, lowered to `memory_limit` / 16
+  with one warning log) is parsed. CPU (audit ZLD-v2, ZLD-v3): the library pays for every word of every display name
+  of every part, so the address fields of all header blocks may hold 4000 "address words" (each line charged 1 plus
+  its commas, spaces and tabs), fields are delimited as the library does (any whitespace continues a line, the name
+  runs to the first colon) and all part headers may take 256 KB; `open()` reuses the parse of a message for its next
+  attachment (30 s, one entry, released at expiry).
+- **Parse isolation** (audit ZLD-v3, `imap.parse_isolation`, on by default): the pre-scan is only a cheap first
+  filter; the library's parse itself runs in a child PHP process with hard limits: `memory_limit` = 4 × the parse cap
+  + 64 MB, `max_execution_time` and (when present) `prlimit --cpu --as` = `imap.parse_timeout` (10 s), `timeout -s
+  KILL`, and a kill at the wall-clock deadline. The message and the result go through files in a new private
+  directory (0700, files 0600) under the system temporary directory, deleted afterwards; the result is plain arrays
+  (no object is unserialised). A timeout, an out-of-memory end, a crash or an unreadable result handles the message
+  like an oversized one (headers only from MailKit's own header parser, acknowledged, never redelivered). Without
+  `proc_open()` or a PHP CLI binary (`imap.php_binary`), the parse runs in process behind the pre-scan only, and one
+  warning is logged.
 - **Socket reads** (audit ZLD-v): non-blocking reads in 8 KB chunks; the per-read timeout and the operation deadline
-  are checked between reads, a literal over the read cap is refused unread (every marker the library would read:
-  mid-line, `{5e6}`, `{N+}`, without a closing brace), a line without an end is cut, and
-  an operation has a byte budget (twice the cap plus 16 MB).
+  are checked between reads, a line without an end is cut, and an operation has a byte budget (twice the cap plus
+  16 MB). Message sections (audit ZLD-v3) are read by MailKit's own literal-aware reader: only protocol lines are
+  checked for a literal marker (`{N}` at the end of a line, N within the requested size), a literal is read as exactly
+  N bytes into one string (about twice the message in memory, never the library's per-line copies), and literal
+  content is never read as protocol (a message containing `{1e9}` fetches normally). The library's own commands
+  (folders, search, sizes) still refuse any literal marker over the cap it would read (mid-line, `{5e6}`, `{N+}`,
+  without a closing brace).
 - **Login failures**: only `NO` / `BAD` to LOGIN / AUTHENTICATE without a response code or with a credential one
   (`AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED`, `PRIVACYREQUIRED`, `CONTACTADMIN`, `NOPERM`, `ALERT`,
   `WEBALERT`)

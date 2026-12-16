@@ -6,7 +6,6 @@ namespace Nowo\MailKitBundle\Mailbox\Imap\Client;
 
 use DateTimeImmutable;
 use Throwable;
-use Webklex\PHPIMAP\Connection\Protocols\ImapProtocol;
 use Webklex\PHPIMAP\Exceptions\ImapServerErrorException;
 use Webklex\PHPIMAP\IMAP;
 
@@ -20,8 +19,6 @@ use function max;
 use function mb_convert_encoding;
 use function preg_match;
 use function sort;
-use function str_starts_with;
-use function strtoupper;
 
 /**
  * One session of {@see WebklexImapConnector} (2.12.0). Folder names are sent in IMAP modified UTF-7; messages are read
@@ -37,7 +34,7 @@ final class WebklexImapConnection implements ImapConnectionInterface
     /**
      * Wraps a connected protocol object.
      */
-    public function __construct(private readonly ImapProtocol $protocol)
+    public function __construct(private readonly GuardedImapProtocol $protocol)
     {
     }
 
@@ -98,7 +95,7 @@ final class WebklexImapConnection implements ImapConnectionInterface
      */
     public function fetchRaw(int $uid, int $maxBytes): ?string
     {
-        return $this->partial($uid, 'BODY.PEEK[]<0.' . max(1, $maxBytes) . '>', 'fetch');
+        return $this->partial($uid, 'BODY.PEEK[]<0.' . max(1, $maxBytes) . '>', $maxBytes, 'fetch');
     }
 
     /**
@@ -106,7 +103,7 @@ final class WebklexImapConnection implements ImapConnectionInterface
      */
     public function fetchHeader(int $uid, int $maxBytes): ?string
     {
-        return $this->partial($uid, 'BODY.PEEK[HEADER]<0.' . max(1, $maxBytes) . '>', 'fetch header');
+        return $this->partial($uid, 'BODY.PEEK[HEADER]<0.' . max(1, $maxBytes) . '>', $maxBytes, 'fetch header');
     }
 
     /**
@@ -273,23 +270,16 @@ final class WebklexImapConnection implements ImapConnectionInterface
     }
 
     /**
-     * A partial fetch (`BODY.PEEK[...]<0.n>`: never sets \Seen, the server sends at most n bytes); the literal of the
-     * section the server answered (`BODY[...]<0>`), or null when the message is gone.
+     * A partial fetch (`BODY.PEEK[...]<0.n>`: never sets \Seen, the server sends at most n bytes) read by the
+     * protocol's literal-aware reader ({@see GuardedImapProtocol::fetchSection()}); null when the message is gone.
      */
-    private function partial(int $uid, string $item, string $step): ?string
+    private function partial(int $uid, string $item, int $maxBytes, string $step): ?string
     {
-        // Two items: the library matches a single item by its request name, which differs from the answered one.
-        $data = $this->fetch(['UID', $item], [$uid], $step)[$uid] ?? null;
-        if (!is_array($data)) {
-            return null;
+        try {
+            return $this->protocol->fetchSection($uid, $item, max(1, $maxBytes));
+        } catch (Throwable) {
+            throw new ImapFailure(ImapFailure::PROTOCOL, $step);
         }
-        foreach ($data as $name => $value) {
-            if (is_string($name) && str_starts_with(strtoupper($name), 'BODY[') && is_string($value)) {
-                return $value;
-            }
-        }
-
-        return null;
     }
 
     /**

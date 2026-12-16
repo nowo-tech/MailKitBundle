@@ -11,7 +11,9 @@ use Webklex\PHPIMAP\Exceptions\ConnectionFailedException;
 use Webklex\PHPIMAP\Exceptions\ImapServerErrorException;
 use Webklex\PHPIMAP\Exceptions\RuntimeException;
 
+use function assert;
 use function base64_encode;
+use function count;
 use function explode;
 use function feof;
 use function fread;
@@ -22,6 +24,8 @@ use function is_resource;
 use function is_string;
 use function ltrim;
 use function min;
+use function preg_match;
+use function preg_replace;
 use function rtrim;
 use function str_contains;
 use function str_ends_with;
@@ -37,6 +41,7 @@ use function substr;
 use function trim;
 
 use const PHP_INT_MAX;
+use const PREG_OFFSET_CAPTURE;
 use const STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT;
 use const STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
 
@@ -62,6 +67,9 @@ class GuardedImapProtocol extends ImapProtocol
 
     /** Longest chunk read at once from the socket. */
     private const CHUNK = 8192;
+
+    /** Longest protocol line read by {@see fetchSection()} (literals are read apart). */
+    private const PROTOCOL_LINE = 1_048_576;
 
     /** Room a line may take beyond the literal limit (the rest of a response line after a literal). */
     private const LINE_SLACK = 65_536;
@@ -116,16 +124,98 @@ class GuardedImapProtocol extends ImapProtocol
     /**
      * {@inheritDoc}
      *
-     * Read in small non-blocking chunks, under the per-read timeout, the operation deadline and the byte limits.
+     * Read in small non-blocking chunks, under the per-read timeout, the operation deadline and the byte limits. Used
+     * by the library's commands (folders, search, sizes, flags); message sections go through {@see fetchSection()}.
      */
     public function nextLine(Response $response): string
+    {
+        $line = $this->line($this->maxLiteral + self::LINE_SLACK);
+        if ($this->literalOverLimit($line)) {
+            throw new RuntimeException('literal over the limit');
+        }
+        // The library documents an array, and passes each line as a string (as here).
+        // @igor-ignore - The response belongs to this one request on a per-call connection, never shared.
+        $response->addResponse($line); // @phpstan-ignore argument.type
+
+        return $line;
+    }
+
+    /**
+     * `UID FETCH <uid> (UID <item>)` read by MailKit's literal-aware reader (audit ZLD-v3): protocol lines are read as
+     * lines and only they are checked for a literal marker (`{N}` at the end of the line, N within `$maxBytes` and the
+     * literal limit); a literal is read as exactly N bytes into one string, never split into lines, never stored in a
+     * library response. Untagged answers for other messages are read and dropped.
+     *
+     * @throws ImapServerErrorException the server answered `NO` / `BAD`
+     * @throws RuntimeException a read failed, timed out, passed the deadline or a limit
+     *
+     * @return string|null the section the server answered for `$uid` (`BODY[...]` as a literal or a quoted string), or
+     *                     null when it answered none (the message is gone)
+     */
+    public function fetchSection(int $uid, string $item, int $maxBytes): ?string
+    {
+        $tag = null;
+        $this->sendRequest('UID FETCH', [(string) $uid, '(UID ' . $item . ')'], $tag);
+        $prefix = $tag . ' ';
+        $found  = null;
+        while (true) {
+            $line = $this->line(self::PROTOCOL_LINE);
+            if (str_starts_with($line, $prefix)) {
+                $status = trim(substr($line, strlen($prefix)));
+                if (str_starts_with(strtoupper($status), 'OK')) {
+                    return $found;
+                }
+
+                throw new ImapServerErrorException($status);
+            }
+            if (!str_starts_with($line, '* ')) {
+                continue;
+            }
+            // One untagged answer: its protocol text, each literal replaced by a "{#n}" placeholder.
+            $text     = '';
+            $literals = [];
+            while (preg_match('/\{(\d{1,19})\}\r?\n\z/', $line, $marker, PREG_OFFSET_CAPTURE) === 1) {
+                if ((float) $marker[1][0] > min($maxBytes, $this->maxLiteral)) {
+                    throw new RuntimeException('literal over the limit');
+                }
+                $text .= substr($line, 0, $marker[0][1]) . '{#' . count($literals) . '}';
+                $literals[] = $this->literal((int) $marker[1][0]);
+                $line       = $this->line(self::PROTOCOL_LINE);
+            }
+            $found = $this->section($text . $line, $literals, $uid) ?? $found;
+        }
+    }
+
+    /**
+     * The `BODY[...]` value of a `FETCH` answer for `$uid`, or null.
+     *
+     * @param list<string> $literals
+     */
+    private function section(string $text, array $literals, int $uid): ?string
+    {
+        if (preg_match('/^\* \d+ FETCH \(/i', $text) !== 1 || preg_match('/[( ]UID (\d+)[ )]/i', $text, $id) !== 1 || (int) $id[1] !== $uid) {
+            return null;
+        }
+        if (preg_match('/BODY\[[^\]]*\](?:<\d+>)? (?:\{#(\d+)\}|"((?:[^"\\\\]|\\\\.)*)")/i', $text, $value) !== 1) {
+            return null;
+        }
+
+        return isset($value[2]) ? (string) preg_replace('/\\\\(.)/', '$1', $value[2]) : $literals[(int) $value[1]] ?? null;
+    }
+
+    /**
+     * One line from the buffer and the socket (with its line break; a last line without one gets "\n").
+     *
+     * @throws RuntimeException not connected, nothing left, a line over `$limit`, the deadline, a silent read or the
+     *                          byte budget
+     */
+    private function line(int $limit): string
     {
         $stream = $this->stream;
         if (!is_resource($stream)) {
             throw new RuntimeException('not connected');
         }
-        $limit = $this->maxLiteral + self::LINE_SLACK;
-        $eol   = strpos($this->buffer, "\n");
+        $eol = strpos($this->buffer, "\n");
         if ($eol === false) {
             stream_set_blocking($stream, false);
 
@@ -142,20 +232,49 @@ class GuardedImapProtocol extends ImapProtocol
             if ($line === '') {
                 throw new RuntimeException('empty response');
             }
-            $line .= "\n";
-        } else {
-            $line = substr($this->buffer, 0, $eol + 1);
-            // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
-            $this->buffer = substr($this->buffer, $eol + 1);
+
+            return $line . "\n";
         }
-        if ($this->literalOverLimit($line)) {
-            throw new RuntimeException('literal over the limit');
-        }
-        // The library documents an array, and passes each line as a string (as here).
-        // @igor-ignore - The response belongs to this one request on a per-call connection, never shared.
-        $response->addResponse($line); // @phpstan-ignore argument.type
+        $line = substr($this->buffer, 0, $eol + 1);
+        // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
+        $this->buffer = substr($this->buffer, $eol + 1);
 
         return $line;
+    }
+
+    /**
+     * Exactly `$size` bytes (a literal), read into one string: at most about twice the literal in memory at once.
+     *
+     * @throws RuntimeException the stream ended first, the deadline, a silent read or the byte budget
+     */
+    private function literal(int $size): string
+    {
+        // Read right after a line of the same answer: the stream is open.
+        $stream = $this->stream;
+        assert(is_resource($stream));
+        stream_set_blocking($stream, false);
+
+        try {
+            while (strlen($this->buffer) < $size) {
+                if (!$this->chunk($stream)) {
+                    throw new RuntimeException('connection closed in a literal');
+                }
+            }
+        } finally {
+            stream_set_blocking($stream, true);
+        }
+        if (strlen($this->buffer) === $size) {
+            $literal = $this->buffer;
+            // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
+            $this->buffer = '';
+
+            return $literal;
+        }
+        $literal = substr($this->buffer, 0, $size);
+        // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
+        $this->buffer = substr($this->buffer, $size);
+
+        return $literal;
     }
 
     /**
@@ -195,6 +314,31 @@ class GuardedImapProtocol extends ImapProtocol
      */
     private function fill($stream, int $limit): ?int
     {
+        $offset = strlen($this->buffer);
+        while ($this->chunk($stream)) {
+            $eol = strpos($this->buffer, "\n", $offset);
+            if ($eol !== false) {
+                return $eol;
+            }
+            if (strlen($this->buffer) > $limit) {
+                throw new RuntimeException('line over the limit');
+            }
+            $offset = strlen($this->buffer);
+        }
+
+        return null;
+    }
+
+    /**
+     * Appends one non-blocking read to the buffer (true), or false when the stream ended; waits with `stream_select()`
+     * between reads, bounded by the per-read timeout and the operation deadline.
+     *
+     * @param resource $stream
+     *
+     * @throws RuntimeException on the deadline, a silent read or the byte budget
+     */
+    private function chunk($stream): bool
+    {
         while (true) {
             $now = (int) hrtime(true);
             if ($now > $this->deadline) {
@@ -204,23 +348,16 @@ class GuardedImapProtocol extends ImapProtocol
             if (is_string($chunk) && $chunk !== '') {
                 // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
                 $this->budget -= strlen($chunk);
-                $eol = strpos($chunk, "\n");
                 // @igor-ignore - Per-connection read buffer.
                 $this->buffer .= $chunk;
                 if ($this->budget < 0) {
                     throw new RuntimeException('operation byte budget exceeded');
                 }
-                if ($eol !== false) {
-                    return strlen($this->buffer) - strlen($chunk) + $eol;
-                }
-                if (strlen($this->buffer) > $limit) {
-                    throw new RuntimeException('line over the limit');
-                }
 
-                continue;
+                return true;
             }
             if (feof($stream)) {
-                return null;
+                return false;
             }
             $wait  = min($this->deadline - $now, $this->readTimeout);
             $read  = [$stream];

@@ -41,7 +41,15 @@ final class ImapParsedMessageMemo
      */
     public function get(string $key): ?ImapParsedMessage
     {
-        return $this->key === $key && $this->now() < $this->expires ? $this->message : null;
+        if ($this->message instanceof ImapParsedMessage && $this->now() >= $this->expires) {
+            // Expired: the message (bodies, attachments) is released, not only ignored.
+            // @igor-ignore - Clearing the one bounded entry.
+            $this->key = null;
+            // @igor-ignore - Same entry.
+            $this->message = null;
+        }
+
+        return $this->key === $key ? $this->message : null;
     }
 
     /**

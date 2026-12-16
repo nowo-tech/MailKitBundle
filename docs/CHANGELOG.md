@@ -62,8 +62,10 @@ All notable changes to this project are documented here. The format follows
   login (only a `NO` / `BAD` answer pauses the mailbox); connect, read and per-operation deadlines
   (`imap.operation_timeout`); `Authentication-Results` and `X-MS-Exchange-Organization-*` headers of IMAP messages are
   ignored. The account comes from the new `Mailbox\Port\MailboxImapAccountProviderInterface`. Sending stays on SMTP.
-  Messages over `imap.max_parse_bytes` (10 MB, lowered to `memory_limit` / 12) or over the MIME parser's structure,
-  memory and address bounds are delivered with their headers only. `webklex/php-imap` < 6.2 and >= 7 are declared conflicts.
+  Message sections are read by MailKit's literal-aware reader (one buffer per literal). The MIME parse runs in a child
+  PHP process with CPU-time and memory limits (`imap.parse_isolation`, `imap.parse_timeout`, `imap.php_binary`);
+  messages over `imap.max_parse_bytes` (10 MB, lowered to `memory_limit` / 16), over the pre-scan's structure, memory
+  and address bounds, or stopped by the child's limits are delivered with their headers only. `webklex/php-imap` < 6.2 and >= 7 are declared conflicts.
 - **IMAP Test connection probe** (`Mailbox\Imap\ImapConnectionProbeInterface`): logs in and checks the folders
   without reading any message; returns a reason code. Expose it to admins only, rate-limited.
 - `Mailbox\Imap\Client\ImapConnectorInterface`: the IMAP client seam (default on `webklex/php-imap`); the bundle's

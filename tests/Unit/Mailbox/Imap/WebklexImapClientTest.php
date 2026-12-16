@@ -26,7 +26,6 @@ use Webklex\PHPIMAP\Exceptions\RuntimeException as WebklexRuntimeException;
 
 use function fopen;
 use function hrtime;
-use function implode;
 
 /**
  * 2.12.0 default IMAP client on webklex/php-imap's protocol layer, with the protocol mocked (no network): TLS options
@@ -142,16 +141,15 @@ final class WebklexImapClientTest extends TestCase
             'SINCE' => self::response(['7', '3', 'x', 3]),
             default => self::response(['12']),
         });
+        $protocol->method('fetch')->willReturnCallback(static fn (array $items, array $uids): Response => match ($items[0]) {
+            'RFC822.SIZE' => self::response([3 => '120', 7 => 99, 'x' => 1, 8 => 'big']),
+            default       => self::response([]),
+        });
         $requested = [];
-        $protocol->method('fetch')->willReturnCallback(static function (array $items, array $uids) use (&$requested): Response {
-            $requested[] = implode(' ', $items);
+        $protocol->method('fetchSection')->willReturnCallback(static function (int $uid, string $item, int $max) use (&$requested): ?string {
+            $requested[] = $item . ' ' . $max;
 
-            return match ($items[1] ?? $items[0]) {
-                'RFC822.SIZE'                 => self::response([3 => '120', 7 => 99, 'x' => 1, 8 => 'big']),
-                'BODY.PEEK[]<0.101>'          => self::response([3 => ['UID' => '3', 'BODY[]<0>' => "Subject: a\r\n\r\nb"], 4 => 'odd']),
-                'BODY.PEEK[HEADER]<0.262145>' => self::response([3 => ['UID' => '3', 'BODY[HEADER]<0>' => "Subject: a\r\n"], 4 => ['UID' => '4']]),
-                default                       => self::response([]),
-            };
+            return $uid === 3 ? ($item === 'BODY.PEEK[]<0.101>' ? "Subject: a\r\n\r\nb" : "Subject: a\r\n") : null;
         });
         $connection = new WebklexImapConnection($protocol);
         self::assertSame([3, 7], $connection->searchSince(new DateTimeImmutable('2026-12-01')));
@@ -163,14 +161,14 @@ final class WebklexImapClientTest extends TestCase
         self::assertNull($connection->fetchRaw(4, 101));
         self::assertSame("Subject: a\r\n", $connection->fetchHeader(3, 262_145));
         self::assertNull($connection->fetchHeader(4, 262_145));
-        self::assertNull($connection->fetchHeader(5, 262_145));
         // Audit ZLD-L-1: partial fetches, never more than asked, never \Seen.
-        self::assertContains('UID BODY.PEEK[]<0.101>', $requested);
-        self::assertContains('UID BODY.PEEK[HEADER]<0.262145>', $requested);
+        self::assertContains('BODY.PEEK[]<0.101> 101', $requested);
+        self::assertContains('BODY.PEEK[HEADER]<0.262145> 262145', $requested);
 
         $broken = $this->protocol();
         $broken->method('search')->willThrowException(new RuntimeException('x'));
         $broken->method('fetch')->willThrowException(new RuntimeException('x'));
+        $broken->method('fetchSection')->willThrowException(new RuntimeException('x'));
         $this->assertFailure(ImapFailure::PROTOCOL, static fn (): array => (new WebklexImapConnection($broken))->searchFrom(1));
         $this->assertFailure(ImapFailure::PROTOCOL, static fn (): ?string => (new WebklexImapConnection($broken))->fetchRaw(1, 10));
         $odd = $this->protocol();

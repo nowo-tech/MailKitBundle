@@ -58,7 +58,8 @@ final class IsolatedMimeRunnerTest extends TestCase
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/crashes.php'), 'exit 3');
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/garbage.php'), 'no result');
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], $this->children . '/silent.php'), 'no result');
-        $this->assertAborted(new IsolatedMimeRunner('/nonexistent/php', 5, 134_217_728, []), 'exit 127');
+        // Spawned and failed (127), or refused by posix_spawn.
+        $this->assertAborted(new IsolatedMimeRunner('/nonexistent/php', 5, 134_217_728, []), 'exit 127|could not start');
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], null, null, '/nonexistent/dir/null'), 'could not start');
         $this->assertAborted(new IsolatedMimeRunner(PHP_BINARY, 5, 134_217_728, [], null, '/nonexistent-mailkit-dir'), 'could not start');
         // A tiny memory limit: the real parse ends with a fatal error.
@@ -78,7 +79,7 @@ final class IsolatedMimeRunnerTest extends TestCase
             $runner->run(ImapMessages::rich());
             self::fail('The parse should have been stopped.');
         } catch (ImapMimeAborted $aborted) {
-            self::assertStringContainsString($message, $aborted->getMessage());
+            self::assertMatchesRegularExpression('/' . $message . '/', $aborted->getMessage());
         }
     }
 

@@ -195,7 +195,7 @@ final class ImapMailboxEngineTest extends TestCase
         self::assertSame(MailboxStatus::Active, $this->engine->start($this->ana)->status);
         $this->expectException(InvalidArgumentException::class);
         $this->expectExceptionMessage('This mailbox is read-only (imap)');
-        $this->sender->send($this->ana, new OutgoingMailboxMail(OutgoingKind::New, null, [new MailAddress('pedro@example.org')], [], [], 'S', 'T', null, [], 'imap-key-0001'));
+        $this->sender->send($this->ana, new OutgoingMailboxMail(OutgoingKind::New, null, [new MailAddress('pedro@example.org')], [], [], 'S', 'T', null, [], 'imap-send-refused-key-0001'));
     }
 
     /**

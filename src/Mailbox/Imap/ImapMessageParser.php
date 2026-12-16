@@ -16,15 +16,19 @@ use function count;
 use function explode;
 use function iconv_mime_decode;
 use function is_string;
+use function max;
 use function mb_check_encoding;
+use function min;
 use function preg_match;
 use function preg_replace;
 use function str_contains;
+use function str_replace;
 use function strlen;
 use function strpos;
 use function strrpos;
 use function strtolower;
 use function substr;
+use function substr_count;
 use function trim;
 
 use const ICONV_MIME_DECODE_CONTINUE_ON_ERROR;
@@ -33,6 +37,13 @@ use const ICONV_MIME_DECODE_CONTINUE_ON_ERROR;
  * Parses a raw RFC 5322 message (2.12.0). The header section is read here (unfolded, bounded); the MIME body tree
  * (transfer encodings, charsets, nested multiparts, attachments) is decoded by `webklex/php-imap`'s offline parser.
  * A body the library cannot parse leaves the message with its headers only. Pure function of its input.
+ *
+ * Audit ZLD-H-1: the library strips the header lines of every MIME part with a loop that copies the rest of the part
+ * per line (quadratic on a part without a blank line), splits on boundaries anywhere and recurses into any part whose
+ * header names a boundary. Before the library sees a message, {@see mimeBounded()} replays that split in linear time
+ * on offsets and refuses deep nesting, many parts, long part headers and a long top-level header: such a message keeps
+ * its headers only and is flagged {@see ImapParsedMessage::$bounded} false (delivered like an oversized one, so it is
+ * acknowledged and never redelivered for ever).
  *
  * @internal
  */
@@ -49,6 +60,24 @@ final readonly class ImapMessageParser
 
     /** Most attachments read from one message. */
     public const MAX_ATTACHMENTS = 100;
+
+    /** Largest top-level header section handed to the MIME library. */
+    public const MAX_MIME_HEADER_BYTES = 262_144;
+
+    /** Most header lines of one MIME part (each costs the library a copy of the rest of the part). */
+    public const MAX_PART_HEADER_LINES = 100;
+
+    /** Largest header block of one MIME part. */
+    public const MAX_PART_HEADER_BYTES = 65_536;
+
+    /** Most MIME parts (all levels). */
+    public const MAX_MIME_PARTS = 500;
+
+    /** Deepest multipart nesting. */
+    public const MAX_MIME_DEPTH = 8;
+
+    /** The library's boundary rule (its default `options.boundary`), applied to the raw header block. */
+    private const BOUNDARY = '/boundary=(.*?(?=;)|(.*))/i';
 
     /**
      * @param (Closure(string): Message)|null $mime MIME parser of a whole message (default: the library's offline parser)
@@ -68,6 +97,9 @@ final readonly class ImapMessageParser
         $headers = self::headers($section);
         if (!$withBody || $end === false) {
             return new ImapParsedMessage($headers, null, null, []);
+        }
+        if (!$this->mime instanceof Closure && !self::mimeBounded($raw)) {
+            return new ImapParsedMessage($headers, null, null, [], false);
         }
 
         try {
@@ -89,6 +121,26 @@ final readonly class ImapMessageParser
         }
 
         return new ImapParsedMessage($headers, self::utf8($text), self::utf8($html), $attachments);
+    }
+
+    /**
+     * True when the MIME library may parse the message: its split (CRLF normalisation, header / body, boundaries found
+     * anywhere, the per-part header strip, recursion into any part header naming a boundary) is replayed on offsets in
+     * linear time and stays within {@see MAX_MIME_HEADER_BYTES}, {@see MAX_PART_HEADER_LINES},
+     * {@see MAX_PART_HEADER_BYTES}, {@see MAX_MIME_PARTS} and {@see MAX_MIME_DEPTH}.
+     */
+    public static function mimeBounded(string $raw): bool
+    {
+        $blob   = str_contains($raw, "\r\n") ? $raw : str_replace("\n", "\r\n", $raw);
+        $header = strpos($blob, "\r\n\r\n");
+        $header = $header === false ? 0 : $header;
+        if ($header > self::MAX_MIME_HEADER_BYTES) {
+            return false;
+        }
+        $boundary = self::boundary(substr($blob, 0, $header));
+        $parts    = 0;
+
+        return $boundary === null || self::partsBounded($blob, $boundary, $header + 4, strlen($blob), 1, $parts);
     }
 
     /**
@@ -242,6 +294,86 @@ final readonly class ImapMessageParser
             $contentId !== null && $contentId !== '' ? $contentId : null,
             (string) $attachment->getContent(),
         );
+    }
+
+    /**
+     * The segments between the boundary markers of `[$start, $end)` (the library's `explode`), each checked.
+     */
+    private static function partsBounded(string $blob, string $boundary, int $start, int $end, int $depth, int &$parts): bool
+    {
+        if ($depth > self::MAX_MIME_DEPTH || $start > $end) {
+            return $start > $end;
+        }
+        $marker  = '--' . $boundary;
+        $markers = substr_count($blob, $marker, $start, $end - $start);
+        if ($markers >= self::MAX_MIME_PARTS - $parts) {
+            return false;
+        }
+        $from = $start;
+        for ($i = 0; $i <= $markers; ++$i) {
+            $at   = $i < $markers ? strpos($blob, $marker, $from) : false;
+            $stop = $at === false ? $end : $at;
+            if (!self::partBounded($blob, $from, $stop, $depth, $parts)) {
+                return false;
+            }
+            $from = $stop + strlen($marker);
+        }
+
+        return true;
+    }
+
+    /**
+     * One segment as the library reads it: two characters skipped, header lines stripped up to the first empty line
+     * (all of them without one), then the same split again when the header names a boundary.
+     */
+    private static function partBounded(string $blob, int $start, int $end, int $depth, int &$parts): bool
+    {
+        $start += 2;
+        $length = $end - $start;
+        if ($length <= 0 || ($length === 2 && (substr($blob, $start, 2) === '--' || substr($blob, $start, 2) === "\r\n"))) {
+            return true;
+        }
+        if (++$parts > self::MAX_MIME_PARTS) {
+            return false;
+        }
+        if (substr($blob, $start, 2) === "\r\n") {
+            $split = $start;
+        } else {
+            // The empty line is looked for in a window: a header block longer than it is refused below anyway.
+            $blank = strpos(substr($blob, $start, min($length, self::MAX_PART_HEADER_BYTES + 4)), "\r\n\r\n");
+            if ($blank !== false) {
+                $split = $start + $blank + 2;
+            } else {
+                // No empty line: the library strips every line (each a copy of the rest).
+                $lines = substr_count($blob, "\r\n", $start, $length);
+                if ($lines > self::MAX_PART_HEADER_LINES) {
+                    return false;
+                }
+                $split = $start;
+                for ($i = 0; $i < $lines; ++$i) {
+                    $split = (int) strpos($blob, "\r\n", $split) + 2;
+                }
+            }
+        }
+        if ($split - $start > self::MAX_PART_HEADER_BYTES || substr_count($blob, "\r\n", $start, $split - $start) > self::MAX_PART_HEADER_LINES) {
+            return false;
+        }
+        $boundary = self::boundary(substr($blob, $start, $split - $start));
+
+        // The library drops the last two characters of the part body before splitting it again.
+        return $boundary === null || self::partsBounded($blob, $boundary, $split, max($split, $end - 2), $depth + 1, $parts);
+    }
+
+    /**
+     * The boundary the library reads from a raw header block, or null.
+     */
+    private static function boundary(string $header): ?string
+    {
+        if (preg_match(self::BOUNDARY, $header, $match) !== 1) {
+            return null;
+        }
+
+        return str_replace(['"', '\r', '\n', "\n", "\r", ';', '\s'], '', $match[1]);
     }
 
     /**

@@ -16,14 +16,16 @@ use function ctype_digit;
 use function is_array;
 use function is_int;
 use function is_string;
-use function mb_check_encoding;
+use function max;
 use function mb_convert_encoding;
 use function preg_match;
 use function sort;
+use function str_starts_with;
+use function strtoupper;
 
 /**
- * One session of {@see WebklexImapConnector} (2.12.0). Folder names are sent in IMAP modified UTF-7 when they are not
- * ASCII. A server error on a read becomes {@see ImapFailure::PROTOCOL} (or {@see ImapFailure::FOLDER_MISSING} when
+ * One session of {@see WebklexImapConnector} (2.12.0). Folder names are sent in IMAP modified UTF-7; messages are read
+ * with partial fetches (never more bytes than asked). A server error on a read becomes {@see ImapFailure::PROTOCOL} (or {@see ImapFailure::FOLDER_MISSING} when
  * opening a folder) with a fixed message.
  *
  * @internal
@@ -94,21 +96,17 @@ final class WebklexImapConnection implements ImapConnectionInterface
     /**
      * {@inheritDoc}
      */
-    public function fetchRaw(int $uid): ?string
+    public function fetchRaw(int $uid, int $maxBytes): ?string
     {
-        $value = $this->fetch('RFC822', [$uid], 'fetch')[$uid] ?? null;
-
-        return is_string($value) ? $value : null;
+        return $this->partial($uid, 'BODY.PEEK[]<0.' . max(1, $maxBytes) . '>', 'fetch');
     }
 
     /**
      * {@inheritDoc}
      */
-    public function fetchHeader(int $uid): ?string
+    public function fetchHeader(int $uid, int $maxBytes): ?string
     {
-        $value = $this->fetch('RFC822.HEADER', [$uid], 'fetch header')[$uid] ?? null;
-
-        return is_string($value) ? $value : null;
+        return $this->partial($uid, 'BODY.PEEK[HEADER]<0.' . max(1, $maxBytes) . '>', 'fetch header');
     }
 
     /**
@@ -258,14 +256,15 @@ final class WebklexImapConnection implements ImapConnectionInterface
     }
 
     /**
+     * @param list<string>|string $item
      * @param list<int> $uids
      *
      * @return array<mixed>
      */
-    private function fetch(string $item, array $uids, string $step): array
+    private function fetch(string|array $item, array $uids, string $step): array
     {
         try {
-            $data = $this->protocol->fetch([$item], $uids, null, IMAP::ST_UID)->data();
+            $data = $this->protocol->fetch((array) $item, $uids, null, IMAP::ST_UID)->data();
         } catch (Throwable) {
             throw new ImapFailure(ImapFailure::PROTOCOL, $step);
         }
@@ -274,14 +273,31 @@ final class WebklexImapConnection implements ImapConnectionInterface
     }
 
     /**
-     * A folder name as sent: unchanged when ASCII, IMAP modified UTF-7 otherwise (RFC 3501 section 5.1.3).
+     * A partial fetch (`BODY.PEEK[...]<0.n>`: never sets \Seen, the server sends at most n bytes); the literal of the
+     * section the server answered (`BODY[...]<0>`), or null when the message is gone.
+     */
+    private function partial(int $uid, string $item, string $step): ?string
+    {
+        // Two items: the library matches a single item by its request name, which differs from the answered one.
+        $data = $this->fetch(['UID', $item], [$uid], $step)[$uid] ?? null;
+        if (!is_array($data)) {
+            return null;
+        }
+        foreach ($data as $name => $value) {
+            if (is_string($name) && str_starts_with(strtoupper($name), 'BODY[') && is_string($value)) {
+                return $value;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * A folder name as sent: IMAP modified UTF-7 (RFC 3501 section 5.1.3), so `&` becomes `&-` and non-ASCII
+     * characters are base64 runs. Account folder names are validated UTF-8.
      */
     private function encode(string $folder): string
     {
-        if (preg_match('/[\x80-\xFF]/', $folder) !== 1 || !mb_check_encoding($folder, 'UTF-8')) {
-            return $folder;
-        }
-
         return mb_convert_encoding($folder, 'UTF7-IMAP', 'UTF-8');
     }
 }

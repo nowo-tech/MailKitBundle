@@ -303,24 +303,40 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
 
 ## IMAP mailboxes (2.12.0)
 
-- **TLS only**: implicit TLS or STARTTLS; plain IMAP is refused when the account is built. The certificate is always
-  verified against the server name (TLS 1.2+, no self-signed, no option to turn it off).
+- **TLS only**: implicit TLS (recommended) or STARTTLS; plain IMAP is refused when the account is built. The
+  certificate is always verified against the server name (TLS 1.2 or 1.3, no self-signed, no option to turn it off).
+  STARTTLS refuses any byte received after the server's `OK` and before the handshake (response injection).
 - **Server address guard**: the name is resolved once (bounded lookup, `imap.dns_timeout`); private, loopback,
   link-local, reserved, single-label and `.local` / `.internal` names are refused unless listed in the env-only
   `imap.allowed_hosts` or `imap.allow_private` is on; cloud-metadata addresses are always refused. When any resolved
   address is blocked the server is refused (no mixed answers).
 - **DNS rebinding**: the connection goes to the checked address (the name is used only for SNI and the certificate
   check), so a second lookup cannot point it elsewhere.
-- **Bounded reads**: connect 10 s and read 30 s by default; the size is read before the download and a message over
-  `limits.max_message_bytes` is never downloaded; header sections are parsed up to 1000 headers / 64 KB per header,
-  500 addresses and 100 attachments.
+- **Bounded reads**: connect 10 s, read 30 s and 120 s per operation by default (`imap.operation_timeout`: a server
+  dripping bytes is cut off); the size is read before the download and reads are partial fetches of at most
+  `limits.max_message_bytes` + 1 bytes (256 KB + 1 for the header section of a larger message); header sections are
+  parsed up to 1000 headers / 64 KB per header, 500 addresses and 100 attachments.
+- **MIME parser bounds** (audit ZLD-H-1): the MIME library's per-part header strip is quadratic and it recurses into
+  any part naming a boundary. Its split is replayed first in linear time; a part without an empty line or with more
+  than 100 header lines, part headers over 64 KB, more than 500 parts, nesting deeper than 8 or a top-level header
+  over 256 KB keeps the message out of the library (delivered as oversized, acknowledged, never redelivered).
+- **Login failures**: only `NO` / `BAD` to LOGIN / AUTHENTICATE pauses the mailbox; timeouts, resets, `BYE` and
+  `NO [UNAVAILABLE]` are retried. The library's XOAUTH2 code writes server challenges to the PHP error log: MailKit
+  uses its own XOAUTH2 exchange, which logs nothing.
 - **Secrets**: the password comes from your account provider for each call, is wrapped in `SensitiveParameterValue`,
   never serialised (`ImapAccount` refuses `serialize()`), never in `var_dump()` output, and the user name / password
   are refused when they contain CR / LF / NUL (no command injection). Library exceptions (which can quote the command)
   are never chained or logged: failures carry a fixed message and a reason code.
 - **Logs** carry the mailbox id, the operation and the reason code only: no address, subject, body or credential.
-- **Untrusted content**: `Authentication-Results` headers of an IMAP message are not trusted (anyone can write them);
-  HTML is sanitised as for the other providers; attachment names are neutralised.
+- **Untrusted content** (audit ZLD-M-1): `Authentication-Results` and `X-MS-Exchange-Organization-*` headers of an
+  IMAP message are dropped before normalisation (a sender can write both, including `AuthAs: Anonymous`, and an IMAP
+  server keeps them), so the verdicts are always null; HTML is sanitised as for the other providers; attachment names
+  are neutralised. Graph mailboxes are not affected: there Exchange's header firewall strips and re-stamps those
+  headers (see "Spoofed sender verdicts").
+- **Test connection probe**: admin-only and rate-limited in your application (it logs in to any server the guard
+  accepts); collapse its reason codes outside admin screens.
+- **Raw source**: `SyncedMessage::$rawMime` is not stored by MailKit; its retention and erasure are the host's (it
+  holds every address and the whole body).
 - Read-only by design: MailKit never sends through IMAP, never deletes a message (the fallback without MOVE expunges
   only the UID it copied) and never reads with a flag change (`EXAMINE`).
 

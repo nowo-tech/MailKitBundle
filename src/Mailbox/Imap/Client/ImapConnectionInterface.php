@@ -58,18 +58,19 @@ interface ImapConnectionInterface
     public function sizes(array $uids): array;
 
     /**
-     * The whole message (RFC 5322 source), or null when it is gone. Call {@see sizes()} first: this reads everything.
+     * The message (RFC 5322 source), at most its first `$maxBytes` bytes (a partial fetch: the server never sends
+     * more), or null when it is gone. Ask for one byte more than the limit to tell a message over it.
      *
      * @throws ImapFailure
      */
-    public function fetchRaw(int $uid): ?string;
+    public function fetchRaw(int $uid, int $maxBytes): ?string;
 
     /**
-     * The message's header section, or null when it is gone.
+     * The message's header section, at most its first `$maxBytes` bytes, or null when it is gone.
      *
      * @throws ImapFailure
      */
-    public function fetchHeader(int $uid): ?string;
+    public function fetchHeader(int $uid, int $maxBytes): ?string;
 
     /**
      * Adds `\Seen` to a message of the folder opened with {@see select()}.

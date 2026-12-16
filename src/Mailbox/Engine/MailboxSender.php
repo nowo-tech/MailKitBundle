@@ -164,6 +164,9 @@ final readonly class MailboxSender implements MailboxSenderInterface
             throw new MailboxNotActive($this->engine->status($mailbox)->status);
         }
         [$settings, $gateway, $session] = $context;
+        if ($settings->provider->isReadOnly()) {
+            throw new InvalidArgumentException('This mailbox is read-only (' . $settings->provider->value . '): MailKit only syncs it; send through the Mailer (SMTP).');
+        }
         if ($gateway instanceof SendOnlyMailboxGatewayInterface && $mail->kind !== OutgoingKind::New) {
             throw new InvalidArgumentException('This mailbox is send-only (' . $settings->provider->value . ', no inbox): MailKit cannot read the original of a reply or forward, so only new messages are sent.');
         }

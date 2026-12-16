@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.12.0](#to-2120)
 - [To 2.11.1](#to-2111)
 - [To 2.11.0](#to-2110)
 - [To 2.10.3](#to-2103)
@@ -89,6 +90,28 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.12.0
+
+From **2.11.1**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No configuration change and no BC break: IMAP mailboxes are opt-in (`mailboxes.imap.enabled: false` by default).
+
+To use them:
+
+1. `composer require webklex/php-imap:^6.2` (the build fails with `imap.enabled` and without it).
+2. Implement `Mailbox\Port\MailboxImapAccountProviderInterface` (account per mailbox, password from your encrypted
+   settings) and set `mailboxes.imap.account_provider`.
+3. List IMAP mailboxes in your directory with `MailboxProvider::Imap` and the single folder `FolderRef::inbox()`.
+4. Optional: `imap.allowed_hosts` / `imap.allow_private` (env-only) for a server on a private network.
+
+If your code switches over `MailboxProvider` exhaustively (`match`), add the new `Imap` case. A `SyncedMessage` built
+by your own code gets the new optional `rawMime` argument (last, null by default). See USAGE "Read-only IMAP mailboxes
+(2.12.0)".
 
 ## To 2.11.1
 

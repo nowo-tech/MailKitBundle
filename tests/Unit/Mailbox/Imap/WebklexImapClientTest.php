@@ -1,0 +1,230 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap;
+
+use DateTimeImmutable;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapConnectionInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapEndpoint;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapFailure;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapFolderStatus;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\WebklexImapConnection;
+use Nowo\MailKitBundle\Mailbox\Imap\Client\WebklexImapConnector;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapAuthMode;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapEncryption;
+use PHPUnit\Framework\MockObject\MockObject;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use Webklex\PHPIMAP\Connection\Protocols\ImapProtocol;
+use Webklex\PHPIMAP\Connection\Protocols\Response;
+use Webklex\PHPIMAP\Exceptions\AuthFailedException;
+use Webklex\PHPIMAP\Exceptions\ConnectionFailedException;
+use Webklex\PHPIMAP\Exceptions\ImapServerErrorException;
+
+use function fopen;
+
+/**
+ * 2.12.0 default IMAP client on webklex/php-imap's protocol layer, with the protocol mocked (no network): TLS options
+ * (verification on, peer name = host, checked address), deadlines, login / XOAUTH2, fixed failures, read-only reads,
+ * MOVE with the UID EXPUNGE fallback, modified UTF-7 folder names.
+ */
+final class WebklexImapClientTest extends TestCase
+{
+    public function testConnectPinsTheAddressAndVerifiesTheCertificate(): void
+    {
+        $protocol = $this->protocol();
+        $protocol->expects(self::once())->method('setConnectionTimeout')->with(7);
+        $protocol->expects(self::once())->method('setSslOptions')->with(self::callback(static fn (array $options): bool => $options['peer_name'] === 'imap.example.com' && $options['verify_peer'] === true && $options['verify_peer_name'] === true && $options['allow_self_signed'] === false));
+        $protocol->expects(self::once())->method('connect')->with('[2606:2800::1]', 993)->willReturn(true);
+        $protocol->method('getStream')->willReturn(fopen('php://memory', 'r+'));
+        $protocol->expects(self::once())->method('login')->with('inbox@example.com', 'secret')->willReturn(self::response(['OK']));
+        $connector  = new WebklexImapConnector(static fn (ImapEncryption $encryption): ImapProtocol => $protocol);
+        $connection = $connector->connect(new ImapEndpoint('imap.example.com', '2606:2800::1', 993, ImapEncryption::Ssl, 7, 20), 'inbox@example.com', 'secret', ImapAuthMode::Password);
+        self::assertInstanceOf(WebklexImapConnection::class, $connection);
+
+        $xoauth = $this->protocol();
+        $xoauth->method('connect')->willReturn(true);
+        $xoauth->method('getStream')->willReturn(false);
+        $xoauth->expects(self::once())->method('authenticate')->with('inbox@example.com', 'token')->willReturn(self::response(['OK']));
+        (new WebklexImapConnector(static fn (): ImapProtocol => $xoauth))->connect(new ImapEndpoint('imap.example.com', '93.184.215.14', 143, ImapEncryption::StartTls), 'inbox@example.com', 'token', ImapAuthMode::XOAuth2);
+    }
+
+    public function testConnectAndLoginFailuresAreFixed(): void
+    {
+        $endpoint = new ImapEndpoint('imap.example.com', '93.184.215.14', 993, ImapEncryption::Ssl);
+        $down     = $this->protocol();
+        $down->method('connect')->willThrowException(new ConnectionFailedException('connection failed'));
+        $down->expects(self::once())->method('logout');
+        $this->assertFailure(ImapFailure::CONNECT, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): ImapProtocol => $down))->connect($endpoint, 'u', 'p', ImapAuthMode::Password));
+
+        $refused = $this->protocol();
+        $refused->method('connect')->willReturn(true);
+        $refused->method('login')->willThrowException(new ImapServerErrorException('A1 NO LOGIN u p'));
+        $this->assertFailure(ImapFailure::AUTH, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): ImapProtocol => $refused))->connect($endpoint, 'u', 'p', ImapAuthMode::Password));
+
+        $token = $this->protocol();
+        $token->method('connect')->willReturn(true);
+        $token->method('authenticate')->willReturn(self::response(['NO'])->addError('got failure response'));
+        $this->assertFailure(ImapFailure::AUTH, static fn (): ImapConnectionInterface => (new WebklexImapConnector(static fn (): ImapProtocol => $token))->connect($endpoint, 'u', 't', ImapAuthMode::XOAuth2));
+
+        // The default protocol object, against a closed local port: refused, no exception leaks.
+        $this->assertFailure(ImapFailure::CONNECT, static fn (): ImapConnectionInterface => (new WebklexImapConnector())->connect(new ImapEndpoint('localhost', '127.0.0.1', 1, ImapEncryption::StartTls, 1, 1), 'u', 'p', ImapAuthMode::Password));
+    }
+
+    public function testFoldersAreOpenedReadOnlyOrReadWrite(): void
+    {
+        $protocol = $this->protocol();
+        $protocol->expects(self::once())->method('examineFolder')->with('INBOX')->willReturn(self::response(['uidvalidity' => 5, 'uidnext' => 9, 'exists' => 3]));
+        $protocol->expects(self::once())->method('selectFolder')->with('Entrada &AOk-')->willReturn(self::response(['uidvalidity' => 5]));
+        $connection = new WebklexImapConnection($protocol);
+        $status     = $connection->examine('INBOX');
+        self::assertSame([5, 9, 3], [$status->uidValidity, $status->uidNext, $status->exists]);
+        $status = $connection->select('Entrada é');
+        self::assertSame([5, 0, 0], [$status->uidValidity, $status->uidNext, $status->exists]);
+    }
+
+    public function testFolderFailures(): void
+    {
+        $cases = [
+            ImapFailure::FOLDER_MISSING => [new ImapServerErrorException('NO'), null],
+            ImapFailure::PROTOCOL       => [new RuntimeException('timeout'), null],
+        ];
+        foreach ($cases as $kind => [$exception]) {
+            $protocol = $this->protocol();
+            $protocol->method('examineFolder')->willThrowException($exception);
+            $this->assertFailure($kind, static fn (): ImapFolderStatus => (new WebklexImapConnection($protocol))->examine('INBOX'));
+        }
+        $errors = $this->protocol();
+        $errors->method('examineFolder')->willReturn(self::response(['uidvalidity' => 1])->addError('request failed'));
+        $this->assertFailure(ImapFailure::FOLDER_MISSING, static fn (): ImapFolderStatus => (new WebklexImapConnection($errors))->examine('INBOX'));
+        $noValidity = $this->protocol();
+        $noValidity->method('examineFolder')->willReturn(self::response(['uidnext' => 4]));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn (): ImapFolderStatus => (new WebklexImapConnection($noValidity))->examine('INBOX'));
+    }
+
+    public function testSearchSizesAndFetches(): void
+    {
+        $protocol = $this->protocol();
+        $protocol->method('search')->willReturnCallback(static fn (array $criteria): Response => match ($criteria[0]) {
+            'SINCE' => self::response(['7', '3', 'x', 3]),
+            default => self::response(['12']),
+        });
+        $protocol->method('fetch')->willReturnCallback(static fn (array $items, array $uids): Response => match ($items[0]) {
+            'RFC822.SIZE'   => self::response([3 => '120', 7 => 99, 'x' => 1, 8 => 'big']),
+            'RFC822'        => self::response([3 => "Subject: a\r\n\r\nb"]),
+            'RFC822.HEADER' => self::response([3 => "Subject: a\r\n"]),
+            default         => self::response([]),
+        });
+        $connection = new WebklexImapConnection($protocol);
+        self::assertSame([3, 7], $connection->searchSince(new DateTimeImmutable('2026-12-01')));
+        self::assertSame([], $connection->searchFrom(20), 'n:* also returns the highest UID below n');
+        self::assertSame([12], $connection->searchFrom(12));
+        self::assertSame([], $connection->sizes([]));
+        self::assertSame([3 => 120, 7 => 99], $connection->sizes([3, 7, 8]));
+        self::assertSame("Subject: a\r\n\r\nb", $connection->fetchRaw(3));
+        self::assertNull($connection->fetchRaw(4));
+        self::assertSame("Subject: a\r\n", $connection->fetchHeader(3));
+        self::assertNull($connection->fetchHeader(4));
+
+        $broken = $this->protocol();
+        $broken->method('search')->willThrowException(new RuntimeException('x'));
+        $broken->method('fetch')->willThrowException(new RuntimeException('x'));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn (): array => (new WebklexImapConnection($broken))->searchFrom(1));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn (): ?string => (new WebklexImapConnection($broken))->fetchRaw(1));
+        $odd = $this->protocol();
+        $odd->method('search')->willReturn(self::response('no list'));
+        $odd->method('fetch')->willReturn(self::response('no list'));
+        self::assertSame([], (new WebklexImapConnection($odd))->searchFrom(1));
+        self::assertSame([], (new WebklexImapConnection($odd))->sizes([1]));
+    }
+
+    public function testFlagsMovesAndFolders(): void
+    {
+        $protocol = $this->protocol();
+        $protocol->method('escapeString')->willReturnArgument(0);
+        $protocol->expects(self::exactly(2))->method('store');
+        $commands = [];
+        $protocol->method('requestAndResponse')->willReturnCallback(static function (string $command, array $tokens) use (&$commands): Response {
+            $commands[] = $command;
+            if ($command === 'UID MOVE' && $tokens[0] === '5') {
+                throw new ImapServerErrorException('NO MOVE');
+            }
+            if ($command === 'UID EXPUNGE') {
+                throw new ImapServerErrorException('BAD');
+            }
+
+            return self::response(['OK']);
+        });
+        $protocol->method('folders')->willReturnCallback(static fn (string $reference, string $name): Response => self::response(['Processed' => [], 'inbox' => []]));
+        $protocol->expects(self::once())->method('createFolder')->with('Hecho &AOk-');
+        $connection = new WebklexImapConnection($protocol);
+        $connection->addSeen(4);
+        $connection->move(4, 'Processed');
+        $connection->move(5, 'Processed');
+        self::assertSame(['UID MOVE', 'UID MOVE', 'UID COPY', 'UID EXPUNGE'], $commands);
+        self::assertTrue($connection->exists('Processed'));
+        self::assertTrue($connection->exists('INBOX'));
+        self::assertFalse($connection->exists('Other'));
+        $connection->create('Hecho é');
+    }
+
+    public function testFlagMoveAndFolderFailures(): void
+    {
+        $protocol = $this->protocol();
+        $protocol->method('escapeString')->willReturnArgument(0);
+        $protocol->method('store')->willThrowException(new RuntimeException('x'));
+        $protocol->method('requestAndResponse')->willReturnCallback(static function (string $command): Response {
+            throw $command === 'UID MOVE' ? new RuntimeException('broken pipe') : new ImapServerErrorException('NO');
+        });
+        $protocol->method('folders')->willThrowException(new RuntimeException('x'));
+        $protocol->method('createFolder')->willThrowException(new ImapServerErrorException('NO'));
+        $connection = new WebklexImapConnection($protocol);
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn () => $connection->addSeen(1));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn () => $connection->move(1, 'Processed'));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn (): bool => $connection->exists('Processed'));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn () => $connection->create('Processed'));
+
+        $noMove = $this->protocol();
+        $noMove->method('escapeString')->willReturnArgument(0);
+        $noMove->method('requestAndResponse')->willThrowException(new ImapServerErrorException('NO'));
+        $this->assertFailure(ImapFailure::PROTOCOL, static fn () => (new WebklexImapConnection($noMove))->move(1, 'Processed'));
+    }
+
+    public function testCloseLogsOutOnceAndNeverThrows(): void
+    {
+        $protocol = $this->protocol();
+        $protocol->expects(self::once())->method('logout')->willThrowException(new AuthFailedException('x'));
+        $connection = new WebklexImapConnection($protocol);
+        $connection->close();
+        $connection->close();
+    }
+
+    /**
+     * @return ImapProtocol&MockObject
+     */
+    private function protocol(): ImapProtocol
+    {
+        return $this->createMock(ImapProtocol::class);
+    }
+
+    private static function response(mixed $result): Response
+    {
+        return (new Response(0))->setResult($result);
+    }
+
+    /**
+     * @param callable(): mixed $call
+     */
+    private function assertFailure(string $kind, callable $call): void
+    {
+        try {
+            $call();
+            self::fail('Expected ' . $kind);
+        } catch (ImapFailure $failure) {
+            self::assertSame($kind, $failure->kind);
+            self::assertStringNotContainsString('LOGIN', $failure->getMessage());
+            self::assertNull($failure->getPrevious(), 'the library exception is never chained');
+        }
+    }
+}

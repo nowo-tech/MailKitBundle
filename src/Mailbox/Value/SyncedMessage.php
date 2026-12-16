@@ -50,6 +50,9 @@ final readonly class SyncedMessage
      * @param OnBehalfOf|null $onBehalfOf 2.11.0: the writer recorded with the send, on a {@see MessageOrigin::SentCopy}
      *                                    only (null for every other message, and once the send row was purged or the
      *                                    writer erased)
+     * @param string|null $rawMime 2.12.0: the RFC 5322 source of an IMAP message within `limits.max_message_bytes`
+     *                             (parse it yourself if you need more than the normalised fields); null for the other
+     *                             providers and for an oversized message. Untrusted, like every other field
      */
     public function __construct(
         public MailboxId $mailbox,
@@ -81,6 +84,7 @@ final readonly class SyncedMessage
         public bool $oversized,
         public MessageOrigin $origin,
         public ?OnBehalfOf $onBehalfOf = null,
+        public ?string $rawMime = null,
     ) {
     }
 
@@ -136,6 +140,7 @@ final readonly class SyncedMessage
             'oversized'           => $this->oversized,
             'origin'              => $this->origin,
             'onBehalfOf'          => $this->onBehalfOf,
+            'rawMime'             => $this->rawMime,
         ];
 
         return new self(...array_replace($arguments, $changes));

@@ -12,6 +12,7 @@ Bundle-specific security analysis. The short GitHub reporting policy lives in [`
 - [Personal data (GDPR)](#personal-data-gdpr)
 - [E-mail open and click tracking (1.10)](#e-mail-open-and-click-tracking-110)
 - [Delegated mailboxes (2.5.0)](#delegated-mailboxes-250)
+- [IMAP mailboxes (2.12.0)](#imap-mailboxes-2120)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Logging](#logging)
 - [Resource limits and timeouts](#resource-limits-and-timeouts)
@@ -299,6 +300,29 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   2.5: …`) and a compiler-log line; **3.0 fails the build**. Give it a client with `retry_failed: false`.
 - Not detectable: a static factory that returns a retrying client, or a custom retry decorator that is not a
   `RetryableHttpClient`. The rule is documented: the client given to MailKit must not retry.
+
+## IMAP mailboxes (2.12.0)
+
+- **TLS only**: implicit TLS or STARTTLS; plain IMAP is refused when the account is built. The certificate is always
+  verified against the server name (TLS 1.2+, no self-signed, no option to turn it off).
+- **Server address guard**: the name is resolved once (bounded lookup, `imap.dns_timeout`); private, loopback,
+  link-local, reserved, single-label and `.local` / `.internal` names are refused unless listed in the env-only
+  `imap.allowed_hosts` or `imap.allow_private` is on; cloud-metadata addresses are always refused. When any resolved
+  address is blocked the server is refused (no mixed answers).
+- **DNS rebinding**: the connection goes to the checked address (the name is used only for SNI and the certificate
+  check), so a second lookup cannot point it elsewhere.
+- **Bounded reads**: connect 10 s and read 30 s by default; the size is read before the download and a message over
+  `limits.max_message_bytes` is never downloaded; header sections are parsed up to 1000 headers / 64 KB per header,
+  500 addresses and 100 attachments.
+- **Secrets**: the password comes from your account provider for each call, is wrapped in `SensitiveParameterValue`,
+  never serialised (`ImapAccount` refuses `serialize()`), never in `var_dump()` output, and the user name / password
+  are refused when they contain CR / LF / NUL (no command injection). Library exceptions (which can quote the command)
+  are never chained or logged: failures carry a fixed message and a reason code.
+- **Logs** carry the mailbox id, the operation and the reason code only: no address, subject, body or credential.
+- **Untrusted content**: `Authentication-Results` headers of an IMAP message are not trusted (anyone can write them);
+  HTML is sanitised as for the other providers; attachment names are neutralised.
+- Read-only by design: MailKit never sends through IMAP, never deletes a message (the fallback without MOVE expunges
+  only the UID it copied) and never reads with a flag change (`EXAMINE`).
 
 ## Stored e-mail templates (2.7.0)
 

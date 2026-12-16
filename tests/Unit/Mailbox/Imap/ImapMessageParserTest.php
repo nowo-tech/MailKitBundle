@@ -195,4 +195,19 @@ final class ImapMessageParserTest extends TestCase
         self::assertNotSame([], $parsed->headers);
         self::assertTrue((new ImapMessageParser())->parse(ImapMessages::rich())->bounded);
     }
+
+    public function testPartCountsAddUpAcrossLevels(): void
+    {
+        // Each level alone stays under MAX_MIME_PARTS; nested and sibling parts together do not.
+        $inner = '';
+        for ($i = 0; $i < 490; ++$i) {
+            $inner .= "--i\r\nContent-Type: text/plain\r\n\r\nx\r\n";
+        }
+        $siblings = str_repeat("--o\r\nContent-Type: text/plain\r\n\r\ny\r\n", 20);
+        $raw      = "Content-Type: multipart/mixed; boundary=\"o\"\r\n\r\n--o\r\nContent-Type: multipart/mixed; boundary=\"i\"\r\n\r\n" . $inner . "--i--\r\n" . $siblings . "--o--\r\n";
+        self::assertFalse(ImapMessageParser::mimeBounded($raw));
+
+        // A part without an empty line but with few lines: its lines are all header (as the library reads it).
+        self::assertTrue(ImapMessageParser::mimeBounded("Content-Type: multipart/mixed; boundary=\"b\"\r\n\r\n--b\r\nContent-Type: text/plain\r\nX-No-Blank: 1\r\n--b--\r\n"));
+    }
 }

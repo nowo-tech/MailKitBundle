@@ -13,11 +13,12 @@ use Webklex\PHPIMAP\Config;
 use Webklex\PHPIMAP\Exceptions\ImapServerErrorException;
 
 use function hrtime;
+use function in_array;
 use function is_resource;
 use function preg_match;
 use function str_contains;
 use function stream_set_timeout;
-use function stripos;
+use function strtoupper;
 
 /**
  * The default {@see ImapConnectorInterface} (2.12.0) on `webklex/php-imap`'s protocol layer (pure PHP; `ext-imap` is not
@@ -27,9 +28,13 @@ use function stripos;
  * - The connection goes to the address the host guard checked, never to a fresh DNS answer; the certificate is verified
  *   against the account's host name (`peer_name`, also sent as SNI). Verification cannot be turned off.
  * - TLS 1.2 or 1.3, implicit or after STARTTLS (before any credential).
- * - Connect deadline (TCP and handshake), a read deadline on every later read and a deadline for the whole operation.
- * - Only a `NO` / `BAD` answer to LOGIN / AUTHENTICATE is a refusal ({@see ImapFailure::AUTH}: the mailbox pauses);
- *   a timeout, a reset, `BYE` or `NO [UNAVAILABLE]` is {@see ImapFailure::CONNECT} (retried).
+ * - Connect deadline (TCP and handshake), a read deadline on every later read and a deadline for the whole operation;
+ *   literals over the endpoint's read limit are refused unread and the operation has a byte budget.
+ * - XOAUTH2: the token is a sensitive parameter (never in a stack trace).
+ * - Only a `NO` / `BAD` answer to LOGIN / AUTHENTICATE, without a response code or with a credential one
+ *   ({@see self::REFUSAL_CODES}), is a refusal ({@see ImapFailure::AUTH}: the mailbox pauses); any other response code
+ *   (`[UNAVAILABLE]`, `[INUSE]`, `[LIMIT]`, `[SERVERBUG]`…), a timeout, a reset or `BYE` is {@see ImapFailure::CONNECT}
+ *   (retried).
  * - Failures become {@see ImapFailure} with a fixed message: the library's exceptions can quote the command (credentials
  *   included), so they are never rethrown, logged or chained.
  *
@@ -37,6 +42,9 @@ use function stripos;
  */
 final readonly class WebklexImapConnector implements ImapConnectorInterface
 {
+    /** Response codes (RFC 5530, RFC 2060 `ALERT`) that are a verdict on the credentials or the account. */
+    public const REFUSAL_CODES = ['AUTHENTICATIONFAILED', 'AUTHORIZATIONFAILED', 'EXPIRED', 'PRIVACYREQUIRED', 'CONTACTADMIN', 'NOPERM', 'ALERT'];
+
     /**
      * @param (Closure(ImapEncryption): GuardedImapProtocol)|null $protocols builds the protocol object (tests); null = a
      *                                                                       new {@see GuardedImapProtocol} with
@@ -54,6 +62,8 @@ final readonly class WebklexImapConnector implements ImapConnectorInterface
         $protocol = $this->protocols instanceof Closure ? ($this->protocols)($endpoint->encryption) : new GuardedImapProtocol(Config::make(), true, $endpoint->encryption->value);
         // @igor-ignore - The protocol object is built for this connection only (one per call) and never shared.
         $protocol->setDeadline((int) hrtime(true) + $endpoint->operationTimeout * 1_000_000_000);
+        // @igor-ignore - The protocol object is built for this connection only (one per call) and never shared.
+        $protocol->setReadLimits($endpoint->readTimeout, $endpoint->maxReadBytes, $endpoint->byteBudget());
         // @igor-ignore - The protocol object is built for this connection only (one per call) and never shared.
         $protocol->setConnectionTimeout($endpoint->connectTimeout);
         // @igor-ignore - The protocol object is built for this connection only (one per call) and never shared.
@@ -95,10 +105,14 @@ final readonly class WebklexImapConnector implements ImapConnectorInterface
     }
 
     /**
-     * True for a `NO` / `BAD` status that is not `[UNAVAILABLE]` (RFC 5530: temporary).
+     * True for a `NO` / `BAD` status without a response code or with one of {@see REFUSAL_CODES}.
      */
     private function refused(string $status): bool
     {
-        return preg_match('/^\s*(?:NO|BAD)\b/i', $status) === 1 && stripos($status, '[UNAVAILABLE]') === false;
+        if (preg_match('/^\s*(?:NO|BAD)\b\s*(?:\[([A-Za-z-]+)[^\]]*\])?/i', $status, $match) !== 1) {
+            return false;
+        }
+
+        return !isset($match[1]) || in_array(strtoupper($match[1]), self::REFUSAL_CODES, true);
     }
 }

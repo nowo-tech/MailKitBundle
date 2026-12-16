@@ -320,8 +320,16 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   any part naming a boundary. Its split is replayed first in linear time; a part without an empty line or with more
   than 100 header lines, part headers over 64 KB, more than 500 parts, nesting deeper than 8 or a top-level header
   over 256 KB keeps the message out of the library (delivered as oversized, acknowledged, never redelivered).
-- **Login failures**: only `NO` / `BAD` to LOGIN / AUTHENTICATE pauses the mailbox; timeouts, resets, `BYE` and
-  `NO [UNAVAILABLE]` are retried. The library's XOAUTH2 code writes server challenges to the PHP error log: MailKit
+  Memory (audit ZLD-v): the library keeps about three copies of a part per nesting level, so the nested multiparts
+  may add up to the message size plus 1 MB only, a header field may be 16 KB once unfolded, and nothing larger than
+  `imap.max_parse_bytes` (10 MB by default) is parsed.
+- **Socket reads** (audit ZLD-v): non-blocking reads in 8 KB chunks; the per-read timeout and the operation deadline
+  are checked between reads, a `{N}` literal over the read cap is refused unread, a line without an end is cut, and
+  an operation has a byte budget (twice the cap plus 16 MB).
+- **Login failures**: only `NO` / `BAD` to LOGIN / AUTHENTICATE without a response code or with a credential one
+  (`AUTHENTICATIONFAILED`, `AUTHORIZATIONFAILED`, `EXPIRED`, `PRIVACYREQUIRED`, `CONTACTADMIN`, `NOPERM`, `ALERT`)
+  pauses the mailbox; timeouts, resets, `BYE` and other codes (`UNAVAILABLE`, `INUSE`, `LIMIT`, `SERVERBUG`…) are
+  retried. The XOAUTH2 token is a `#[SensitiveParameter]`. The library's XOAUTH2 code writes server challenges to the PHP error log: MailKit
   uses its own XOAUTH2 exchange, which logs nothing.
 - **Secrets**: the password comes from your account provider for each call, is wrapped in `SensitiveParameterValue`,
   never serialised (`ImapAccount` refuses `serialize()`), never in `var_dump()` output, and the user name / password

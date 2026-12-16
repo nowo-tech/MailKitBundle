@@ -62,7 +62,8 @@ All notable changes to this project are documented here. The format follows
   login (only a `NO` / `BAD` answer pauses the mailbox); connect, read and per-operation deadlines
   (`imap.operation_timeout`); `Authentication-Results` and `X-MS-Exchange-Organization-*` headers of IMAP messages are
   ignored. The account comes from the new `Mailbox\Port\MailboxImapAccountProviderInterface`. Sending stays on SMTP.
-  `webklex/php-imap` < 6.2 is a declared conflict.
+  Messages over `imap.max_parse_bytes` (10 MB) or over the MIME parser's structure and memory bounds are delivered
+  with their headers only. `webklex/php-imap` < 6.2 and >= 7 are declared conflicts.
 - **IMAP Test connection probe** (`Mailbox\Imap\ImapConnectionProbeInterface`): logs in and checks the folders
   without reading any message; returns a reason code. Expose it to admins only, rate-limited.
 - `Mailbox\Imap\Client\ImapConnectorInterface`: the IMAP client seam (default on `webklex/php-imap`); the bundle's

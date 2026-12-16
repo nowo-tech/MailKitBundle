@@ -148,6 +148,7 @@ final class Configuration implements ConfigurationInterface
                             ->info('Resolve DSN host names and refuse those pointing at private addresses (bounded lookup, see dns_timeout).')
                             ->defaultTrue()
                         ->end()
+                        ->integerNode('max_parse_bytes')->info('Largest message given to the MIME parser; a larger one is delivered with its headers only (like an oversized one) and acknowledged.')->defaultValue(10_485_760)->min(65_536)->max(67_108_864)->end()
                         ->floatNode('dns_timeout')
                             ->info('Deadline of one DNS lookup, in seconds (REQ-RUNTIME-001).')
                             ->defaultValue(2.0)

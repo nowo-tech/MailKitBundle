@@ -10,7 +10,6 @@ use Webklex\PHPIMAP\Exceptions\ImapServerErrorException;
 use Webklex\PHPIMAP\IMAP;
 
 use function array_keys;
-use function array_values;
 use function ctype_digit;
 use function is_array;
 use function is_int;
@@ -18,7 +17,6 @@ use function is_string;
 use function max;
 use function mb_convert_encoding;
 use function preg_match;
-use function sort;
 
 /**
  * One session of {@see WebklexImapConnector} (2.12.0). Folder names are sent in IMAP modified UTF-7; messages are read
@@ -57,18 +55,28 @@ final class WebklexImapConnection implements ImapConnectionInterface
     /**
      * {@inheritDoc}
      */
-    public function searchSince(DateTimeImmutable $day): array
+    public function searchSince(DateTimeImmutable $day, int $limit = self::MAX_UIDS): array
     {
-        return $this->search(['SINCE', $day->format('d-M-Y')], 1);
+        return $this->search('SINCE ' . $day->format('d-M-Y'), $limit, 1);
     }
 
     /**
      * {@inheritDoc}
      */
-    public function searchFrom(int $uid): array
+    public function searchFrom(int $uid, int $limit = self::MAX_UIDS): array
     {
         // "n:*" also matches the highest UID when every UID is below n (RFC 3501): filtered out here.
-        return $this->search(['UID', $uid . ':*'], $uid);
+        return $this->search('UID ' . $uid . ':*', $limit, $uid);
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function highestUid(): int
+    {
+        $uids = $this->search('UID *', 1, 1);
+
+        return $uids === [] ? 0 : $uids[0];
     }
 
     /**
@@ -226,30 +234,17 @@ final class WebklexImapConnection implements ImapConnectionInterface
     }
 
     /**
-     * @param list<string> $criteria
+     * Read by MailKit's streaming reader (audit ZLD-v4-M-2): linear, under the deadline, at most `$limit` UIDs kept.
      *
      * @return list<int>
      */
-    private function search(array $criteria, int $min): array
+    private function search(string $criteria, int $limit, int $min): array
     {
         try {
-            $data = $this->protocol->search($criteria, IMAP::ST_UID)->data();
+            return $this->protocol->uidSearch($criteria, $limit, $min);
         } catch (Throwable) {
             throw new ImapFailure(ImapFailure::PROTOCOL, 'search');
         }
-        $uids = [];
-        foreach (is_array($data) ? $data : [] as $value) {
-            if ((is_string($value) && ctype_digit($value)) || is_int($value)) {
-                $uid = (int) $value;
-                if ($uid >= $min) {
-                    $uids[$uid] = $uid;
-                }
-            }
-        }
-        $uids = array_values($uids);
-        sort($uids);
-
-        return $uids;
     }
 
     /**

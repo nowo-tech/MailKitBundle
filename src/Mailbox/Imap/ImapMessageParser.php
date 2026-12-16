@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Imap;
 
+use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapFailure;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeAborted;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeResult;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeRunnerInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeUnavailable;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\InProcessMimeRunner;
 use Psr\Log\LoggerInterface;
 use Stringable;
@@ -133,13 +135,13 @@ final readonly class ImapMessageParser
     public function __construct(
         private ?ImapMimeRunnerInterface $runner = null,
         int $maxParseBytes = self::DEFAULT_MAX_PARSE_BYTES,
-        ?LoggerInterface $logger = null,
+        private ?LoggerInterface $logger = null,
         ?string $memoryLimit = null,
     ) {
         $limit = self::bytes($memoryLimit ?? ini_get('memory_limit'));
         $cap   = $limit > 0 ? intdiv($limit, self::MEMORY_LIMIT_DIVISOR) : $maxParseBytes;
         if ($cap < $maxParseBytes) {
-            $logger?->warning('MailKit IMAP: imap.max_parse_bytes lowered to fit memory_limit.', ['configured' => $maxParseBytes, 'effective' => $cap]);
+            $this->logger?->warning('MailKit IMAP: imap.max_parse_bytes lowered to fit memory_limit.', ['configured' => $maxParseBytes, 'effective' => $cap]);
         }
         $this->effectiveMaxParseBytes = min($maxParseBytes, $cap);
     }
@@ -163,6 +165,8 @@ final readonly class ImapMessageParser
 
     /**
      * Headers and, when `$withBody`, bodies and attachments.
+     *
+     * @throws ImapFailure the isolated parse could not run (the machine, not the message: retried later)
      */
     public function parse(string $raw, bool $withBody = true): ImapParsedMessage
     {
@@ -181,9 +185,17 @@ final readonly class ImapMessageParser
 
         try {
             $result = ($this->runner ?? new InProcessMimeRunner())->run($raw);
-        } catch (ImapMimeAborted) {
+        } catch (ImapMimeAborted $aborted) {
             // Over the CPU time or memory of the isolated parse, or it crashed: like an oversized message.
+            if ($aborted->reason === ImapMimeAborted::MEMORY) {
+                // Under the cap, so the child's memory_limit is too low for this message (audit ZLD-v4-M-1).
+                $this->logger?->warning('MailKit IMAP: the isolated MIME parse ran out of memory on a message under imap.max_parse_bytes.', ['reason' => ImapMimeAborted::MEMORY, 'bytes' => $size]);
+            }
+
             return new ImapParsedMessage($headers, null, null, [], false);
+        } catch (ImapMimeUnavailable) {
+            // Audit ZLD-v4-L-2: not the message's doing; the operation fails as transient and is retried.
+            throw new ImapFailure(ImapFailure::PARSE_UNAVAILABLE, 'parse');
         }
         if (!$result instanceof ImapMimeResult) {
             // The library could not read the body: the message keeps its headers and raw source.

@@ -10,8 +10,11 @@ use Nowo\MailKitBundle\Mailbox\Imap\Mime\IsolatedMimeRunner;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 
+use function chdir;
 use function chmod;
 use function file_put_contents;
+use function getcwd;
+use function hrtime;
 use function mkdir;
 use function rmdir;
 use function sys_get_temp_dir;
@@ -32,9 +35,27 @@ final class ImapMimeRunnersTest extends TestCase
         self::assertInstanceOf(IsolatedMimeRunner::class, ImapMimeRunners::create(true, PHP_BINARY, 10, 1024, null, true));
 
         $logger = $this->createMock(LoggerInterface::class);
-        $logger->expects(self::exactly(2))->method('warning')->with(self::stringContains('in process'));
+        $logger->expects(self::exactly(3))->method('warning')->with(self::stringContains('in process'));
         self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(true, PHP_BINARY, 10, 1024, $logger, false));
         self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(true, '/nonexistent/php', 10, 1024, $logger, true));
+        // Audit ZLD-v4-L-2: a binary that is not a PHP CLI (FrankenPHP's, FPM's) is never used.
+        self::assertInstanceOf(InProcessMimeRunner::class, ImapMimeRunners::create(true, PHP_BINARY, 10, 1024, $logger, true, static fn (string $php): bool => false));
+    }
+
+    public function testTheCliProbe(): void
+    {
+        self::assertTrue(ImapMimeRunners::isCli(PHP_BINARY));
+        self::assertFalse(ImapMimeRunners::isCli('/bin/sh'), 'not PHP: no "cli" printed');
+        self::assertFalse(ImapMimeRunners::isCli(PHP_BINARY, 5, '/nonexistent/dir/null'), 'not started');
+        $dir = sys_get_temp_dir() . '/mk-probe-' . uniqid();
+        mkdir($dir);
+        file_put_contents($dir . '/slow', "#!/bin/sh\nsleep 10\n");
+        chmod($dir . '/slow', 0o755);
+        $started = hrtime(true);
+        self::assertFalse(ImapMimeRunners::isCli($dir . '/slow', 1), 'over its time');
+        self::assertLessThan(5_000_000_000, hrtime(true) - $started);
+        unlink($dir . '/slow');
+        rmdir($dir);
     }
 
     public function testThePhpBinary(): void
@@ -51,6 +72,11 @@ final class ImapMimeRunnersTest extends TestCase
         self::assertSame($dir . '/php', ImapMimeRunners::phpBinary(null, 'frankenphp', '', '' . PATH_SEPARATOR . '/nonexistent' . PATH_SEPARATOR . $dir));
         self::assertNull(ImapMimeRunners::phpBinary(null, 'fpm-fcgi', '', '/nonexistent'));
         self::assertNull(ImapMimeRunners::phpBinary(null, 'fpm-fcgi', '', ''));
+        // Audit ZLD-v4-I-1e: a relative entry resolves against the current directory, never used.
+        $cwd = (string) getcwd();
+        chdir($dir); // @phpstan-ignore frankenphp.worker.noChdir (a test, restored below)
+        self::assertNull(ImapMimeRunners::phpBinary(null, 'fpm-fcgi', '', '.' . PATH_SEPARATOR . 'bin'));
+        chdir($cwd); // @phpstan-ignore frankenphp.worker.noChdir (a test, restoring the directory)
         unlink($dir . '/php');
         rmdir($dir);
     }

@@ -60,6 +60,7 @@ use function fopen;
 use function fread;
 use function fwrite;
 use function hrtime;
+use function in_array;
 use function intdiv;
 use function is_resource;
 use function is_string;
@@ -119,6 +120,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
      * @param int $connectTimeout seconds to open a connection (TCP and TLS)
      * @param int $readTimeout seconds of silence tolerated on every later read
      * @param int $operationTimeout seconds one operation (connect, login, commands, reads) may take in all
+     * @param int $maxUidsPerRun most UIDs one listing keeps (`imap.max_uids_per_run`); the rest come in later runs
      */
     public function __construct(
         private ImapConnectorInterface $connector,
@@ -132,6 +134,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         private ?LoggerInterface $logger = null,
         private int $operationTimeout = 120,
         private ImapParsedMessageMemo $memo = new ImapParsedMessageMemo(),
+        private int $maxUidsPerRun = ImapConnectionInterface::MAX_UIDS,
     ) {
     }
 
@@ -193,12 +196,15 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $this->assertFolder($folder);
         $position = $this->cursor($cursor);
 
-        return $this->run($session, 'list', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($position, $since, $pageSize): ChangePage {
+        // At least one more than a page, so a cut answer still reports more to come.
+        $limit = max($this->maxUidsPerRun, $pageSize + 1);
+
+        return $this->run($session, 'list', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($position, $since, $pageSize, $limit): ChangePage {
             $status = $connection->examine($account->folder);
             if ($position !== null && $position[0] !== $status->uidValidity) {
                 throw new CursorExpired();
             }
-            $uids = $position === null ? $connection->searchSince(new DateTimeImmutable('@' . $since)) : $connection->searchFrom($position[1] + 1);
+            $uids = $position === null ? $connection->searchSince(new DateTimeImmutable('@' . $since), $limit) : $connection->searchFrom($position[1] + 1, $limit);
             $page = array_slice($uids, 0, max(1, $pageSize));
             if ($page !== []) {
                 $last = max($page);
@@ -207,8 +213,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
             } elseif ($status->uidNext > 0) {
                 $last = $status->uidNext - 1;
             } else {
-                $all  = $connection->searchFrom(1);
-                $last = $all === [] ? 0 : max($all);
+                $last = $connection->highestUid();
             }
             $items = [];
             foreach ($page as $uid) {
@@ -645,7 +650,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         if ($failure->kind === ImapFailure::AUTH) {
             return new MailboxGrantFailure(GrantFailureReason::Revoked, 'IMAP login refused the mailbox credentials (' . $operation . ').');
         }
-        $transient = $failure->kind === ImapFailure::CONNECT || $failure->kind === ImapFailure::PROTOCOL;
+        $transient = in_array($failure->kind, [ImapFailure::CONNECT, ImapFailure::PROTOCOL, ImapFailure::PARSE_UNAVAILABLE], true);
 
         return new MailboxProviderFailure(
             'IMAP ' . $operation . ' failed (' . $failure->kind . ').',

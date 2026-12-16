@@ -68,7 +68,7 @@ final class GuardedImapProtocolTest extends TestCase
 
     public function testLinesAreReadInChunksUnderTheDeadline(): void
     {
-        $long = str_repeat('x', 70_000);
+        $long = str_repeat('x', 10_000);
         $this->send("* OK ready\r\n" . $long . "\r\nlast");
         $response = new Response(0);
         self::assertSame("* OK ready\r\n", $this->protocol->nextLine($response));
@@ -114,11 +114,11 @@ final class GuardedImapProtocolTest extends TestCase
 
     public function testALiteralOverTheLimitIsRefusedUnread(): void
     {
-        // Audit ZLD-v-L-1: the announcement is refused before its bytes are read.
-        $this->protocol->setReadLimits(30, 100, 1_000_000);
-        $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* 2 FETCH (UID 2 BODY[]<0> {101}\r\n");
+        // Audit ZLD-v-L-1: the announcement is refused before its bytes are read. Audit ZLD-v4-M-2: the library's own
+        // commands never need more than GuardedImapProtocol::LIBRARY_LINE.
+        $this->send("* 1 FETCH (UID 1 BODY[]<0> {16384}\r\n* 2 FETCH (UID 2 BODY[]<0> {16385}\r\n");
         $response = new Response(0);
-        self::assertSame("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n", $this->protocol->nextLine($response));
+        self::assertSame("* 1 FETCH (UID 1 BODY[]<0> {16384}\r\n", $this->protocol->nextLine($response));
         $this->expectException(RuntimeException::class);
         $this->expectExceptionMessage('literal over the limit');
         $this->protocol->nextLine($response);
@@ -128,14 +128,13 @@ final class GuardedImapProtocolTest extends TestCase
     {
         // Audit ZLD-v2-L-2: the library reads a literal from any token "{...}" whose text is numeric, wherever it is.
         $forms = [
-            'mid-line'       => "* 1 FETCH (BODY[] {101} UID 1)\r\n",
+            'mid-line'       => "* 1 FETCH (BODY[] {16385} UID 1)\r\n",
             'exponent'       => "* 1 FETCH (UID 1 BODY[]<0> {5e6}\r\n",
-            'trailing space' => "* 1 FETCH (UID 1 BODY[]<0> {101} \r\n",
-            'literal plus'   => "* 1 FETCH (UID 1 BODY[]<0> {101+}\r\n",
-            'no brace'       => "* 1 FETCH (UID 1 BODY[]<0> ({1011\r\n",
+            'trailing space' => "* 1 FETCH (UID 1 BODY[]<0> {16385} \r\n",
+            'literal plus'   => "* 1 FETCH (UID 1 BODY[]<0> {16385+}\r\n",
+            'no brace'       => "* 1 FETCH (UID 1 BODY[]<0> ({163851\r\n",
         ];
         foreach ($forms as $name => $line) {
-            $this->protocol->setReadLimits(30, 100, 1_000_000);
             $this->send($line);
             try {
                 $this->protocol->nextLine(new Response(0));
@@ -145,9 +144,98 @@ final class GuardedImapProtocolTest extends TestCase
             }
         }
         // Within the limit, and text that only looks like a marker.
-        $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* OK {abc} {} x{999}\r\n");
+        $this->send("* 1 FETCH (UID 1 BODY[]<0> {100}\r\n* OK {abc} {} x{99999}\r\n");
         self::assertStringEndsWith("{100}\r\n", $this->protocol->nextLine(new Response(0)));
-        self::assertSame("* OK {abc} {} x{999}\r\n", $this->protocol->nextLine(new Response(0)));
+        self::assertSame("* OK {abc} {} x{99999}\r\n", $this->protocol->nextLine(new Response(0)));
+    }
+
+    public function testALibraryLineOverItsLimitIsCut(): void
+    {
+        // Audit ZLD-v4-M-2: the library splits a line in quadratic time, outside the deadline: never a long one.
+        $this->send('* LIST () "/" ' . str_repeat('a ', 8200) . "\r\n");
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('line over the limit');
+        $this->protocol->nextLine(new Response(0));
+    }
+
+    public function testASearchAnswerIsStreamedAndCapped(): void
+    {
+        // Audit ZLD-v4-M-2: MailKit's reader, the lowest UIDs from the cursor kept, other lines skipped.
+        $this->send("* OK still here\r\n* SEARCH 5 3 9 1 7 3 x 12345678901\r\n* SEARCH\r\nTAG1 OK SEARCH done\r\n");
+        self::assertSame([1, 3, 5], $this->protocol->uidSearch('UID 1:*', 3));
+        self::assertStringStartsWith('TAG1 UID SEARCH UID 1:*', $this->received());
+        $this->send("* SEARCH 2\r\nTAG2 OK\r\n");
+        self::assertSame([], $this->protocol->uidSearch('UID 4:*', 10, 4), 'n:* also returns the highest UID below n');
+        $this->send("* SEARCH\nTAG3 OK\r\n");
+        self::assertSame([], $this->protocol->uidSearch('SINCE 01-Dec-2026', 10));
+        $this->send("TAG4 NO [CANNOT] search refused\r\n");
+
+        try {
+            $this->protocol->uidSearch('ALL', 10);
+            self::fail('NO is an error.');
+        } catch (ImapServerErrorException $error) {
+            self::assertStringStartsWith('NO', $error->getMessage());
+        }
+    }
+
+    public function testAHugeSearchAnswerIsLinearAndUnderTheDeadline(): void
+    {
+        // 200 000 UIDs (the library took seconds, quadratically, outside the deadline): read in linear time, 100 000 kept.
+        $answer = fopen('php://temp/maxmemory:0', 'w+');
+        self::assertIsResource($answer);
+        fwrite($answer, '* SEARCH');
+        for ($uid = 200_000; $uid >= 1; --$uid) {
+            fwrite($answer, ' ' . $uid);
+        }
+        fwrite($answer, "\r\nTAG1 OK\r\n");
+        rewind($answer);
+        $protocol = new ScriptedImapProtocol($answer);
+        $protocol->setReadLimits(30, 1000, 16_777_216);
+        $started = hrtime(true);
+        $uids    = $protocol->uidSearch('UID 1:*', 100_000);
+        self::assertLessThan(3_000_000_000, hrtime(true) - $started);
+        self::assertCount(100_000, $uids);
+        self::assertSame([1, 100_000], [$uids[0], $uids[99_999]]);
+
+        rewind($answer);
+        $late = new ScriptedImapProtocol($answer);
+        $late->setDeadline((int) hrtime(true) - 1);
+        try {
+            $late->uidSearch('UID 1:*', 100_000);
+            self::fail('The deadline stops the read.');
+        } catch (RuntimeException $failure) {
+            self::assertSame('operation deadline exceeded', $failure->getMessage());
+        }
+        $protocol->stream = false;
+        $late->stream     = false;
+        fclose($answer);
+    }
+
+    public function testABrokenSearchAnswer(): void
+    {
+        $this->send('* SEARCH 1 ' . str_repeat('9', 40));
+        try {
+            $this->protocol->uidSearch('ALL', 10);
+            self::fail('A word longer than any UID.');
+        } catch (RuntimeException $failure) {
+            self::assertSame('search answer malformed', $failure->getMessage());
+        }
+        $this->send("\r\n* SEARCH 1 2");
+        self::assertNotNull($this->server);
+        stream_socket_shutdown($this->server, STREAM_SHUT_WR);
+        try {
+            $this->protocol->uidSearch('ALL', 10);
+            self::fail('Cut by the server.');
+        } catch (RuntimeException $failure) {
+            self::assertSame('connection closed in a search answer', $failure->getMessage());
+        }
+        $memory = fopen('php://memory', 'r');
+        self::assertIsResource($memory);
+        $protocol         = new ScriptedImapProtocol($memory);
+        $protocol->stream = false;
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('not connected');
+        $protocol->uidSearch('ALL', 10);
     }
 
     public function testSectionsAreReadByTheLiteralAwareReader(): void
@@ -169,6 +257,54 @@ final class GuardedImapProtocolTest extends TestCase
         } catch (ImapServerErrorException $error) {
             self::assertStringStartsWith('NO', $error->getMessage());
         }
+    }
+
+    public function testAnswersAreReadByALinearScanner(): void
+    {
+        // Audit ZLD-v4-I-1a: no regular expression over server text; a 64 KB quoted body with escapes.
+        $quoted = str_repeat('ab\\"cd\\\\', 8192);
+        $this->send('* 3 FETCH (UID 7 BODY[]<0> "' . $quoted . "\")\r\nTAG1 OK\r\n");
+        $started = hrtime(true);
+        self::assertSame(str_repeat('ab"cd\\', 8192), $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.100000>', 100_000));
+        self::assertLessThan(1_000_000_000, hrtime(true) - $started);
+        // Odd answers: not a FETCH, a bad sequence number, nested lists with quotes, a cut list, a cut placeholder,
+        // a cut quote, a bracketed name with a list inside, the body before the UID.
+        $answers = "* 2 EXPUNGE\r\n* x FETCH (UID 7 BODY[]<0> \"no\")\r\n* 3 FETCH (UID 7 BODY[]<0> \"cut\\\r\n* 3 FETCH (UID 7 FLAGS (\\Seen\r\n"
+            . "* 3 FETCH (UID 7 X {#zz\r\n* 3 FETCH (FLAGS (\\Seen \"a)(\" (b)) UID 7 BODY[HEADER.FIELDS (A B)]<0> \"hd\")\r\n* 3 FETCH (UID\r\nTAG2 OK\r\n";
+        $this->send($answers);
+        self::assertSame('hd', $this->protocol->fetchSection(7, 'BODY.PEEK[HEADER]<0.100>', 100));
+        self::assertNotNull($this->server);
+        fwrite($this->server, "* 3 FETCH (BODY[]<0> {2}\r\nok UID 7)\r\nTAG3 OK\r\n");
+        self::assertSame('ok', $this->protocol->fetchSection(7, 'BODY.PEEK[]<0.100>', 100), 'a literal before the UID is kept');
+    }
+
+    public function testALiteralOfAnotherMessageIsDropped(): void
+    {
+        // Audit ZLD-v4-I-1b: read within the budget and never kept.
+        $size   = 4_194_304;
+        $answer = fopen('php://temp/maxmemory:0', 'w+');
+        self::assertIsResource($answer);
+        fwrite($answer, '* 1 FETCH (UID 8 BODY[]<0> {' . $size . "}\r\n");
+        for ($i = 0; $i < 4096; ++$i) {
+            fwrite($answer, str_repeat('z', 1024));
+        }
+        fwrite($answer, ")\r\n* 2 FETCH (UID 9 BODY[]<0> {2}\r\nok)\r\nTAG1 OK\r\n");
+        rewind($answer);
+        $protocol = new ScriptedImapProtocol($answer);
+        $protocol->setReadLimits(30, $size, 2 * $size + 16_777_216);
+        memory_reset_peak_usage();
+        $base = memory_get_usage();
+        self::assertSame('ok', $protocol->fetchSection(9, 'BODY.PEEK[]<0.' . $size . '>', $size));
+        self::assertLessThan(1_048_576, memory_get_peak_usage() - $base);
+        $protocol->stream = false;
+        fclose($answer);
+
+        $this->send("* 1 FETCH (UID 8 BODY[]<0> {10}\r\nabc");
+        self::assertNotNull($this->server);
+        stream_socket_shutdown($this->server, STREAM_SHUT_WR);
+        $this->expectException(RuntimeException::class);
+        $this->expectExceptionMessage('connection closed in a literal');
+        $this->protocol->fetchSection(9, 'BODY.PEEK[]<0.100>', 100);
     }
 
     public function testAMarkerAfterALiteralIsAProtocolLine(): void

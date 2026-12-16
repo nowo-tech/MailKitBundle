@@ -137,9 +137,16 @@ final class WebklexImapClientTest extends TestCase
     public function testSearchSizesAndFetches(): void
     {
         $protocol = $this->protocol();
-        $protocol->method('search')->willReturnCallback(static fn (array $criteria): Response => match ($criteria[0]) {
-            'SINCE' => self::response(['7', '3', 'x', 3]),
-            default => self::response(['12']),
+        $searches = [];
+        $protocol->method('uidSearch')->willReturnCallback(static function (string $criteria, int $limit, int $min) use (&$searches): array {
+            $searches[] = $criteria . ' ' . $limit . ' ' . $min;
+
+            return match ($criteria) {
+                'SINCE 01-Dec-2026' => [3, 7],
+                'UID *'             => [40],
+                'UID 99:*'          => [],
+                default             => [12],
+            };
         });
         $protocol->method('fetch')->willReturnCallback(static fn (array $items, array $uids): Response => match ($items[0]) {
             'RFC822.SIZE' => self::response([3 => '120', 7 => 99, 'x' => 1, 8 => 'big']),
@@ -153,8 +160,13 @@ final class WebklexImapClientTest extends TestCase
         });
         $connection = new WebklexImapConnection($protocol);
         self::assertSame([3, 7], $connection->searchSince(new DateTimeImmutable('2026-12-01')));
-        self::assertSame([], $connection->searchFrom(20), 'n:* also returns the highest UID below n');
-        self::assertSame([12], $connection->searchFrom(12));
+        self::assertSame([12], $connection->searchFrom(12, 500));
+        self::assertSame(40, $connection->highestUid());
+        // Audit ZLD-v4-M-2: MailKit's streaming reader, with the cap and the cursor as the lowest UID kept.
+        self::assertSame(['SINCE 01-Dec-2026 100000 1', 'UID 12:* 500 12', 'UID * 1 1'], $searches);
+        $empty = $this->protocol();
+        $empty->method('uidSearch')->willReturn([]);
+        self::assertSame(0, (new WebklexImapConnection($empty))->highestUid());
         self::assertSame([], $connection->sizes([]));
         self::assertSame([3 => 120, 7 => 99], $connection->sizes([3, 7, 8]));
         self::assertSame("Subject: a\r\n\r\nb", $connection->fetchRaw(3, 101));
@@ -166,16 +178,14 @@ final class WebklexImapClientTest extends TestCase
         self::assertContains('BODY.PEEK[HEADER]<0.262145> 262145', $requested);
 
         $broken = $this->protocol();
-        $broken->method('search')->willThrowException(new RuntimeException('x'));
+        $broken->method('uidSearch')->willThrowException(new RuntimeException('x'));
         $broken->method('fetch')->willThrowException(new RuntimeException('x'));
         $broken->method('fetchSection')->willThrowException(new RuntimeException('x'));
         $this->assertFailure(ImapFailure::PROTOCOL, static fn (): array => (new WebklexImapConnection($broken))->searchFrom(1));
         $this->assertFailure(ImapFailure::PROTOCOL, static fn (): ?string => (new WebklexImapConnection($broken))->fetchRaw(1, 10));
         $this->assertFailure(ImapFailure::PROTOCOL, static fn (): array => (new WebklexImapConnection($broken))->sizes([1]));
         $odd = $this->protocol();
-        $odd->method('search')->willReturn(self::response('no list'));
         $odd->method('fetch')->willReturn(self::response('no list'));
-        self::assertSame([], (new WebklexImapConnection($odd))->searchFrom(1));
         self::assertSame([], (new WebklexImapConnection($odd))->sizes([1]));
     }
 

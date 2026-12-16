@@ -4,13 +4,16 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Tests\Unit\Mailbox\Imap;
 
+use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapFailure;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapParsedAttachment;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeAborted;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeResult;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeRunnerInterface;
+use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeUnavailable;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\InProcessMimeRunner;
 use Nowo\MailKitBundle\Tests\Support\ImapMessages;
+use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
@@ -271,19 +274,20 @@ final class ImapMessageParserTest extends TestCase
 
             public ?ImapMimeResult $answer = null;
 
-            public bool $abort = false;
+            public ?RuntimeException $abort = null;
 
             public function run(string $raw): ?ImapMimeResult
             {
                 $this->seen[] = $raw;
-                if ($this->abort) {
-                    throw new ImapMimeAborted('The MIME parse exceeded its time.');
+                if ($this->abort instanceof RuntimeException) {
+                    throw $this->abort;
                 }
 
                 return $this->answer;
             }
         };
-        $parser = new ImapMessageParser($runner);
+        $log    = new RecordingLogger();
+        $parser = new ImapMessageParser($runner, logger: $log);
         self::assertFalse($parser->parse(ImapMessages::crafted())->bounded);
         self::assertSame([], $runner->seen, 'never given what the pre-scan refuses');
 
@@ -297,12 +301,30 @@ final class ImapMessageParserTest extends TestCase
         self::assertTrue($unread->bounded);
         self::assertNull($unread->text);
 
-        $runner->abort = true;
+        $runner->abort = new ImapMimeAborted('The MIME parse exceeded its time.', ImapMimeAborted::TIME);
         $stopped       = $parser->parse(ImapMessages::rich());
         self::assertFalse($stopped->bounded, 'timeout / out of memory / crash: headers only, acknowledged');
         self::assertNull($stopped->text);
         self::assertNotSame([], $stopped->headers);
         self::assertCount(3, $runner->seen);
+        self::assertSame([], $log->records, 'a timeout is not a memory warning');
+
+        // Audit ZLD-v4-M-1: out of memory under the cap is logged apart (the child's memory_limit is too low).
+        $runner->abort = new ImapMimeAborted('The MIME parse ran out of memory.', ImapMimeAborted::MEMORY);
+        $memoryLog     = new RecordingLogger();
+        self::assertFalse((new ImapMessageParser($runner, logger: $memoryLog))->parse(ImapMessages::rich())->bounded);
+        self::assertSame(ImapMimeAborted::MEMORY, $memoryLog->records[0]['context']['reason'] ?? null);
+        self::assertSame('parse_memory', ImapMimeAborted::MEMORY);
+
+        // Audit ZLD-v4-L-2: the machine failed, not the message: transient, never acknowledged.
+        $runner->abort = new ImapMimeUnavailable('The MIME parse could not start.');
+
+        try {
+            $parser->parse(ImapMessages::rich());
+            self::fail('An unavailable parse is a transient failure.');
+        } catch (ImapFailure $failure) {
+            self::assertSame(ImapFailure::PARSE_UNAVAILABLE, $failure->kind);
+        }
     }
 
     public function testTheCountersFollowTheLibrarysFieldRules(): void

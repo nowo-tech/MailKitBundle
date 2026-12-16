@@ -14,7 +14,10 @@ use function is_array;
 use function is_bool;
 use function is_string;
 use function serialize;
+use function str_contains;
 use function unserialize;
+
+use const E_ERROR;
 
 /**
  * The child side of {@see IsolatedMimeRunner} (2.12.0) and the format both sides exchange: the child reads the message
@@ -25,6 +28,33 @@ use function unserialize;
  */
 final class ImapMimeChild
 {
+    /** Exit code of a child that ran out of memory (`memory_limit` or the address-space limit). */
+    public const EXIT_MEMORY = 3;
+
+    /** Exit code of a child stopped by `max_execution_time`. */
+    public const EXIT_TIME = 4;
+
+    /** Exit code of a child started without its arguments or outside the CLI. */
+    public const EXIT_USAGE = 2;
+
+    /**
+     * Turns an out-of-memory end into {@see EXIT_MEMORY} and a `max_execution_time` end into {@see EXIT_TIME}: called
+     * from a shutdown function of the child.
+     *
+     * @param array{type: int, message: string, file: string, line: int}|null $error {@see error_get_last()}
+     */
+    public static function exitCode(?array $error): ?int
+    {
+        if ($error === null || $error['type'] !== E_ERROR) {
+            return null;
+        }
+        if (str_contains($error['message'], 'Allowed memory size') || str_contains($error['message'], 'Out of memory')) {
+            return self::EXIT_MEMORY;
+        }
+
+        return str_contains($error['message'], 'Maximum execution time') ? self::EXIT_TIME : null;
+    }
+
     /**
      * Parses `$input` into `$output`; 0 when the result (also "could not read") was written, 1 otherwise.
      */

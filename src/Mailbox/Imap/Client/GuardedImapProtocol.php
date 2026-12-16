@@ -5,43 +5,51 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Imap\Client;
 
 use SensitiveParameter;
+use SplMaxHeap;
 use Webklex\PHPIMAP\Connection\Protocols\ImapProtocol;
 use Webklex\PHPIMAP\Connection\Protocols\Response;
 use Webklex\PHPIMAP\Exceptions\ConnectionFailedException;
 use Webklex\PHPIMAP\Exceptions\ImapServerErrorException;
 use Webklex\PHPIMAP\Exceptions\RuntimeException;
 
+use function array_keys;
+use function array_pop;
 use function assert;
 use function base64_encode;
 use function count;
+use function ctype_digit;
 use function explode;
 use function feof;
 use function fread;
 use function hrtime;
 use function intdiv;
+use function is_int;
 use function is_numeric;
 use function is_resource;
 use function is_string;
 use function ltrim;
+use function max;
 use function min;
-use function preg_match;
-use function preg_replace;
 use function rtrim;
+use function sort;
 use function str_contains;
 use function str_ends_with;
 use function str_starts_with;
+use function strcspn;
 use function stream_get_meta_data;
 use function stream_select;
 use function stream_set_blocking;
 use function stream_socket_enable_crypto;
+use function stripos;
 use function strlen;
 use function strpos;
+use function strrpos;
+use function strspn;
 use function strtoupper;
 use function substr;
 use function trim;
 
 use const PHP_INT_MAX;
-use const PREG_OFFSET_CAPTURE;
 use const STREAM_CRYPTO_METHOD_TLSv1_2_CLIENT;
 use const STREAM_CRYPTO_METHOD_TLSv1_3_CLIENT;
 
@@ -71,8 +79,11 @@ class GuardedImapProtocol extends ImapProtocol
     /** Longest protocol line read by {@see fetchSection()} (literals are read apart). */
     private const PROTOCOL_LINE = 1_048_576;
 
-    /** Room a line may take beyond the literal limit (the rest of a response line after a literal). */
-    private const LINE_SLACK = 65_536;
+    /**
+     * Longest line (and literal) of the library's own commands (folders, sizes, flags, login): the library splits a
+     * line with one copy per token (quadratic), outside the operation deadline (audit ZLD-v4-M-2).
+     */
+    public const LIBRARY_LINE = 16_384;
 
     /** Most server lines read while authenticating (continuations and untagged lines). */
     private const MAX_AUTH_LINES = 16;
@@ -129,7 +140,7 @@ class GuardedImapProtocol extends ImapProtocol
      */
     public function nextLine(Response $response): string
     {
-        $line = $this->line($this->maxLiteral + self::LINE_SLACK);
+        $line = $this->line(self::LIBRARY_LINE);
         if ($this->literalOverLimit($line)) {
             throw new RuntimeException('literal over the limit');
         }
@@ -144,7 +155,8 @@ class GuardedImapProtocol extends ImapProtocol
      * `UID FETCH <uid> (UID <item>)` read by MailKit's literal-aware reader (audit ZLD-v3): protocol lines are read as
      * lines and only they are checked for a literal marker (`{N}` at the end of the line, N within `$maxBytes` and the
      * literal limit); a literal is read as exactly N bytes into one string, never split into lines, never stored in a
-     * library response. Untagged answers for other messages are read and dropped.
+     * library response. A literal of an answer for another message is read and dropped (never kept); the answer is
+     * read by a linear scanner (no regular expression over server text).
      *
      * @throws ImapServerErrorException the server answered `NO` / `BAD`
      * @throws RuntimeException a read failed, timed out, passed the deadline or a limit
@@ -161,12 +173,9 @@ class GuardedImapProtocol extends ImapProtocol
         while (true) {
             $line = $this->line(self::PROTOCOL_LINE);
             if (str_starts_with($line, $prefix)) {
-                $status = trim(substr($line, strlen($prefix)));
-                if (str_starts_with(strtoupper($status), 'OK')) {
-                    return $found;
-                }
+                $this->status($line, $prefix);
 
-                throw new ImapServerErrorException($status);
+                return $found;
             }
             if (!str_starts_with($line, '* ')) {
                 continue;
@@ -174,33 +183,279 @@ class GuardedImapProtocol extends ImapProtocol
             // One untagged answer: its protocol text, each literal replaced by a "{#n}" placeholder.
             $text     = '';
             $literals = [];
-            while (preg_match('/\{(\d{1,19})\}\r?\n\z/', $line, $marker, PREG_OFFSET_CAPTURE) === 1) {
-                if ((float) $marker[1][0] > min($maxBytes, $this->maxLiteral)) {
+            while (($size = self::literalSize($line)) !== null) {
+                if ($size > min($maxBytes, $this->maxLiteral)) {
                     throw new RuntimeException('literal over the limit');
                 }
-                $text .= substr($line, 0, $marker[0][1]) . '{#' . count($literals) . '}';
-                $literals[] = $this->literal((int) $marker[1][0]);
+                $text .= substr($line, 0, (int) strrpos($line, '{')) . '{#' . count($literals) . '}';
+                $owner = self::fetchItems($text)[0];
+                // A literal of another message is never kept: it is read and dropped.
+                $literals[] = $owner !== null && $owner !== $uid ? $this->skip($size) : $this->literal($size);
                 $line       = $this->line(self::PROTOCOL_LINE);
             }
-            $found = $this->section($text . $line, $literals, $uid) ?? $found;
+            [$owner, $body] = self::fetchItems($text . $line);
+            if ($owner === $uid && $body !== null) {
+                $found = is_int($body) ? $literals[$body] ?? null : $body;
+            }
         }
     }
 
     /**
-     * The `BODY[...]` value of a `FETCH` answer for `$uid`, or null.
+     * `UID SEARCH <criteria>` read by MailKit's streaming reader (audit ZLD-v4-M-2): the `* SEARCH` answer is parsed
+     * chunk by chunk in linear time under the deadline and the byte budget (never as one library line), and only the
+     * `$maxUids` lowest UIDs from `$min` up are kept, so a sweep still progresses from its cursor whatever the answer's
+     * size.
      *
-     * @param list<string> $literals
+     * @throws ImapServerErrorException the server answered `NO` / `BAD`
+     * @throws RuntimeException a read failed, timed out, passed the deadline or a limit
+     *
+     * @return list<int> ascending, without duplicates
      */
-    private function section(string $text, array $literals, int $uid): ?string
+    public function uidSearch(string $criteria, int $maxUids, int $min = 1): array
     {
-        if (preg_match('/^\* \d+ FETCH \(/i', $text) !== 1 || preg_match('/[( ]UID (\d+)[ )]/i', $text, $id) !== 1 || (int) $id[1] !== $uid) {
+        $tag = null;
+        $this->sendRequest('UID SEARCH', [$criteria], $tag);
+        $prefix = $tag . ' ';
+        $kept   = new SplMaxHeap();
+        $seen   = [];
+        while (true) {
+            if ($this->head(9) === '* SEARCH ' || str_starts_with($this->buffer, "* SEARCH\r") || str_starts_with($this->buffer, "* SEARCH\n")) {
+                $this->searchAnswer($kept, $seen, max(1, $maxUids), $min);
+
+                continue;
+            }
+            $line = $this->line(self::LIBRARY_LINE);
+            if (str_starts_with($line, $prefix)) {
+                $this->status($line, $prefix);
+                $uids = array_keys($seen);
+                sort($uids);
+
+                return $uids;
+            }
+        }
+    }
+
+    /**
+     * Throws unless the tagged status is `OK`.
+     *
+     * @throws ImapServerErrorException
+     */
+    private function status(string $line, string $prefix): void
+    {
+        $status = trim(substr($line, strlen($prefix)));
+        if (!str_starts_with(strtoupper($status), 'OK')) {
+            throw new ImapServerErrorException($status);
+        }
+    }
+
+    /**
+     * Parses one `* SEARCH` answer from the buffer and the socket, chunk by chunk.
+     *
+     * @param SplMaxHeap<int> $kept the lowest UIDs kept (largest on top)
+     * @param array<int, true> $seen the same UIDs, as a set
+     */
+    private function searchAnswer(SplMaxHeap $kept, array &$seen, int $maxUids, int $min): void
+    {
+        $stream = $this->stream;
+        assert(is_resource($stream));
+        // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
+        $this->buffer = substr($this->buffer, 8);
+        $token        = '';
+        stream_set_blocking($stream, false);
+
+        try {
+            while (true) {
+                $eol  = strpos($this->buffer, "\n");
+                $part = $eol === false ? $this->buffer : substr($this->buffer, 0, $eol);
+                // @igor-ignore - Per-connection read state.
+                $this->buffer = $eol === false ? '' : substr($this->buffer, $eol + 1);
+                $words        = explode(' ', $token . $part);
+                $token        = $eol === false ? array_pop($words) : '';
+                foreach ($words as $word) {
+                    $word = trim($word);
+                    if ($word === '' || strlen($word) > 10 || !ctype_digit($word) || (int) $word < $min || isset($seen[(int) $word])) {
+                        continue;
+                    }
+                    $uid        = (int) $word;
+                    $seen[$uid] = true;
+                    $kept->insert($uid);
+                    if ($kept->count() > $maxUids) {
+                        unset($seen[$kept->extract()]);
+                    }
+                }
+                if ($eol !== false) {
+                    return;
+                }
+                if (strlen($token) > 32) {
+                    throw new RuntimeException('search answer malformed');
+                }
+                if (!$this->chunk($stream)) {
+                    throw new RuntimeException('connection closed in a search answer');
+                }
+            }
+        } finally {
+            stream_set_blocking($stream, true);
+        }
+    }
+
+    /**
+     * The first `$length` bytes of the buffer, read from the socket when needed (fewer at a line end or the end).
+     */
+    private function head(int $length): string
+    {
+        $stream = $this->stream;
+        if (!is_resource($stream)) {
+            throw new RuntimeException('not connected');
+        }
+        if (strlen($this->buffer) < $length && !str_contains($this->buffer, "\n")) {
+            stream_set_blocking($stream, false);
+
+            try {
+                while (strlen($this->buffer) < $length && !str_contains($this->buffer, "\n") && $this->chunk($stream)) {
+                    // Reads until enough is buffered.
+                }
+            } finally {
+                stream_set_blocking($stream, true);
+            }
+        }
+
+        return substr($this->buffer, 0, $length);
+    }
+
+    /**
+     * The size of the literal a protocol line announces (`{N}` at its end), or null.
+     */
+    private static function literalSize(string $line): ?int
+    {
+        $line = rtrim($line, "\r\n");
+        $open = strrpos($line, '{');
+        if ($open === false || !str_ends_with($line, '}')) {
             return null;
         }
-        if (preg_match('/BODY\[[^\]]*\](?:<\d+>)? (?:\{#(\d+)\}|"((?:[^"\\\\]|\\\\.)*)")/i', $text, $value) !== 1) {
+        $digits = substr($line, $open + 1, -1);
+        if ($digits === '' || strlen($digits) > 18 || !ctype_digit($digits)) {
             return null;
         }
 
-        return isset($value[2]) ? (string) preg_replace('/\\\\(.)/', '$1', $value[2]) : $literals[(int) $value[1]] ?? null;
+        return (int) $digits;
+    }
+
+    /**
+     * A linear scan of a `FETCH` answer's protocol text (`* n FETCH (NAME VALUE …)`, literals as "{#n}"): its UID and
+     * its `BODY[…]` value (a quoted string, unescaped, or a literal index). A cut text (read so far) is scanned as far
+     * as it goes.
+     *
+     * @return array{0: int|null, 1: int|string|null}
+     */
+    private static function fetchItems(string $text): array
+    {
+        $uid    = null;
+        $body   = null;
+        $length = strlen($text);
+        $start  = stripos($text, ' FETCH (');
+        if (!str_starts_with($text, '* ') || $start === false || !ctype_digit(substr($text, 2, $start - 2))) {
+            return [null, null];
+        }
+        $at = $start + 8;
+        while ($at < $length) {
+            $at += strspn($text, ' ', $at);
+            if ($at >= $length || $text[$at] === ')' || $text[$at] === "\r" || $text[$at] === "\n") {
+                break;
+            }
+            // The name: up to a space or ")" outside "[...]" (BODY[HEADER.FIELDS (A B)]<0>).
+            $from  = $at;
+            $depth = 0;
+            while ($at < $length && ($depth > 0 || ($text[$at] !== ' ' && $text[$at] !== ')'))) {
+                $depth += $text[$at] === '[' ? 1 : ($text[$at] === ']' && $depth > 0 ? -1 : 0);
+                ++$at;
+            }
+            $name = strtoupper(substr($text, $from, $at - $from));
+            $at += strspn($text, ' ', $at);
+            [$value, $at] = self::fetchValue($text, $at, $length);
+            if ($name === 'UID' && is_string($value) && ctype_digit($value)) {
+                $uid = (int) $value;
+            } elseif (str_starts_with($name, 'BODY[') && ($value instanceof QuotedValue || is_int($value))) {
+                $body = $value instanceof QuotedValue ? $value->value : $value;
+            }
+        }
+
+        return [$uid, $body];
+    }
+
+    /**
+     * One value at `$at`: a quoted string, a literal index, a skipped list (null) or an atom.
+     *
+     * @return array{0: int|QuotedValue|string|null, 1: int} the value and the offset after it
+     */
+    private static function fetchValue(string $text, int $at, int $length): array
+    {
+        $char = $text[$at] ?? '';
+        if ($char === '"') {
+            [$value, $at] = self::quoted($text, $at, $length);
+
+            return [new QuotedValue($value), $at];
+        }
+        if ($char === '{' && ($text[$at + 1] ?? '') === '#') {
+            $close = strpos($text, '}', $at);
+            if ($close === false) {
+                return [null, $length];
+            }
+
+            return [(int) substr($text, $at + 2, $close - $at - 2), $close + 1];
+        }
+        if ($char === '(') {
+            $depth = 0;
+            while ($at < $length) {
+                $at += strcspn($text, '()"', $at);
+                if ($at >= $length) {
+                    break;
+                }
+                if ($text[$at] === '"') {
+                    $at = self::quoted($text, $at, $length)[1];
+
+                    continue;
+                }
+                $depth += $text[$at] === '(' ? 1 : -1;
+                ++$at;
+                if ($depth === 0) {
+                    break;
+                }
+            }
+
+            return [null, $at];
+        }
+        $size = strcspn($text, " )\r\n", $at);
+
+        return [substr($text, $at, $size), $at + $size];
+    }
+
+    /**
+     * A quoted string at `$at` (unescaped) and the offset after its closing quote, in one linear pass.
+     *
+     * @return array{0: string, 1: int}
+     */
+    private static function quoted(string $text, int $at, int $length): array
+    {
+        $value = '';
+        ++$at;
+        while ($at < $length) {
+            $run = strcspn($text, '"\\', $at);
+            $value .= substr($text, $at, $run);
+            $at += $run;
+            if ($at >= $length) {
+                break;
+            }
+            if ($text[$at] === '\\') {
+                $value .= $text[$at + 1] ?? '';
+                $at += 2;
+
+                continue;
+            }
+
+            return [$value, $at + 1];
+        }
+
+        return [$value, $length];
     }
 
     /**
@@ -272,6 +527,34 @@ class GuardedImapProtocol extends ImapProtocol
     }
 
     /**
+     * Reads `$size` bytes and drops them (a literal of another message): returns "" and keeps at most one chunk.
+     *
+     * @throws RuntimeException the stream ended first, the deadline, a silent read or the byte budget
+     */
+    private function skip(int $size): string
+    {
+        $stream = $this->stream;
+        assert(is_resource($stream));
+        stream_set_blocking($stream, false);
+
+        try {
+            while ($size > 0) {
+                if ($this->buffer === '' && !$this->chunk($stream)) {
+                    throw new RuntimeException('connection closed in a literal');
+                }
+                $take = min($size, strlen($this->buffer));
+                $size -= $take;
+                // @igor-ignore - Per-connection read state (one protocol object per call, never shared).
+                $this->buffer = substr($this->buffer, $take);
+            }
+        } finally {
+            stream_set_blocking($stream, true);
+        }
+
+        return '';
+    }
+
+    /**
      * True when the line holds a literal marker the library would read that announces more than the limit. The library
      * takes any space-separated token starting with `{` (after `(`) whose text up to the first `}` (all but the last
      * character without one) passes `is_numeric()`: also `{5e6}`, a marker mid-line or followed by spaces. `{N+}`
@@ -291,7 +574,7 @@ class GuardedImapProtocol extends ImapProtocol
             $end  = strpos($token, '}');
             $size = $end === false ? substr($token, 1, -1) : substr($token, 1, $end - 1);
             $size = str_ends_with($size, '+') ? substr($size, 0, -1) : $size;
-            if (is_numeric($size) && (float) $size > $this->maxLiteral) {
+            if (is_numeric($size) && (float) $size > self::LIBRARY_LINE) {
                 return true;
             }
         }

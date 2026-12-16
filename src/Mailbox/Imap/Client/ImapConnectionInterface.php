@@ -28,23 +28,35 @@ interface ImapConnectionInterface
      */
     public function select(string $folder): ImapFolderStatus;
 
-    /**
-     * UIDs of the open folder's messages received on or after that day (`UID SEARCH SINCE`), ascending.
-     *
-     * @throws ImapFailure
-     *
-     * @return list<int>
-     */
-    public function searchSince(DateTimeImmutable $day): array;
+    /** Default cap of UIDs one search keeps (`imap.max_uids_per_run`). */
+    public const MAX_UIDS = 100_000;
 
     /**
-     * UIDs of the open folder's messages with a UID of at least `$uid` (`UID SEARCH UID n:*`), ascending.
+     * UIDs of the open folder's messages received on or after that day (`UID SEARCH SINCE`), ascending: the `$limit`
+     * lowest only (a later run goes on from the cursor).
      *
      * @throws ImapFailure
      *
      * @return list<int>
      */
-    public function searchFrom(int $uid): array;
+    public function searchSince(DateTimeImmutable $day, int $limit = self::MAX_UIDS): array;
+
+    /**
+     * UIDs of the open folder's messages with a UID of at least `$uid` (`UID SEARCH UID n:*`), ascending: the `$limit`
+     * lowest only (a later run goes on from the cursor).
+     *
+     * @throws ImapFailure
+     *
+     * @return list<int>
+     */
+    public function searchFrom(int $uid, int $limit = self::MAX_UIDS): array;
+
+    /**
+     * The highest UID in the open folder (`UID SEARCH UID *`), or 0 when it is empty.
+     *
+     * @throws ImapFailure
+     */
+    public function highestUid(): int;
 
     /**
      * `RFC822.SIZE` of each listed message still in the open folder (a missing one is left out).

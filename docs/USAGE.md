@@ -1685,8 +1685,13 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
   address fields of all header blocks) is never handed to the MIME library: it is delivered like an oversized message
   (headers only, no raw source) and acknowledged, so it is not redelivered.
 - The MIME parse runs in a child PHP process (`imap.parse_isolation`, on by default) limited to `imap.parse_timeout`
-  seconds of CPU time and 4 × `imap.max_parse_bytes` + 64 MB of memory; a parse over those limits (or a crash) is
-  handled the same way. It needs `proc_open()` and a PHP CLI binary (`imap.php_binary` under FrankenPHP / PHP-FPM).
+  seconds of CPU time and 10 × `imap.max_parse_bytes` + 64 MB of memory, in its own process group (all of it is
+  stopped at the deadline); a parse over those limits (or a crash) is handled the same way, and an out-of-memory end
+  is logged as `parse_memory`. It needs `proc_open()` and a PHP CLI binary (`imap.php_binary` under FrankenPHP /
+  PHP-FPM; checked once with `-r 'echo PHP_SAPI;'`). When the child cannot run at all (disk full, binary gone), the
+  read fails as transient and the message is retried, never acknowledged.
+- A listing keeps at most `imap.max_uids_per_run` (100 000) UIDs, the lowest from the cursor: a larger folder is
+  listed over the next runs.
 - `SyncedMessage::$rawMime` carries the exact bytes of the message (null when oversized). Bodies are sanitised like
   every other provider; attachments are listed from the parts (the message is parsed once per sync) and
   `MailboxAttachmentReaderInterface::open()` re-reads and re-parses the message (within the same bounds) to return one

@@ -12,6 +12,7 @@ Bundle-specific security analysis. The short GitHub reporting policy lives in [`
 - [Personal data (GDPR)](#personal-data-gdpr)
 - [E-mail open and click tracking (1.10)](#e-mail-open-and-click-tracking-110)
 - [Delegated mailboxes (2.5.0)](#delegated-mailboxes-250)
+  - [HTTP clients that retry (2.5.0, audits ZBU / ZBU-v)](#http-clients-that-retry-250-audits-zbu--zbu-v)
 - [IMAP mailboxes (2.12.0)](#imap-mailboxes-2120)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Logging](#logging)

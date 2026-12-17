@@ -175,6 +175,7 @@ make release-check
 - [Engram](docs/ENGRAM.md)
 - [Spec-driven development](docs/SPEC-DRIVEN-DEVELOPMENT.md)
 - [GitHub Spec Kit](docs/SPEC-KIT.md)
+- [Roadmap](docs/ROADMAP.md)
 
 ### Additional documentation
 
@@ -183,7 +184,6 @@ make release-check
 - [Concurrency (409 + CONFLICT codes, write paths)](docs/CONCURRENCY.md)
 - [Microsoft 365 setup for Graph sending](docs/MICROSOFT-GRAPH-SETUP.md)
 - [Google Cloud setup for send-only Gmail mailboxes](docs/GOOGLE-GMAIL-SETUP.md)
-- [Roadmap](docs/ROADMAP.md)
 - [PSR evaluation (REQ-CS-007)](docs/PSR.md)
 - [Demo (FrankenPHP)](docs/DEMO-FRANKENPHP.md)
 - [FrankenPHP worker audit (kernel not reset)](docs/FRANKENPHP-WORKER-AUDIT.md)

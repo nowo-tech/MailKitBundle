@@ -126,6 +126,16 @@ inbox, nothing synced).
   and never resent; 4xx grant / scope / policy answers pause and release the key. `MailboxSettings` of a Gmail mailbox
   has no folders; `MailboxProvider::isSendOnly()` and the `mailbox.provider.*` translations let the host's UI say
   plainly that there is no inbox. Off by default (`mailboxes.gmail.enabled`).
+- **FR-020** (2.12.0, documented after the fact) IMAP is a **read-only** provider (`MailboxProvider::Imap`, off by
+  default: `mailboxes.imap.enabled`, needs `webklex/php-imap`, pure PHP). One followed folder per mailbox is swept by
+  UID behind a UIDVALIDITY cursor; each message the sink answered for is flagged `\Seen` and moved to the processed
+  folder, only after the sink answered (`AcknowledgingMailboxGatewayInterface`). The host supplies the account (server,
+  port, TLS, user, password or XOAUTH2) per call through `MailboxImapAccountProviderInterface`; MailKit never stores or
+  logs the password. Hosts are checked by `ImapHostGuard` (private, loopback, link-local and cloud-metadata addresses
+  refused unless allowed by the env-only `allowed_hosts` / `allow_private`). The MIME parse runs in an isolated child
+  process with CPU and memory limits when available (`parse_isolation`), a message over the limits keeps its headers
+  only. `MailboxSenderInterface::send()` refuses an IMAP mailbox (sending stays on the Mailer). Contract:
+  [`docs/CONFIGURATION.md`](../../docs/CONFIGURATION.md), [`docs/USAGE.md`](../../docs/USAGE.md).
 
 ## Success Criteria
 
@@ -141,5 +151,5 @@ inbox, nothing synced).
 
 OAuth flows and token storage (host); message storage, search, retention and encryption (host); shared mailboxes
 through `Mail.*.Shared` (Q-MB-15); delegated sends in the sent-mail log (Q-MB-14; if ever added, the 2026-11-11 unlink
-rule applies); IMAP; rich notifications with resource data; editing, moving or deleting provider
+rule applies); IMAP sending (IMAP is read-only, FR-020); rich notifications with resource data; editing, moving or deleting provider
 mail.

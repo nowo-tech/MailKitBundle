@@ -1678,7 +1678,7 @@
             "dist": {
                 "type": "path",
                 "url": "/var/mail-kit-bundle",
-                "reference": "31ac883a7bec6dd48c19a9df17b773c1aee34246"
+                "reference": "3d763d5c98f61f9fdd4584fa9dc8ae61c99ca435"
             },
             "require": {
                 "doctrine/dbal": "^3.8 || ^4.0",
@@ -1954,29 +1954,30 @@
         },
         {
             "name": "nowo-tech/outbound-url-guard-bundle",
-            "version": "v1.5.0",
+            "version": "v1.6.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/OutboundUrlGuard.git",
-                "reference": "46394f7e6ebfa710e7814b357e8f3cf9b4c09f1e"
+                "reference": "6e4d4061b6b1949aebb0644ddea27357daabc46e"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/OutboundUrlGuard/zipball/46394f7e6ebfa710e7814b357e8f3cf9b4c09f1e",
-                "reference": "46394f7e6ebfa710e7814b357e8f3cf9b4c09f1e",
+                "url": "https://api.github.com/repos/nowo-tech/OutboundUrlGuard/zipball/6e4d4061b6b1949aebb0644ddea27357daabc46e",
+                "reference": "6e4d4061b6b1949aebb0644ddea27357daabc46e",
                 "shasum": ""
             },
             "require": {
-                "php": ">=8.2 <8.6",
+                "php": ">=8.2 <8.7",
                 "symfony/config": "^7.4 || ^8.0",
                 "symfony/dependency-injection": "^7.4 || ^8.0",
+                "symfony/http-foundation": "^7.4 || ^8.0",
                 "symfony/http-kernel": "^7.4 || ^8.0",
                 "symfony/process": "^7.4 || ^8.0",
                 "symfony/yaml": "^7.4 || ^8.0"
             },
             "require-dev": {
                 "friendsofphp/php-cs-fixer": "^3.64",
-                "igor-php/igor-php": "^0.10.0",
+                "igor-php/igor-php": "^0.10.0 || ^0.11.0",
                 "nowo-tech/phpstan-frankenphp": "^1.0",
                 "phpstan/extension-installer": "^1.4",
                 "phpstan/phpstan": "^2.0",
@@ -2041,8 +2042,8 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-11-10T08:08:32+00:00",
-            "published-time": "2026-11-10T08:09:13+00:00"
+            "time": "2026-11-29T11:40:31+00:00",
+            "published-time": "2026-11-29T11:41:11+00:00"
         },
         {
             "name": "nowo-tech/transaction-contract",

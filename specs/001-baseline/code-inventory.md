@@ -2,9 +2,9 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/mail-kit-bundle`  
-**Last audited**: 2026-11-28 (2.10.0)
+**Last audited**: 2026-12-17 (2.12.0)
 
-Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **331** (2.10.0: + 5 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
+Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **375** (2.12.0: + IMAP provider and send-on-behalf / tracking files, mapped in the two newest sections; 2.10.0 had 331: + 5 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
 
 ## Bundle and dependency injection
 
@@ -472,6 +472,60 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Template/Value/TemplateScope.php` | Stored e-mail templates | FR-TPL-002 ([006](../006-stored-templates/spec.md)) |
 | `src/Template/Value/TemplateSummary.php` | Stored e-mail templates | FR-TPL-006 ([006](../006-stored-templates/spec.md)) |
 
+## Delegated mailboxes: IMAP provider (read-only, 2.12.0)
+
+| Source file | Spec section | Requirement IDs |
+| --- | --- | --- |
+| `src/Mailbox/Engine/AcknowledgingMailboxGatewayInterface.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/GuardedImapProtocol.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/ImapConnectionInterface.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/ImapConnectorInterface.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/ImapEndpoint.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/ImapFailure.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/ImapFolderStatus.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/QuotedValue.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/WebklexImapConnection.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Client/WebklexImapConnector.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapAccount.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapAuthMode.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapConnectionProbeInterface.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapEncryption.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapHostGuard.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapMailboxGateway.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapMessageParser.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapParsedAttachment.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapParsedMessage.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapParsedMessageMemo.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapProbeResult.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/ImapMimeAborted.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/ImapMimeChild.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/ImapMimeResult.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/ImapMimeRunnerInterface.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/ImapMimeRunners.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/ImapMimeUnavailable.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/InProcessMimeRunner.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/Mime/IsolatedMimeRunner.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Port/MailboxImapAccountProviderInterface.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+
+## Delegated mailboxes: send on behalf, signature and tracking (2.11.0)
+
+| Source file | Spec section | Requirement IDs |
+| --- | --- | --- |
+| `src/DependencyInjection/Compiler/MailboxWriterRetentionPass.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-008 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Integration/UserKit/MailboxWritersPersonalDataEraser.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-007, FR-OBH-009 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Integration/UserKit/MailboxWritersPersonalDataExportProvider.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-007, FR-OBH-009 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Engine/OutgoingExtras.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-001 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Infrastructure/Tracking/LinkErasingTrackingPersonalData.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-TRK-007 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Port/DefaultMailboxWriterResolver.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-009 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Port/MailboxSignatureProviderInterface.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-003 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Port/MailboxTrackingPolicyInterface.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-TRK-001 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Port/MailboxWriterResolverInterface.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-009 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Service/MailboxWriterPersonalDataInterface.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-007, FR-OBH-009 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Value/MailboxTrackingCandidate.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-TRK-001 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Mailbox/Value/OnBehalfOf.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-OBH-001 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Tracking/OwnPixelStripper.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-TRK-002, FR-TRK-006 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+| `src/Tracking/TrackedBody.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-TRK-004 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
+
 ## Coverage summary
 
 | Category | Files | Mapped |
@@ -503,4 +557,6 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | Delegated mailboxes: store | 2 | 2 |
 | Delegated mailboxes: events and exceptions | 8 | 8 |
 | Stored e-mail templates | 32 | 32 |
-| **Total** | **331** | **331** |
+| Delegated mailboxes: IMAP provider (read-only, 2.12.0) | 30 | 30 |
+| Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | 14 | 14 |
+| **Total** | **375** | **375** |

@@ -755,20 +755,20 @@
         },
         {
             "name": "nowo-tech/controller-kit-bundle",
-            "version": "v2.4.1",
+            "version": "v2.4.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/ControllerKitBundle.git",
-                "reference": "10729cf7e814eb87d86906a730476007b8343ce0"
+                "reference": "ad07d54421f5ed54957445b7d140e60d7a3e251e"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/ControllerKitBundle/zipball/10729cf7e814eb87d86906a730476007b8343ce0",
-                "reference": "10729cf7e814eb87d86906a730476007b8343ce0",
+                "url": "https://api.github.com/repos/nowo-tech/ControllerKitBundle/zipball/ad07d54421f5ed54957445b7d140e60d7a3e251e",
+                "reference": "ad07d54421f5ed54957445b7d140e60d7a3e251e",
                 "shasum": ""
             },
             "require": {
-                "php": ">=8.2 <8.6",
+                "php": ">=8.2 <8.7",
                 "symfony/config": "^7.0 || ^8.0",
                 "symfony/dependency-injection": "^7.0 || ^8.0",
                 "symfony/http-foundation": "^7.0 || ^8.0",
@@ -779,7 +779,7 @@
                 "doctrine/doctrine-bundle": "^2.13 || ^3.0",
                 "doctrine/orm": "^3.4",
                 "friendsofphp/php-cs-fixer": "^3.0",
-                "igor-php/igor-php": "^0.10.1",
+                "igor-php/igor-php": "^0.10.1 || ^0.11.0",
                 "nowo-tech/phpstan-frankenphp": "^1.0",
                 "phpstan/extension-installer": "^1.4",
                 "phpstan/phpstan": "^2.0",
@@ -853,7 +853,7 @@
                 "issues": "https://github.com/nowo-tech/ControllerKitBundle/issues",
                 "source": "https://github.com/nowo-tech/ControllerKitBundle"
             },
-            "time": "2026-11-13T10:19:37+00:00"
+            "time": "2026-12-13T16:10:24+00:00"
         },
         {
             "name": "nowo-tech/form-kit-bundle",

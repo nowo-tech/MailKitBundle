@@ -25,7 +25,8 @@ interface MailboxFolderReaderInterface
      * @throws MailboxGrantFailure the grant is gone or lacks a scope (the mailbox is paused)
      * @throws MailboxTokenUnavailable the host has no token right now
      * @throws MailboxProviderFailure `not_supported` for a provider without folder listing (Gmail, IMAP; no provider
-     *                                call is made), `transient` or `refused`
+     *                                call is made), `transient` (also when no folder could be read in time),
+     *                                `refused`, `too_large` or `not_found`
      */
     public function tree(MailboxId $mailbox): MailboxFolderTree;
 }

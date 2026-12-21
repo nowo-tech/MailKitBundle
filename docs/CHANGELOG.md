@@ -65,7 +65,8 @@ All notable changes to this project are documented here. The format follows
 - **A followed Outlook folder that was deleted has its own reason, `folder_missing`** (it was `not_found`): one
   `MailboxFolderSyncFailedEvent`, then no more provider calls and no subscription for that folder until the host changes
   its settings or asks again with `start()`, `resume()` or `sweep()` naming it. The other folders go on and the messages
-  already delivered are not reported as removed ([UPGRADING](UPGRADING.md#to-2130)).
+  already delivered are not reported as removed. A well-known folder that does not exist yet (`archive`) stays
+  `not_found` and recovers by itself, as before ([UPGRADING](UPGRADING.md#to-2130)).
 
 ### Security
 

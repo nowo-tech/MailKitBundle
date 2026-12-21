@@ -87,27 +87,34 @@ before any provider call.
 - **FR-FLD-008** `FolderListingMailboxGatewayInterface` (internal, optional). `MailboxGatewayInterface` is unchanged; a
   gateway without the new interface answers `not_supported`.
 - **FR-FLD-009** Failures: 429, 5xx and transport errors `transient` (nothing partial), 404 of the top level
-  `not_found`, any other `refused`.
+  `not_found`, a page over 1 MiB `too_large`, any other `refused`. If the first page of the top level could not be asked
+  for in time, `transient`, never an empty list (audit ZOE-L4); the well-known names get half of the time at most.
+- **FR-FLD-010** The retry after a 401 stays within `max_seconds` (audit ZOE-I1). A `childFolderCount` that is not a
+  number sets `truncated` (audit ZOE-I3).
 - **FR-MIS-001** A delta answered 404 is a missing folder only when the folder answers 404 **and** the mailbox's root
   folder (`msgfolderroot`) answers 200. A transient answer of either read decides nothing (the next scheduled sweep asks again); a grant
-  failure pauses; anything else stays `not_found` as in 2.12.
+  failure pauses; anything else stays `not_found` as in 2.12. A well-known name (`archive`) is never missing: it stays
+  `not_found`, is asked again on every sweep and recovers by itself, because the folder can appear later (audit ZOE-M1).
 - **FR-MIS-002** `sync_error` = `folder_missing[:<code>]`, one event per transition (from no error or from another
-  error), written only by the run that holds the lease. `FolderSyncState::isMissing()`.
+  error). Every refusal of a sweep is written only by the run that holds the lease (audit ZOE-L3).
+  `FolderSyncState::isMissing()`. The event is sent after the state is stored, so at most once: `status()` is the truth
+  (audit ZOE-L2).
 - **FR-MIS-003** While missing: no token, no provider call, no subscription (the local row is dropped at the next
   renewal; nothing is deleted at the provider). The cursor is kept.
 - **FR-MIS-004** `start()`, `resume()` and `sweep($mailbox, $folder)` ask for one more check (the existing `rerun`
   flag); `sweep($mailbox)` of all folders, the scheduled sweep, notifications and renewals do not. A check without an
-  answer stays asked for, and the next scheduled sweep does it.
+  answer stays asked for, and the next scheduled sweep does it: also when it was asked while another check ran, when the
+  worker died during it (once its lease ends), and when the cursor was lost twice in one run (audit ZOE-L1).
 - **FR-MIS-005** `MailboxMessageSinkInterface::removed()` is never called because the folder went away.
 - **FR-MIS-006** REQ-RUNTIME-003: every new write is one conditional statement; REQ worker mode: every new service is
   stateless and the budget of a listing is local to the call.
 
 ## Behaviour to know
 
-- A folder deleted in Outlook is normally moved under Deleted Items first. As long as Graph answers for its id, it goes
-  on syncing; it is missing once it is gone for good.
-- A well-known folder the mailbox does not have (`archive`, `clutter`) is reported missing too, and is not asked for
-  again until the host acts.
+- A folder deleted in Outlook probably goes on syncing from Deleted Items until it is gone for good (not verified on a
+  live tenant). The host notices it in the tree: an ancestor whose `wellKnownName` is `deleteditems` (audit ZOE-L5).
+- A folder id with `/` whose children need more than one page is refused as a whole (the link check never matches a
+  decoded `/`); Microsoft documents URL-safe ids (audit ZOE-I4).
 - `inbox` and the id of the inbox are two different `FolderRef`s: following both would sync it twice. Compare
   `wellKnownName`.
 
@@ -124,4 +131,7 @@ before any provider call.
   its account, and `FolderRef` holds no folder path.
 - A missing IMAP folder keeps its 2.12 reason (`refused:folder_missing`), which the host fixes in the account.
 - Creating, renaming, moving or deleting folders, and any write to messages.
-- A check on a live tenant that `$batch` and the two reads answer as documented.
+- A check on a live tenant that `$batch` and the two reads answer as documented, and that a followed folder keeps its id
+  in Deleted Items.
+- A slow automatic check of a missing folder (a short false 404 would otherwise stop it until the host asks): needs a
+  column, so a later release (audit ZOE-I2).

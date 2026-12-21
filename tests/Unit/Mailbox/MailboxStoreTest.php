@@ -257,10 +257,16 @@ final class MailboxStoreTest extends TestCase
         self::assertFalse($this->store->markFolderError($this->id, 'inbox', 'folder_missing:x', 'w1'));
         self::assertTrue($this->store->markFolderError($this->id, 'inbox', 'folder_missing:x', 'w2'));
         self::assertFalse($this->store->markFolderError($this->id, 'inbox', 'folder_missing', 'w2'));
+        self::assertTrue($this->store->missingFolder($this->id, 'inbox'), 'a held lease counts as asked for: its answer is not known yet');
+        self::assertFalse($this->store->releaseLease($this->id, 'inbox', 'w2'));
         self::assertFalse($this->store->missingFolder($this->id, 'inbox'));
 
+        // A request made while a check runs is still there for the sweep its release enqueues.
+        self::assertTrue($this->store->acquireLease($this->id, 'inbox', 'w2', 60));
         $this->store->requestMissingFolderCheck($this->id, 'inbox');
+        self::assertTrue($this->store->releaseLease($this->id, 'inbox', 'w2'));
         self::assertTrue($this->store->missingFolder($this->id, 'inbox'));
+        self::assertTrue($this->store->acquireLease($this->id, 'inbox', 'w2', 60));
 
         // A lost cursor keeps the state with its time; a good page clears it.
         $since = $this->store->cursors($this->id)[0]['sync_error_at'];

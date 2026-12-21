@@ -1347,15 +1347,25 @@ $tree->wellKnownNamesRead;                      // false: a null wellKnownName p
 - Folder ids do not change, also when the folder is renamed or moved. `inbox` and the inbox's own id are two different
   `FolderRef`s: if you already follow `inbox`, compare `wellKnownName` so it is not followed twice.
 - Errors: `MailboxNotActive` (paused or not started), `MailboxGrantFailure` (the mailbox is paused, as in any other
-  call), `MailboxTokenUnavailable`, and `MailboxProviderFailure` with `transient` (try again) or `not_supported`
-  (Gmail and IMAP mailboxes: no provider call is made).
+  call), `MailboxTokenUnavailable`, and `MailboxProviderFailure` with `transient` (try again; also when no folder could
+  be read in time), `not_supported` (Gmail and IMAP mailboxes: no provider call is made), `refused`, `too_large` or
+  `not_found`.
+- `max_seconds` covers the listing, with the retry after a refused token. It does not cover the account check before it
+  (one short call, bounded by `mailboxes.timeout`) or the time your token provider takes: leave room for them in your
+  request time limit.
+- Outlook limits the calls an application makes to one mailbox at the same time. A tree read during a sweep can be
+  throttled: you get `transient`, or a list with `wellKnownNamesRead: false`. Do not call `tree()` in a loop.
 
 ### A followed folder that no longer exists (2.13.0)
 
 When a followed folder was deleted from an Outlook mailbox, the next sweep records `folder_missing` (or
-`folder_missing:<code>`) in `FolderSyncState::$syncError` and dispatches **one** `MailboxFolderSyncFailedEvent` with
+`folder_missing:<code>`) in `FolderSyncState::$syncError` and dispatches one `MailboxFolderSyncFailedEvent` with
 `$reason === 'folder_missing'` (`MailboxProviderFailure::FOLDER_MISSING`). `FolderSyncState::isMissing()` tells it from
 the other errors.
+
+**The event comes at most once; `status()` is the truth.** The state is stored first and the event is sent after it, so
+a listener that throws, or a worker that dies at that moment, loses the event, and it is not sent again. Do not rely on
+it alone: also read `status($id)` and `isMissing()`, for example when you show the mailbox.
 
 - MailKit says so only when the provider does not know the folder **and** still answers for the mailbox. A missing
   mailbox or a lost grant pauses the mailbox as before; a temporary failure decides nothing and the next sweep asks again.
@@ -1366,10 +1376,15 @@ the other errors.
 - To recover: stop following the folder (or follow another one) and call `start()`; or call `start()`, `resume()` or
   `sweep($id, $folder)` with the same settings to check it once more. If it is back, the error is cleared, the sync
   goes on from where it was and the subscription is created again. If it is still missing, there is no second event.
+  A check that gets no answer stays asked for, and a later sweep does it.
   `sweep($id)` without a folder and the scheduled sweep do not check it.
-- Deleting a folder in Outlook usually moves it to Deleted Items first. While the provider still answers for its id it
-  goes on syncing; it is missing once it is deleted for good.
-- A well-known folder the mailbox does not have (`archive`, `clutter`) is reported the same way.
+- **A folder deleted in Outlook probably goes on syncing from Deleted Items** until it is deleted for good. The provider
+  documents that deleted items are moved there and that folder ids are constant; this has not been verified on a live
+  mailbox. So a person who deletes a folder to stop sharing it may still be sharing it. To notice it, read the tree:
+  when `$tree->wellKnownNamesRead` is true, go up from the followed folder through `$folder->parent`; if one of those
+  folders has the `wellKnownName` `deleteditems`, ask the person and stop following it.
+- A well-known folder the mailbox does not have yet (`archive`, `clutter`) is not a missing folder: it stays
+  `not_found`, every sweep asks again, and it syncs by itself once it exists.
 
 ### What you receive
 

@@ -269,6 +269,9 @@ Off by default (`mailboxes.enabled`). Threat model: design section 17.
   the very collection being read, on the pinned host and in this mailbox; anything else is refused without a request.
 - **Missing folder (2.13.0).** `folder_missing` needs two answers (the folder is unknown and the mailbox's root folder
   is there), so a lost grant or an outage never makes the host drop a folder. It never triggers `removed()`.
+- **Folder ids in URLs.** Your HTTP client's log and profiler show the URLs MailKit calls, so they show folder ids: of
+  the followed folders, and since 2.13.0 of every folder with children when a tree is read. An id is not a name and
+  opens nothing without a token, but do not publish those logs.
 - **Send (2.5.0 part 2).** Draft + send only, from the mailbox's own address, after the account check (another
   account pauses the mailbox and sends nothing). Idempotency key mandatory and scoped to the mailbox; a key reused for
   another message is refused. Duplicates are prevented by the state machine, not by luck: once a key is `sending`

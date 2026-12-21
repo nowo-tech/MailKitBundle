@@ -18,6 +18,7 @@ use function in_array;
 use function is_array;
 use function is_numeric;
 use function is_string;
+use function max;
 use function parse_url;
 use function preg_match;
 use function rawurlencode;
@@ -192,7 +193,13 @@ final class GraphApiClient
     private function authorized(GraphCredentialInterface $credential, string $method, #[SensitiveParameter] string $url, #[SensitiveParameter] array $options, array $expected, string $operation, int $maxBytes, mixed $sink, bool $retryUnauthorized = true): array
     {
         $context = ['bundle' => 'NowoMailKitBundle'] + $credential->logContext();
+        $limit   = is_numeric($options['max_duration'] ?? null) ? (float) $options['max_duration'] : null;
+        $first   = hrtime(true);
         for ($attempt = 0;; ++$attempt) {
+            if ($limit !== null && $attempt > 0) {
+                // 2.13.0 (audit ZOE-I1): the retry after a 401 stays within the caller's limit (0 would mean "none").
+                $options['max_duration'] = max(0.1, $limit - $this->elapsedMs($first) / 1000);
+            }
             $headers                  = is_array($options['headers'] ?? null) ? $options['headers'] : [];
             $headers['Authorization'] = 'Bearer ' . $credential->token();
             $headers['Accept'] ??= 'application/json';

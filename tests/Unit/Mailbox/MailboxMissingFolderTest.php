@@ -8,7 +8,6 @@ use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncOptions;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxFolderSyncFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
-use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\RenewMailboxSubscriptions;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\FolderSyncState;
@@ -231,23 +230,115 @@ final class MailboxMissingFolderTest extends TestCase
         self::assertSame([], $this->events->of(MailboxFolderSyncFailedEvent::class));
     }
 
-    public function testAWellKnownFolderTheMailboxDoesNotHave(): void
+    public function testAStalledRunNeverReplacesTheMissingState(): void
     {
-        $this->build(['inbox', 'archive'], new MailboxSyncOptions());
+        // Audit ZOE-L3: this run outlives its lease, another worker records the missing folder, then this run is refused.
+        $this->folders->first = function (string $method, string $path): ?MockResponse {
+            if (!self::isDelta($path)) {
+                return null;
+            }
+            $this->clock->sleep(10_000);
+            self::assertTrue($this->mailboxStore->acquireLease($this->ana, 'clients', 'other-worker', 120));
+            self::assertTrue($this->mailboxStore->markFolderError($this->ana, 'clients', 'folder_missing:x', 'other-worker'));
+            self::assertFalse($this->mailboxStore->releaseLease($this->ana, 'clients', 'other-worker'));
+
+            return MailboxGraphFake::json(['error' => ['code' => 'ErrorInvalidRequest']], 400);
+        };
+        $this->engine->sweepAll();
+        self::assertSame([], $this->drain());
+        self::assertSame('folder_missing:x', $this->state('clients')->syncError);
+        self::assertSame([], $this->events->of(MailboxFolderSyncFailedEvent::class));
+    }
+
+    public function testACheckAskedForWhileAnotherRunsIsNotLost(): void
+    {
+        // Audit ZOE-L1: the running check already has its answer when the folder is restored and the host asks again;
+        // both for a folder known to be missing and for the run that is finding it out.
+        foreach ([true, false] as $known) {
+            $this->setUpCase();
+            if ($known) {
+                $this->miss();
+            }
+            $this->folders->gone  = ['clients' => true];
+            $this->folders->first = function (string $method, string $path): ?MockResponse {
+                if (str_contains($path, 'msgfolderroot')) {
+                    $this->folders->gone  = [];
+                    $this->folders->first = null;
+                    $this->engine->sweep($this->ana, new FolderRef('clients'));
+                }
+
+                return null;
+            };
+            $this->engine->sweep($this->ana, new FolderRef('clients'));
+            self::assertSame([], $this->drain());
+            self::assertNull($this->state('clients')->syncError);
+            self::assertCount(1, $this->events->of(MailboxFolderSyncFailedEvent::class));
+        }
+    }
+
+    public function testACheckOfAKilledWorkerIsDoneByALaterSweep(): void
+    {
+        $this->miss();
+        $this->folders->gone = [];
+        // Audit ZOE-L1: a worker took the request with the lease and died before the provider answered.
+        $this->mailboxStore->requestMissingFolderCheck($this->ana, 'clients');
+        self::assertTrue($this->mailboxStore->acquireLease($this->ana, 'clients', 'killed-worker', 120));
+        $this->engine->sweepFolder($this->ana, 'clients');
+        self::assertTrue($this->state('clients')->isMissing(), 'the lease is still held');
+
+        $this->clock->sleep(121);
+        $this->engine->sweepAll();
+        self::assertSame([], $this->drain());
+        self::assertNull($this->state('clients')->syncError);
+    }
+
+    public function testACheckEndedByTwoLostCursorsStaysAskedFor(): void
+    {
+        $this->miss();
+        $this->folders->gone  = [];
+        $this->folders->first = static fn (string $method, string $path): ?MockResponse => self::isDelta($path) ? MailboxGraphFake::json(['error' => ['code' => 'syncStateNotFound']], 410) : null;
+        $this->engine->sweep($this->ana, new FolderRef('clients'));
+        self::assertSame([], $this->drain());
+        self::assertTrue($this->state('clients')->isMissing(), 'no answer about the folder');
+
+        $this->folders->first = null;
+        $this->engine->sweepAll();
+        self::assertSame([], $this->drain());
+        self::assertNull($this->state('clients')->syncError);
+    }
+
+    public function testAWellKnownFolderThatDoesNotExistYetRecoversByItself(): void
+    {
+        // Audit ZOE-M1: as in 2.12.0, no host action is needed.
+        $this->build(['inbox', 'archive']);
         $this->folders->gone = ['archive' => true];
         $this->engine->start($this->ana);
         self::assertSame([], $this->drain());
-        self::assertTrue($this->state('archive')->isMissing());
+        self::assertSame('not_found:ErrorItemNotFound', $this->state('archive')->syncError);
+        self::assertFalse($this->state('archive')->isMissing());
         self::assertNotNull($this->state('inbox')->lastCompleteSweep);
+        self::assertSame([], $this->graph->matching('msgfolderroot'), 'nothing to prove');
+        $this->engine->sweepAll();
+        self::assertSame([], $this->drain());
+        self::assertCount(1, $this->events->of(MailboxFolderSyncFailedEvent::class));
 
-        // Without a notification URL a folder that is back asks for no subscription.
         $this->folders->gone = [];
-        $this->engine->sweep($this->ana, new FolderRef('archive'));
-        $this->engine->sweepFolder($this->ana, 'archive');
-        foreach ($this->bus->messages as $message) {
-            self::assertNotInstanceOf(RenewMailboxSubscriptions::class, $message);
-        }
+        $this->engine->sweepAll();
+        self::assertSame([], $this->drain());
         self::assertNull($this->state('archive')->syncError);
+        self::assertNotNull($this->state('archive')->lastCompleteSweep);
+    }
+
+    public function testAFolderThatIsBackAsksForNoSubscriptionWithoutANotificationUrl(): void
+    {
+        $this->build(options: new MailboxSyncOptions());
+        $this->engine->start($this->ana);
+        $this->miss();
+        $this->folders->gone = [];
+        $this->mailboxStore->requestMissingFolderCheck($this->ana, 'clients');
+        $this->engine->sweepFolder($this->ana, 'clients');
+        self::assertNull($this->state('clients')->syncError);
+        self::assertSame([], $this->bus->messages);
     }
 
     public function testTheReasonsAreNotRetried(): void

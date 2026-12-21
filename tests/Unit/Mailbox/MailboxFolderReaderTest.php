@@ -45,6 +45,7 @@ use function array_slice;
 use function array_unique;
 use function array_values;
 use function count;
+use function hrtime;
 use function json_encode;
 use function mb_strlen;
 use function str_contains;
@@ -125,7 +126,7 @@ final class MailboxFolderReaderTest extends TestCase
         $this->folders->add('f1', '', ['displayName' => '../../etc\\passwd/<script>alert(1)</script>']);
         $this->folders->add('f2', '', ['displayName' => "\u{202E}gpj\u{2066}\r\nSet-Cookie:\0 x\u{2028}y\u{200F}"]);
         $this->folders->add('f3', '', ['displayName' => str_repeat("\u{1F600}", 5000)]);
-        $this->folders->add('f4', '', ['displayName' => ['a'], 'unreadItemCount' => -4, 'totalItemCount' => '9', 'childFolderCount' => 'x']);
+        $this->folders->add('f4', '', ['displayName' => ['a'], 'unreadItemCount' => -4, 'totalItemCount' => '9']);
         $this->folders->add('hidden', '', ['isHidden' => true]);
         $this->folders->add('search', '', ['@odata.type' => '#microsoft.graph.mailSearchFolder']);
         $tree = $this->tree();
@@ -135,6 +136,13 @@ final class MailboxFolderReaderTest extends TestCase
         self::assertSame('gpj Set-Cookie:  x y', $tree->folders[1]->displayName);
         self::assertSame(MailboxFolder::MAX_NAME, mb_strlen($tree->folders[2]->displayName));
         self::assertSame(['', 0, 0], [$tree->folders[3]->displayName, $tree->folders[3]->unreadCount, $tree->folders[3]->totalCount]);
+
+        // Audit ZOE-I3: a child count that is no number may hide children: the list is not whole.
+        foreach (['3', true, null] as $count) {
+            $this->folders->children = ['' => [['id' => 'odd', 'childFolderCount' => $count]]];
+            $tree                    = $this->tree();
+            self::assertSame([['odd'], true], [$this->keys($tree), $tree->truncated]);
+        }
 
         // An entry that could not be followed is left out and said.
         foreach (['../x', 'a b', '', str_repeat('a', 256), 7, null] as $id) {
@@ -182,8 +190,6 @@ final class MailboxFolderReaderTest extends TestCase
 
         $tree = $this->tree(new FolderTreeLimits(maxCalls: 3));
         self::assertSame([['a', 'b', 'c', 'a1'], true], [$this->keys($tree), $tree->truncated]);
-        $tree = $this->tree(new FolderTreeLimits(maxCalls: 1));
-        self::assertSame([[], true], [$this->keys($tree), $tree->truncated]);
         self::assertFalse($this->tree(new FolderTreeLimits(maxCalls: 5))->truncated);
     }
 
@@ -206,9 +212,38 @@ final class MailboxFolderReaderTest extends TestCase
         // The fake is asked twice per call here, so each call takes eight seconds: batch, top level, one child page.
         $tree = $reader->tree($this->ana);
         self::assertSame([['a', 'b', 'a1'], true], [$this->keys($tree), $tree->truncated]);
-        self::assertEqualsWithDelta([20.0, 12.0, 4.0], [$durations[1][0], $durations[2][0], $durations[3][0]], 0.001);
+        // The names call gets half of the time.
+        self::assertEqualsWithDelta([10.0, 12.0, 4.0], [$durations[1][0], $durations[2][0], $durations[3][0]], 0.001);
         self::assertCount(4, $durations);
         self::assertSame([null, false, false, false], [$durations[0][1], $durations[1][1], $durations[2][1], $durations[3][1]]);
+    }
+
+    public function testTheRetryAfterA401StaysWithinTheTimeLimit(): void
+    {
+        // Audit ZOE-I1: the second attempt of a call only gets what the first one left.
+        $this->folders->add('a');
+        $durations = [];
+        $client    = $this->graph->client();
+        $reader    = $this->clockedReader(new MockHttpClient(static function (string $method, string $url, array $options) use ($client, &$durations): MockResponse {
+            if (str_contains($url, 'mailFolders?')) {
+                $durations[] = $options['max_duration'];
+                if (count($durations) === 1) {
+                    // The first attempt takes 40 ms.
+                    $started = hrtime(true);
+                    do {
+                        $elapsed = hrtime(true) - $started;
+                    } while ($elapsed < 40_000_000);
+
+                    return MailboxGraphFake::json(['error' => ['code' => 'InvalidAuthenticationToken']], 401);
+                }
+            }
+
+            return new MockResponse($client->request($method, $url, ['headers' => $options['headers'], 'body' => $options['body'] ?? ''])->getContent(false));
+        }));
+        self::assertSame(['a'], $this->keys($reader->tree($this->ana)));
+        self::assertCount(2, $durations);
+        self::assertSame(20.0, $durations[0]);
+        self::assertLessThan(19.98, $durations[1]);
     }
 
     public function testACallCutByTheTimeLimitKeepsWhatWasRead(): void
@@ -227,6 +262,12 @@ final class MailboxFolderReaderTest extends TestCase
         $this->folders->first = $slow('childFolders');
         $tree                 = $this->clockedReader($this->graph->client())->tree($this->ana);
         self::assertSame([['a'], true], [$this->keys($tree), $tree->truncated]);
+
+        // Audit ZOE-L4: the names call used all the time, so no folder was asked for: a failure, not an empty mailbox.
+        $this->folders->first  = $slow('$batch');
+        $this->graph->requests = [];
+        $this->expectFailure(MailboxProviderFailure::TRANSIENT, fn (): MailboxFolderTree => $this->clockedReader($this->graph->client())->tree($this->ana));
+        self::assertSame([], $this->graph->matching('mailFolders?'));
 
         // Nothing read yet: there is no list to answer.
         $this->folders->first = $slow('mailFolders?');

@@ -486,7 +486,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      * @param string $error a short reason (`refused`, `too_large`, `not_found`, `folder_missing`, with
      *                      `:<provider code>` since 2.10.1), cut to {@see self::SYNC_ERROR_LENGTH} characters (to
      *                      {@see self::LEGACY_SYNC_ERROR_LENGTH} on a cursor table created before 2.10.1 and not widened)
-     * @param string|null $owner 2.13.0: only while this run still holds the lease (null: whoever holds it)
+     * @param string|null $owner 2.13.0: only while this run still holds the lease, as every sweep does (null: whoever
+     *                           holds it)
      */
     public function markFolderError(MailboxId $mailbox, string $folder, string $error, ?string $owner = null): bool
     {
@@ -519,33 +520,38 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /**
      * Whether a followed folder is known to be missing from the mailbox (2.13.0): null when it is not, false when it is
-     * and nothing should ask the provider about it, true when it is and one more check was asked for.
+     * and nothing should ask the provider about it, true when it is and one more check was asked for. A lease that is
+     * held, or was left by a killed worker, counts as asked for (audit ZOE-L1): taking it cleared the request, and its
+     * answer is not known yet.
      */
     public function missingFolder(MailboxId $mailbox, string $folder): ?bool
     {
-        $rerun = $this->connection()->fetchOne('SELECT rerun FROM ' . $this->cursorTable() . ' WHERE mailbox_id = ? AND folder_key = ? AND ' . self::IS_MISSING, [$mailbox->value, $folder]);
+        $asked = $this->connection()->fetchOne('SELECT CASE WHEN rerun = 1 OR lease_owner IS NOT NULL THEN 1 ELSE 0 END FROM ' . $this->cursorTable() . ' WHERE mailbox_id = ? AND folder_key = ? AND ' . self::IS_MISSING, [$mailbox->value, $folder]);
 
-        return $rerun === false ? null : (int) (is_numeric($rerun) ? $rerun : 0) === 1;
+        return $asked === false ? null : (int) (is_numeric($asked) ? $asked : 0) === 1;
     }
 
     /**
-     * Asks for one more check of a folder known to be missing (2.13.0, one conditional update; nothing for any other
-     * folder). The flag is the one of {@see requestRerun()}, so the sweep that takes the lease also takes the request.
+     * Asks for one more check of a folder known to be missing (2.13.0, one conditional update). A folder that is being
+     * swept counts too: that run may be about to find it missing with an answer older than the request (audit ZOE-L1).
+     * Nothing for any other folder. The flag is the one of {@see requestRerun()}, so the sweep that takes the lease
+     * also takes the request.
      */
     public function requestMissingFolderCheck(MailboxId $mailbox, string $folder): void
     {
-        $this->write('UPDATE ' . $this->cursorTable() . ' SET rerun = 1 WHERE mailbox_id = ? AND folder_key = ? AND ' . self::IS_MISSING, [$mailbox->value, $folder]);
+        $this->write('UPDATE ' . $this->cursorTable() . ' SET rerun = 1 WHERE mailbox_id = ? AND folder_key = ? AND (lease_owner IS NOT NULL OR ' . self::IS_MISSING . ')', [$mailbox->value, $folder]);
     }
 
     /**
      * Releases the lease of this run: true when a rerun was requested meanwhile (the caller enqueues one more sweep).
      * Each statement changes the owner, so MySQL / MariaDB count the row; a rerun requested between them is caught by
-     * the loop.
+     * the loop. The flag of a folder known to be missing stays set for the sweep the caller enqueues, which would skip
+     * the folder without it (audit ZOE-L1).
      */
     public function releaseLease(MailboxId $mailbox, string $folder, string $owner): bool
     {
         for ($i = 0; $i < 3; ++$i) {
-            if ($this->write('UPDATE ' . $this->cursorTable() . ' SET lease_owner = NULL, lease_until = NULL, rerun = 0 WHERE mailbox_id = ? AND folder_key = ? AND lease_owner = ? AND rerun = 1', [$mailbox->value, $folder, $owner]) === 1) {
+            if ($this->write('UPDATE ' . $this->cursorTable() . ' SET lease_owner = NULL, lease_until = NULL, rerun = CASE WHEN ' . self::IS_MISSING . ' THEN 1 ELSE 0 END WHERE mailbox_id = ? AND folder_key = ? AND lease_owner = ? AND rerun = 1', [$mailbox->value, $folder, $owner]) === 1) {
                 return true;
             }
             if ($this->write('UPDATE ' . $this->cursorTable() . ' SET lease_owner = NULL, lease_until = NULL WHERE mailbox_id = ? AND folder_key = ? AND lease_owner = ? AND rerun = 0', [$mailbox->value, $folder, $owner]) === 1) {

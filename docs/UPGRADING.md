@@ -116,9 +116,12 @@ No schema change, no new Microsoft permission and nothing to configure. The fold
   404 that does not prove the folder is gone.
 - A folder that is `not_found` when you upgrade is checked by the next sweep. If it is gone, you get **one** event with
   the new reason.
-- A missing folder is no longer retried by itself. This includes a well-known folder the mailbox does not have yet
-  (`archive`, `clutter`). After the folder is back, call `start()`, `resume()` or `sweep($id, $folder)`; `sweep($id)`
-  and the scheduled sweep skip it.
+- A missing folder is no longer retried by itself. After the folder is back, call `start()`, `resume()` or
+  `sweep($id, $folder)`; `sweep($id)` and the scheduled sweep skip it.
+- A **well-known** folder the mailbox does not have yet (`archive`, `clutter`) does not change: it stays `not_found`,
+  every sweep asks again, and it syncs by itself once it exists.
+- The event comes at most once and can be lost (a listener that throws, a worker that dies). Because a missing folder is
+  no longer retried, also read `status()` and `isMissing()`.
 - The messages already delivered are not reported as removed.
 
 ## To 2.12.0

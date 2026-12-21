@@ -463,7 +463,7 @@ nowo_mail_kit:
 | `folder_tree.max_folders` | `500` | 2.13.0: most folders one `tree()` call lists (1 – 5000). Reaching any `folder_tree` limit cuts the list and sets `MailboxFolderTree::$truncated`; it is not an error. |
 | `folder_tree.max_depth` | `10` | Levels listed (1 – 50; 1 = top-level folders only). |
 | `folder_tree.max_calls` | `50` | Provider calls of the listing (2 – 500), besides the account check: one for the well-known names, then one per page of 100 and per folder with children. |
-| `folder_tree.max_seconds` | `20` | Longest time of the listing (1 – 120), besides the account check; each call is also cut at the time left. Keep it under your request time limit. |
+| `folder_tree.max_seconds` | `20` | Longest time of the listing (1 – 120), besides the account check (its own call, bounded by `timeout`) and your token provider; each call is also cut at the time left. Keep it well under your request time limit. |
 | `sync.initial_window` | `P7D` | Window of a folder's first sweep (Q-MB-11); a mailbox may ask for its own (`MailboxSettings::$initialWindow`) up to `max_initial_window`. ISO 8601 days / hours. |
 | `sync.max_initial_window` | `P90D` | Longest window a mailbox may ask for. |
 | `sync.resync_window` | `P7D` | Window of the sweep after a lost cursor (Graph 410). |

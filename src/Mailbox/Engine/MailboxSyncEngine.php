@@ -295,8 +295,9 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             // The account behind the token is checked on every run (audit ZAT-L1): a token of another account never
             // pages this folder; the fetches the run enqueues inherit the check.
             if ($this->checkAccount($settings, $gateway, $session)) {
-                $again   = $this->page($settings, $gateway, $session, $folder, $owner);
-                $checked = true;
+                $again = $this->page($settings, $gateway, $session, $folder, $owner);
+                // Audit ZOE-L1: a cursor lost twice ends the run without an answer about the folder.
+                $checked = $missing !== true || $this->store->missingFolder($mailbox, $folder->key) === null;
             }
         } catch (MailboxGrantFailure $failure) {
             $this->grantFailed($mailbox, $settings->provider, $failure->reason);
@@ -310,20 +311,20 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             // transition, shown by status(), cleared by the next good sweep) and the sweep is acknowledged.
             // Request 2026-11-29: the provider's error code is kept (`refused:<code>`) so a refused filter can be told
             // from a missing licence; the log names the operation, the status and the code only (no URL, id or address).
-            // 2.13.0: a folder that no longer exists has its own reason and is not asked for again; only the run that
-            // still holds the lease may say so (a stalled one never stops a folder another worker has just synced).
+            // 2.13.0: a folder that no longer exists has its own reason and is not asked for again. Only the run that
+            // still holds the lease records a refusal: a stalled one never stops a folder another worker has just
+            // synced, nor replaces its `folder_missing` (audit ZOE-L3).
             $checked = true;
             $gone    = $failure->reason === MailboxProviderFailure::FOLDER_MISSING;
             $code    = $this->safeCode($failure->providerCode);
-            if ($this->store->markFolderError($mailbox, $folder->key, $this->folderError($failure->reason, $code), $gone ? $owner : null)) {
+            if ($this->store->markFolderError($mailbox, $folder->key, $this->folderError($failure->reason, $code), $owner)) {
                 $this->logger?->warning($gone ? 'Mailbox folder no longer exists; it is not synced until the host changes its settings or asks again.' : 'Mailbox folder sweep refused by the provider; the folder is not synced until it recovers.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'reason' => $failure->reason, 'operation' => $this->safeCode($failure->operation), 'status' => $failure->status, 'graph_code' => $code]);
                 $this->events?->dispatch(new MailboxFolderSyncFailedEvent($mailbox, $folder, $failure->reason, $code));
             }
         } finally {
             if ($this->store->releaseLease($mailbox, $folder->key, $owner) || $again) {
                 $this->bus->dispatch(new SyncMailboxFolder($mailbox->value, $folder->key));
-            }
-            if ($missing === true && !$checked) {
+            } elseif ($missing === true && !$checked) {
                 // The check the host asked for got no answer (throttled, no token…): the next scheduled sweep does it.
                 $this->store->requestMissingFolderCheck($mailbox, $folder->key);
             }

@@ -146,11 +146,27 @@ final class MailboxConcurrencyRaceTest extends TestCase
         self::assertTrue(StorageConflicts::isConflict($failure), $failure::class);
         $this->b->commit();
         self::assertFalse($this->storeA->markFolderError($this->id, 'inbox', 'folder_missing:y'), 'one event only');
-        self::assertFalse($this->storeA->missingFolder($this->id, 'inbox'));
 
-        // The host asks for one more check while B still holds the lease: it is not lost.
+        // The host asks for one more check while B still holds the lease: it is not lost (audit ZOE-L1). The request
+        // waits for B's open transaction and is replayed.
+        $this->b->beginTransaction();
+        self::assertTrue($this->storeB->extendLease($this->id, 'inbox', 'worker-b', 240));
+        $failure = $this->expectFailure(function (): void {
+            $this->storeA->requestMissingFolderCheck($this->id, 'inbox');
+        });
+        self::assertTrue(StorageConflicts::isConflict($failure), $failure::class);
+        $this->b->commit();
         $this->storeA->requestMissingFolderCheck($this->id, 'inbox');
         self::assertTrue($this->storeB->releaseLease($this->id, 'inbox', 'worker-b'));
+        self::assertTrue($this->storeA->missingFolder($this->id, 'inbox'), 'kept for the sweep B enqueues');
+
+        // A takes it and is killed: the request survives with its lease; once checked and released it is gone.
+        self::assertTrue($this->storeA->acquireLease($this->id, 'inbox', 'worker-a', 120));
+        self::assertTrue($this->storeB->missingFolder($this->id, 'inbox'));
+        $this->b->executeStatement('UPDATE ' . self::PREFIX . 'mail_kit_mailbox_cursor SET lease_until = 0');
+        self::assertTrue($this->storeB->acquireLease($this->id, 'inbox', 'worker-b', 120));
+        self::assertFalse($this->storeB->releaseLease($this->id, 'inbox', 'worker-b'));
+        self::assertFalse($this->storeA->missingFolder($this->id, 'inbox'));
 
         // Both columns of a lost cursor follow the same test, whatever order the platform assigns them in.
         self::assertTrue($this->storeB->acquireLease($this->id, 'inbox', 'worker-b', 120));

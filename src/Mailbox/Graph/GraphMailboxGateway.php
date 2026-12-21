@@ -303,7 +303,9 @@ final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListin
             if ($failure->status === 410 || $this->isSyncStateFailure($failure)) {
                 throw new CursorExpired();
             }
-            if ($failure->reason === MailboxProviderFailure::NOT_FOUND && $this->isFolderMissing($session, $folder)) {
+            // A well-known folder can appear later under the same name (`archive`): it keeps `not_found`, asked again on
+            // every sweep (audit ZOE-M1). A deleted folder's id does not come back that way.
+            if ($failure->reason === MailboxProviderFailure::NOT_FOUND && !$folder->isWellKnown() && $this->isFolderMissing($session, $folder)) {
                 throw new MailboxProviderFailure('Microsoft Graph delta: the followed folder no longer exists.', MailboxProviderFailure::FOLDER_MISSING, $failure->status, null, $failure->providerCode, 'delta');
             }
 

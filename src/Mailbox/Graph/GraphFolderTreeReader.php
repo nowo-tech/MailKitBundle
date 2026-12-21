@@ -40,7 +40,8 @@ use function trim;
  * - The parent of a folder is the folder whose children were asked, never what the answer claims, and an id already
  *   listed is skipped: no loop is possible.
  * - Hidden folders and search folders (virtual: their messages are in other folders) are left out.
- * - Limits: folders, depth, provider calls and time; each call is also cut at the time left.
+ * - Limits: folders, depth, provider calls and time; each call is also cut at the time left, and the names call at half
+ *   of it. Nothing read at all is a transient failure, never an empty list.
  * - Names never reach a log, an exception or the HTTP client's profiler (`trace_content` off).
  *
  * Stateless.
@@ -90,6 +91,10 @@ final readonly class GraphFolderTreeReader
         while ($queue !== []) {
             [$parent, $depth, $link] = array_shift($queue);
             $page                    = $budget->take() ? $this->page($session, $parent, $link, $budget, $folders !== []) : null;
+            if ($page === null && !$parent instanceof FolderRef && $link === null) {
+                // Audit ZOE-L4: the names call used up the listing; an empty list would read as an empty mailbox.
+                throw new MailboxProviderFailure('Microsoft Graph list: no time left to read the folders.', MailboxProviderFailure::TRANSIENT);
+            }
             if ($page === null) {
                 // No call or time left (so the rest of the queue ends here too), or this folder has just gone away.
                 $truncated = true;
@@ -118,6 +123,10 @@ final readonly class GraphFolderTreeReader
                 $seen[$id] = true;
                 $folder    = new FolderRef($id);
                 $folders[] = new MailboxFolder($folder, $parent, $this->name($item['displayName'] ?? null), $this->count($item['unreadItemCount'] ?? null), $this->count($item['totalItemCount'] ?? null), $names['names'][$id] ?? null);
+                if (!is_int($item['childFolderCount'] ?? null)) {
+                    // Audit ZOE-I3: it may have children nobody will ask for.
+                    $truncated = true;
+                }
                 if ($this->count($item['childFolderCount'] ?? null) > 0) {
                     if ($depth >= $limits->maxDepth) {
                         $truncated = true;
@@ -199,7 +208,7 @@ final readonly class GraphFolderTreeReader
         }
 
         try {
-            $data = $this->api->call(new DelegatedGraphCredential($session), 'POST', '/$batch', ['json' => ['requests' => $requests]] + $this->options($budget), [200], 'list', self::MAX_BYTES);
+            $data = $this->api->call(new DelegatedGraphCredential($session), 'POST', '/$batch', ['json' => ['requests' => $requests]] + $this->options($budget, 2), [200], 'list', self::MAX_BYTES);
         } catch (GraphException $exception) {
             // A 403 here is about batching, not about the mailbox: the listing itself finds a missing scope.
             $failure = GraphMailboxGateway::failure($exception, 'list', true);
@@ -233,14 +242,16 @@ final readonly class GraphFolderTreeReader
      * Request options of every call: the id form of the delta and subscription calls, the time left as a hard limit
      * and no copy of the answer (folder names) in the HTTP client's profiler.
      *
+     * @param int $share the call gets the time left divided by this
+     *
      * @return array<string, mixed>
      */
-    private function options(FolderTreeBudget $budget): array
+    private function options(FolderTreeBudget $budget, int $share = 1): array
     {
         return [
             'headers' => ['Prefer' => 'IdType="ImmutableId"'],
             // 0 would mean "no limit".
-            'max_duration' => max(0.1, $budget->secondsLeft()),
+            'max_duration' => max(0.1, $budget->secondsLeft() / $share),
             'extra'        => ['trace_content' => false],
         ];
     }

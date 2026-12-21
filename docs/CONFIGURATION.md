@@ -386,6 +386,11 @@ nowo_mail_kit:
         bus: messenger.default_bus
         timeout: 30.0
         max_folders: 10
+        folder_tree:            # limits of one MailboxFolderReaderInterface::tree() call (2.13.0)
+            max_folders: 500
+            max_depth: 10
+            max_calls: 50
+            max_seconds: 20
         sync:
             initial_window: P7D
             max_initial_window: P90D
@@ -455,6 +460,10 @@ nowo_mail_kit:
 | `bus` | `messenger.default_bus` | Receives `SyncMailboxFolder`, `FetchMailboxMessage`, `RenewMailboxSubscriptions`, `DeliverSentCopy`, `ReconcileMailboxSend`. Route them to an async transport (the last two use a `DelayStamp`). |
 | `timeout` | `30.0` | Idle deadline of one Graph call, in seconds. |
 | `max_folders` | `10` | Most followed folders per mailbox (1 – 100); more is refused by `start()` / `resume()`. |
+| `folder_tree.max_folders` | `500` | 2.13.0: most folders one `tree()` call lists (1 – 5000). Reaching any `folder_tree` limit cuts the list and sets `MailboxFolderTree::$truncated`; it is not an error. |
+| `folder_tree.max_depth` | `10` | Levels listed (1 – 50; 1 = top-level folders only). |
+| `folder_tree.max_calls` | `50` | Provider calls of the listing (2 – 500), besides the account check: one for the well-known names, then one per page of 100 and per folder with children. |
+| `folder_tree.max_seconds` | `20` | Longest time of the listing (1 – 120), besides the account check; each call is also cut at the time left. Keep it under your request time limit. |
 | `sync.initial_window` | `P7D` | Window of a folder's first sweep (Q-MB-11); a mailbox may ask for its own (`MailboxSettings::$initialWindow`) up to `max_initial_window`. ISO 8601 days / hours. |
 | `sync.max_initial_window` | `P90D` | Longest window a mailbox may ask for. |
 | `sync.resync_window` | `P7D` | Window of the sweep after a lost cursor (Graph 410). |

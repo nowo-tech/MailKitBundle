@@ -4,7 +4,7 @@
 **Package**: `nowo-tech/mail-kit-bundle`  
 **Last audited**: 2026-12-17 (2.12.0)
 
-Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **375** (2.12.0: + IMAP provider and send-on-behalf / tracking files, mapped in the two newest sections; 2.10.0 had 331: + 5 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
+Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **384** (2.13.0: + 9 folder tree files; 2.12.0 had 375: + IMAP provider and send-on-behalf / tracking files, mapped in the two newest sections; 2.10.0 had 331: + 5 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
 
 ## Bundle and dependency injection
 
@@ -301,6 +301,7 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Mailbox/Port/MailboxTokenProviderInterface.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Port/NullMailboxCallObserver.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Service/MailboxAttachmentReaderInterface.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Service/MailboxFolderReaderInterface.php` | Host ports and services (2.13.0) | FR-MBX-001; FR-FLD-001 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Service/MailboxSyncInterface.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 
 ## Delegated mailboxes: sync engine
@@ -312,6 +313,9 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Mailbox/Engine/CursorExpired.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/FetchedMessage.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxAttachmentReader.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Engine/FolderListingMailboxGatewayInterface.php` | Sync engine (2.13.0) | FR-MBX-002; FR-FLD-008 ([008](../008-mailbox-folder-tree/spec.md)) |
+| `src/Mailbox/Engine/FolderTreeLimits.php` | Sync engine (2.13.0) | FR-MBX-002; FR-FLD-003 ([008](../008-mailbox-folder-tree/spec.md)) |
+| `src/Mailbox/Engine/MailboxFolderReader.php` | Sync engine (2.13.0) | FR-MBX-002; FR-FLD-001, FR-FLD-008 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Engine/MailboxGatewayInterface.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSession.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSyncEngine.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -355,6 +359,8 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Mailbox/Value/ExclusionDecision.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/FetchedAttachment.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/FolderRef.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Value/MailboxFolder.php` | Value objects (2.13.0) | FR-MBX-003; FR-FLD-002, FR-FLD-006 ([008](../008-mailbox-folder-tree/spec.md)) |
+| `src/Mailbox/Value/MailboxFolderTree.php` | Value objects (2.13.0) | FR-MBX-003; FR-FLD-002, FR-FLD-006 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Value/FolderSyncState.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/GrantFailureReason.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/MailboxAccessToken.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -378,6 +384,9 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
 | `src/Mailbox/Graph/DelegatedGraphCredential.php` | Microsoft graph provider (2.5.0) | FR-MBX-004; FR-003, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Graph/FolderTreeBudget.php` | Microsoft graph provider (2.13.0) | FR-MBX-004; FR-FLD-003 ([008](../008-mailbox-folder-tree/spec.md)) |
+| `src/Mailbox/Graph/GraphFolderTreeReader.php` | Microsoft graph provider (2.13.0) | FR-MBX-004; FR-FLD-002 – FR-FLD-007 ([008](../008-mailbox-folder-tree/spec.md)) |
+| `src/Mailbox/Graph/GraphMailboxLinks.php` | Microsoft graph provider (2.13.0) | FR-MBX-004; FR-FLD-007 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Graph/GraphMailboxGateway.php` | Microsoft graph provider (2.5.0) | FR-MBX-004; FR-003, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 
 ## Delegated mailboxes: Gmail provider (send-only, phase B2)
@@ -545,11 +554,11 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | Microsoft Graph inbound | 28 | 28 |
 | Open and click tracking | 30 | 30 |
 | Concurrency | 3 | 3 |
-| Delegated mailboxes: host ports and services | 10 | 10 |
-| Delegated mailboxes: sync engine | 11 | 11 |
+| Delegated mailboxes: host ports and services | 11 | 11 |
+| Delegated mailboxes: sync engine | 14 | 14 |
 | Delegated mailboxes: send | 21 | 21 |
-| Delegated mailboxes: value objects | 23 | 23 |
-| Delegated mailboxes: Microsoft Graph provider | 2 | 2 |
+| Delegated mailboxes: value objects | 25 | 25 |
+| Delegated mailboxes: Microsoft Graph provider | 5 | 5 |
 | Delegated mailboxes: Gmail provider (send-only, phase B2) | 3 | 3 |
 | Delegated mailboxes: HTML sanitiser | 2 | 2 |
 | Delegated mailboxes: webhook | 2 | 2 |
@@ -559,4 +568,4 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | Stored e-mail templates | 32 | 32 |
 | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | 30 | 30 |
 | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | 14 | 14 |
-| **Total** | **375** | **375** |
+| **Total** | **384** | **384** |

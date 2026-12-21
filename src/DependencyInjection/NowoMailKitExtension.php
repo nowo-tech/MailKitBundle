@@ -90,7 +90,9 @@ use Nowo\MailKitBundle\Log\SentMailRecorder;
 use Nowo\MailKitBundle\Log\SentMailRepository;
 use Nowo\MailKitBundle\Log\SentMailTaggedPersonalDataEraserInterface;
 use Nowo\MailKitBundle\Log\SentMailTaggedPersonalDataExporterInterface;
+use Nowo\MailKitBundle\Mailbox\Engine\FolderTreeLimits;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxAttachmentReader;
+use Nowo\MailKitBundle\Mailbox\Engine\MailboxFolderReader;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSender;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSendOptions;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncEngine;
@@ -138,6 +140,7 @@ use Nowo\MailKitBundle\Mailbox\Port\MailboxTrackingPolicyInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxWriterResolverInterface;
 use Nowo\MailKitBundle\Mailbox\Port\NullMailboxCallObserver;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxAttachmentReaderInterface;
+use Nowo\MailKitBundle\Mailbox\Service\MailboxFolderReaderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSenderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSyncInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
@@ -726,7 +729,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      */
     private function registerMailboxes(ContainerBuilder $container, array $mailboxes, array $doctrine, bool $hasDoctrine, bool $hasOrm, bool $tracking = false, bool $personalData = false, string $trackingRetention = 'P90D'): void
     {
-        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, tracking_policy: string|null, writer_resolver: string|null, signature_provider: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, writer_retention: string|null, on_behalf_header: string|null, on_behalf_header_on_replies: bool, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}, imap: array{enabled: bool, account_provider: string|null, allowed_hosts: list<string>, allow_private: bool, connect_timeout: int, read_timeout: int, operation_timeout: int, max_uids_per_run: int, max_parse_bytes: int, parse_isolation: bool, parse_timeout: int, php_binary: string|null, dns_timeout: float}} $mailboxes */
+        /** @var array{enabled: bool, token_provider: string, directory: string, sink: string, exclusion_policy: string|null, call_observer: string|null, message_index: string|null, tracking_policy: string|null, writer_resolver: string|null, signature_provider: string|null, http_client: string, connection: string|null, bus: string, timeout: float, max_folders: int, folder_tree: array{max_folders: int, max_depth: int, max_calls: int, max_seconds: int}, sync: array{initial_window: string, max_initial_window: string, resync_window: string, page_size: int, max_pages_per_run: int, lease_seconds: int}, limits: array{max_message_bytes: int, max_html_bytes: int, max_attachment_bytes: int}, html: array{remote_images: string}, send: array{stale_claim_seconds: int, retention: string, max_recipients: int, max_attachments: int, max_attachment_bytes: int, max_message_bytes: int, max_html_bytes: int, max_text_bytes: int, max_attempts: int, writer_retention: string|null, on_behalf_header: string|null, on_behalf_header_on_replies: bool, sent_copy: array{delay_ms: int, attempts: int}}, graph: array{enabled: bool, renew_before: string, upload_hosts: list<string>, outbound_url_guard: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, allowed_ips: list<string>, rate_limit: array{limit: int, interval: string}, client_rate_limit: array{limit: int, interval: string}}}, gmail: array{enabled: bool}, imap: array{enabled: bool, account_provider: string|null, allowed_hosts: list<string>, allow_private: bool, connect_timeout: int, read_timeout: int, operation_timeout: int, max_uids_per_run: int, max_parse_bytes: int, parse_isolation: bool, parse_timeout: int, php_binary: string|null, dns_timeout: float}} $mailboxes */
         if (!$mailboxes['enabled']) {
             return;
         }
@@ -899,6 +902,12 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             $mailboxes['limits']['max_attachment_bytes'],
         ]))->setPublic(true));
         $container->setAlias(MailboxAttachmentReaderInterface::class, MailboxAttachmentReader::class)->setPublic(true);
+        $tree = $mailboxes['folder_tree'];
+        $container->setDefinition(MailboxFolderReader::class, (new Definition(MailboxFolderReader::class, [
+            new Reference(MailboxSyncEngine::class),
+            new Definition(FolderTreeLimits::class, [$tree['max_folders'], $tree['max_depth'], $tree['max_calls'], $tree['max_seconds']]),
+        ]))->setPublic(true));
+        $container->setAlias(MailboxFolderReaderInterface::class, MailboxFolderReader::class)->setPublic(true);
         $container->setDefinition(MailboxMessageHandler::class, (new Definition(MailboxMessageHandler::class, [
             new Reference(MailboxSyncEngine::class),
             $bus,

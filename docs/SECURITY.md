@@ -260,6 +260,15 @@ Off by default (`mailboxes.enabled`). Threat model: design section 17.
   Removals are confirmed with Graph (`Deleted` vs `MovedOut`; an unexpected refusal answers `MovedOut`) so a move is
   never reported as a deletion. A folder whose sweeps are refused is recorded and reported (`MailboxFolderSyncFailedEvent`)
   instead of failing silently.
+- **Folder names (2.13.0).** `MailboxFolderReaderInterface::tree()` returns display names: untrusted text and personal
+  data. **Your application must escape them** (they may hold markup, `/` or `\`), must not use them as paths or keys,
+  and must check that the caller may see that mailbox. MailKit replaces control and bidirectional characters, cuts them
+  to 255 characters, stores none, and puts none in logs, exceptions or the HTTP client's profiler. The account behind
+  the token is checked before any name is read. The listing is bounded (folders, levels, calls, time, 1 MiB per page);
+  parents come from the traversal, never from the answer, so a forged loop ends. A next link is followed only when it is
+  the very collection being read, on the pinned host and in this mailbox; anything else is refused without a request.
+- **Missing folder (2.13.0).** `folder_missing` needs two answers (the folder is unknown and the mailbox's root folder
+  is there), so a lost grant or an outage never makes the host drop a folder. It never triggers `removed()`.
 - **Send (2.5.0 part 2).** Draft + send only, from the mailbox's own address, after the account check (another
   account pauses the mailbox and sends nothing). Idempotency key mandatory and scoped to the mailbox; a key reused for
   another message is refused. Duplicates are prevented by the state machine, not by luck: once a key is `sending`

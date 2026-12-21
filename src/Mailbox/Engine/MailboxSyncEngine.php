@@ -82,6 +82,9 @@ use function substr;
  * - **Acknowledging providers** (2.12.0, IMAP, {@see AcknowledgingMailboxGatewayInterface}): after the sink answered
  *   for a synced message, the gateway is told (IMAP flags it `\Seen` and moves it to the processed folder); an excluded
  *   message is never acknowledged. Providers without change notifications get no subscription: swept only.
+ * - **Missing folder** (2.13.0): recorded as `folder_missing` with one event; the folder then gets no provider call and
+ *   no subscription, its messages are not reported as removed, and the cursor is kept. start(), resume() and a sweep()
+ *   that names the folder ask once more; a good answer goes on from the kept cursor.
  */
 final class MailboxSyncEngine implements MailboxSyncInterface
 {
@@ -183,6 +186,10 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         $settings = $this->directory->mailbox($mailbox);
         foreach ($settings instanceof MailboxSettings ? $settings->folders : [] as $followed) {
             if (!$folder instanceof FolderRef || $folder->equals($followed)) {
+                if ($folder instanceof FolderRef) {
+                    // 2.13.0: naming the folder asks again about one known to be missing; a sweep of all does not.
+                    $this->store->requestMissingFolderCheck($mailbox, $followed->key);
+                }
                 $this->bus->dispatch(new SyncMailboxFolder($mailbox->value, $followed->key));
             }
         }
@@ -268,6 +275,11 @@ final class MailboxSyncEngine implements MailboxSyncInterface
 
             return;
         }
+        $missing = $this->store->missingFolder($mailbox, $folder->key);
+        if ($missing === false) {
+            // 2.13.0: the folder is gone and the host knows it: no provider call until it asks for one more check.
+            return;
+        }
         $this->store->ensureCursor($mailbox, $folder->key);
         $owner = bin2hex(random_bytes(16));
         if (!$this->store->acquireLease($mailbox, $folder->key, $owner, $this->options->leaseSeconds)) {
@@ -276,13 +288,15 @@ final class MailboxSyncEngine implements MailboxSyncInterface
 
             return;
         }
-        $again = false;
+        $again   = false;
+        $checked = false;
 
         try {
             // The account behind the token is checked on every run (audit ZAT-L1): a token of another account never
             // pages this folder; the fetches the run enqueues inherit the check.
             if ($this->checkAccount($settings, $gateway, $session)) {
-                $again = $this->page($settings, $gateway, $session, $folder, $owner);
+                $again   = $this->page($settings, $gateway, $session, $folder, $owner);
+                $checked = true;
             }
         } catch (MailboxGrantFailure $failure) {
             $this->grantFailed($mailbox, $settings->provider, $failure->reason);
@@ -296,15 +310,27 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             // transition, shown by status(), cleared by the next good sweep) and the sweep is acknowledged.
             // Request 2026-11-29: the provider's error code is kept (`refused:<code>`) so a refused filter can be told
             // from a missing licence; the log names the operation, the status and the code only (no URL, id or address).
-            $code = $this->safeCode($failure->providerCode);
-            if ($this->store->markFolderError($mailbox, $folder->key, $this->folderError($failure->reason, $code))) {
-                $this->logger?->warning('Mailbox folder sweep refused by the provider; the folder is not synced until it recovers.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'reason' => $failure->reason, 'operation' => $this->safeCode($failure->operation), 'status' => $failure->status, 'graph_code' => $code]);
+            // 2.13.0: a folder that no longer exists has its own reason and is not asked for again; only the run that
+            // still holds the lease may say so (a stalled one never stops a folder another worker has just synced).
+            $checked = true;
+            $gone    = $failure->reason === MailboxProviderFailure::FOLDER_MISSING;
+            $code    = $this->safeCode($failure->providerCode);
+            if ($this->store->markFolderError($mailbox, $folder->key, $this->folderError($failure->reason, $code), $gone ? $owner : null)) {
+                $this->logger?->warning($gone ? 'Mailbox folder no longer exists; it is not synced until the host changes its settings or asks again.' : 'Mailbox folder sweep refused by the provider; the folder is not synced until it recovers.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'reason' => $failure->reason, 'operation' => $this->safeCode($failure->operation), 'status' => $failure->status, 'graph_code' => $code]);
                 $this->events?->dispatch(new MailboxFolderSyncFailedEvent($mailbox, $folder, $failure->reason, $code));
             }
         } finally {
             if ($this->store->releaseLease($mailbox, $folder->key, $owner) || $again) {
                 $this->bus->dispatch(new SyncMailboxFolder($mailbox->value, $folder->key));
             }
+            if ($missing === true && !$checked) {
+                // The check the host asked for got no answer (throttled, no token…): the next scheduled sweep does it.
+                $this->store->requestMissingFolderCheck($mailbox, $folder->key);
+            }
+        }
+        if ($missing === true && $this->hasNotifications($settings) && $this->store->missingFolder($mailbox, $folder->key) === null) {
+            // The folder is back: it has had no subscription since it went missing.
+            $this->bus->dispatch(new RenewMailboxSubscriptions($mailbox->value));
         }
     }
 
@@ -654,6 +680,8 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             }
             foreach ($settings->folders as $folder) {
                 $this->store->ensureCursor($mailbox, $folder->key);
+                // 2.13.0: the host acted on the mailbox: a folder known to be missing is checked once more.
+                $this->store->requestMissingFolderCheck($mailbox, $folder->key);
             }
             $this->ensureSubscriptions($settings, $gateway, $session, null, null);
         } catch (MailboxGrantFailure $failure) {
@@ -704,7 +732,8 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     /**
      * One subscription per followed folder (with a notification URL): created when missing or gone, renewed when it
      * expires within `renew_before` or a lifecycle event asks; those of folders no longer followed are deleted (with
-     * their cursors). A refused creation (a personal account without subscriptions) leaves the folder sweep-only.
+     * their cursors). A refused creation (a personal account without subscriptions) leaves the folder sweep-only. A
+     * folder known to be missing (2.13.0) gets no provider call: its row is dropped, the subscription ends by itself.
      */
     private function ensureSubscriptions(MailboxSettings $settings, MailboxGatewayInterface $gateway, MailboxSession $session, ?string $reason, ?string $subscriptionId): void
     {
@@ -724,7 +753,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             }
         }
         $url = $this->options->notificationUrl;
-        if ($url === null || !$settings->provider->hasChangeNotifications()) {
+        if ($url === null || !$this->hasNotifications($settings)) {
             // 2.12.0: a provider without change notifications (IMAP) is swept only.
             return;
         }
@@ -732,7 +761,14 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         $expiry = $now + $this->options->subscriptionMinutes * 60;
         foreach ($settings->folders as $folder) {
             $subscription = $current[$folder->key] ?? null;
-            $named        = $subscription !== null && $subscriptionId !== null && $subscription['id'] === $subscriptionId;
+            if ($this->store->missingFolder($mailbox, $folder->key) !== null) {
+                if ($subscription !== null) {
+                    $this->store->deleteSubscription($subscription['id']);
+                }
+
+                continue;
+            }
+            $named = $subscription !== null && $subscriptionId !== null && $subscription['id'] === $subscriptionId;
             if ($subscription !== null && $named && $reason === RenewMailboxSubscriptions::REMOVED) {
                 $this->store->deleteSubscription($subscription['id']);
                 $subscription = null;
@@ -763,6 +799,14 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             }
             $this->store->saveSubscription($remote->id, $mailbox, $folder->key, $clientState, $remote->expiresAt);
         }
+    }
+
+    /**
+     * Whether the folders of this mailbox get subscriptions: a notification URL and a provider that notifies.
+     */
+    private function hasNotifications(MailboxSettings $settings): bool
+    {
+        return $this->options->notificationUrl !== null && $settings->provider->hasChangeNotifications();
     }
 
     /**

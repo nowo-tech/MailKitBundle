@@ -13,6 +13,8 @@
 **Depends on**: nothing new for 2.5.0 (`symfony/html-sanitizer`, `symfony/messenger`, `doctrine/dbal`,
 `nowo-tech/transaction-doctrine` as today); 2.6.0 adds `firebase/php-jwt` to `suggest` (Gmail push only) *(superseded by FR-019, send-only, owner decision D-20261124-09: Gmail has no sync or push and 2.6.0 adds no dependency)*
 
+**Continued in**: [spec 008](../008-mailbox-folder-tree/spec.md) (folder tree and missing followed folders, 2.13.0)
+
 ## Summary
 
 MailKit syncs the folders a person follows in their own mailbox (Microsoft Graph delegated in 2.5.0, Gmail API in

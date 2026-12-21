@@ -15,10 +15,12 @@ use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Webhook\MailboxGraphWebhookController;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxAttachmentReaderInterface;
+use Nowo\MailKitBundle\Mailbox\Service\MailboxFolderReaderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSenderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSyncInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
@@ -29,6 +31,7 @@ use Nowo\MailKitBundle\Sender\MailAddress;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\KernelTestCase;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\MailKitTestKernel;
 use Nowo\MailKitBundle\Tests\Support\HostTrackingPolicy;
+use Nowo\MailKitBundle\Tests\Support\MailboxFolderFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxGmailFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxTeamPorts;
@@ -42,11 +45,13 @@ use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\HttpKernel;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
+use function array_map;
 use function array_slice;
 use function count;
 use function gc_collect_cycles;
@@ -55,6 +60,7 @@ use function memory_get_usage;
 use function preg_replace;
 use function quoted_printable_decode;
 use function str_repeat;
+use function str_starts_with;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 /**
@@ -130,6 +136,45 @@ final class MailboxKernelTest extends KernelTestCase
         self::assertCount(400, $ports->stored);
         self::assertGreaterThan(200, $ports->issued['mbx-ana'], 'a token per message, never cached across messages');
         self::assertNotSame([], $ports->calls);
+    }
+
+    public function testFolderTreesOfTwoMailboxesInOneWorker(): void
+    {
+        $kernel = $this->bootMailboxes(['orm', 'instance_settings']);
+        $ports  = $this->service($kernel, MemoryMailboxPorts::class);
+        $graph  = $this->service($kernel, MailboxGraphFake::class);
+        $store  = $this->service($kernel, MailboxStore::class);
+        $store->execute($store->missingTablesSql());
+        foreach (['mail_kit_mailbox_send', 'mail_kit_mailbox_subscription', 'mail_kit_mailbox_cursor', 'mail_kit_mailbox'] as $table) {
+            $this->connection($kernel)->executeStatement('DELETE FROM ' . $table);
+        }
+        $sync = $this->service($kernel, MailboxSyncInterface::class);
+        foreach (['mbx-ana', 'mbx-bob'] as $id) {
+            $ports->add(MemoryMailboxPorts::settings($id, 'ana@example.com'));
+            $sync->start(new MailboxId($id));
+        }
+        $folders         = ['mbx-ana' => (new MailboxFolderFake())->add('ana-1')->add('ana-2', 'ana-1'), 'mbx-bob' => (new MailboxFolderFake())->add('bob-1')];
+        $graph->override = static function (string $method, string $path, array $body) use ($graph, $folders): ?MockResponse {
+            $authorization = $graph->requests[count($graph->requests) - 1]['authorization'];
+
+            return $folders[str_starts_with($authorization, 'Bearer fake-mbx-ana-') ? 'mbx-ana' : 'mbx-bob']->answer($method, $path, $body);
+        };
+        $reader = $this->container($kernel)->get(MailboxFolderReaderInterface::class);
+        self::assertInstanceOf(MailboxFolderReaderInterface::class, $reader);
+        $before = 0;
+        for ($i = 0; $i < 200; ++$i) {
+            $graph->requests = [];
+            $ports->calls    = [];
+            $tree            = $reader->tree(new MailboxId($i % 2 === 0 ? 'mbx-ana' : 'mbx-bob'));
+            self::assertSame($i % 2 === 0 ? ['ana-1', 'ana-2'] : ['bob-1'], array_map(static fn (MailboxFolder $folder): string => $folder->folder->key, $tree->folders));
+            self::assertFalse($tree->truncated, 'a budget per call');
+            if ($i === 49) {
+                gc_collect_cycles();
+                $before = memory_get_usage();
+            }
+        }
+        gc_collect_cycles();
+        self::assertLessThan(1024 * 1024, memory_get_usage() - $before, 'Memory must stay flat over 150 listings.');
     }
 
     public function testLintContainerSchemaAndCommandsWithTheOrm(): void

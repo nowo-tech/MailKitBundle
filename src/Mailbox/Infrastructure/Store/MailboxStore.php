@@ -16,6 +16,7 @@ use InvalidArgumentException;
 use Nowo\MailKitBundle\Concurrency\SavepointWrites;
 use Nowo\MailKitBundle\Doctrine\ExactCollation;
 use Nowo\MailKitBundle\Mailbox\Engine\SendState;
+use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
@@ -40,6 +41,7 @@ use function in_array;
 use function is_numeric;
 use function is_string;
 use function max;
+use function str_starts_with;
 use function strlen;
 use function substr;
 
@@ -100,6 +102,9 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     private const SEND_COLUMNS = ['provider_message_id', 'internet_message_id', 'thread_id', 'reason', 'sent_at'];
 
     private const SAVEPOINT = 'nowo_mail_kit_mailbox';
+
+    /** SQL test of the `folder_missing` state, with or without a provider code (2.13.0). */
+    private const IS_MISSING = "SUBSTR(sync_error, 1, 14) = '" . MailboxProviderFailure::FOLDER_MISSING . "'";
 
     /**
      * @param string|null $connectionName DBAL connection (null = default)
@@ -445,9 +450,14 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     public function advanceCursor(MailboxId $mailbox, string $folder, string $owner, int $version, #[SensitiveParameter] ?string $cursor, int $leaseSeconds, bool $complete): bool
     {
         $now = $this->now();
+        // 2.13.0: a lost cursor proves nothing about a folder known to be missing (only a page does), so that state
+        // stays; both columns keep or lose their value on the same test, whatever order the platform assigns them in.
+        $error = $cursor === null
+            ? 'sync_error_at = CASE WHEN ' . self::IS_MISSING . ' THEN sync_error_at ELSE NULL END, sync_error = CASE WHEN ' . self::IS_MISSING . ' THEN sync_error ELSE NULL END'
+            : 'sync_error = NULL, sync_error_at = NULL';
 
         return $this->write(
-            'UPDATE ' . $this->cursorTable() . ' SET cursor_value = ?, cursor_version = cursor_version + 1, lease_until = ?, sync_error = NULL, sync_error_at = NULL, last_complete_at = ' . ($complete ? '?' : 'last_complete_at')
+            'UPDATE ' . $this->cursorTable() . ' SET cursor_value = ?, cursor_version = cursor_version + 1, lease_until = ?, ' . $error . ', last_complete_at = ' . ($complete ? '?' : 'last_complete_at')
             . ' WHERE mailbox_id = ? AND folder_key = ? AND cursor_version = ? AND lease_owner = ?',
             $complete ? [$cursor, $now + $leaseSeconds, $now, $mailbox->value, $folder, $version, $owner] : [$cursor, $now + $leaseSeconds, $mailbox->value, $folder, $version, $owner],
         ) === 1;
@@ -470,18 +480,20 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /**
      * Records a folder sync error (audit ZAT-R1): true only for the call that moved the folder from "no error" to this
-     * error (one event per transition). The next good cursor advance clears it.
+     * error (one event per transition). The next good cursor advance clears it. 2.13.0: `folder_missing` is a state of
+     * its own, so moving to it from another error, or from it to another one, is a transition too.
      *
-     * @param string $error a short reason (`refused`, `too_large`, `not_found`, with `:<provider code>` since 2.10.1),
-     *                      cut to {@see self::SYNC_ERROR_LENGTH} characters (to {@see self::LEGACY_SYNC_ERROR_LENGTH} on
-     *                      a cursor table created before 2.10.1 and not widened)
+     * @param string $error a short reason (`refused`, `too_large`, `not_found`, `folder_missing`, with
+     *                      `:<provider code>` since 2.10.1), cut to {@see self::SYNC_ERROR_LENGTH} characters (to
+     *                      {@see self::LEGACY_SYNC_ERROR_LENGTH} on a cursor table created before 2.10.1 and not widened)
+     * @param string|null $owner 2.13.0: only while this run still holds the lease (null: whoever holds it)
      */
-    public function markFolderError(MailboxId $mailbox, string $folder, string $error): bool
+    public function markFolderError(MailboxId $mailbox, string $folder, string $error, ?string $owner = null): bool
     {
         $error = substr($error, 0, self::SYNC_ERROR_LENGTH);
 
         try {
-            return $this->writeFolderError($mailbox, $folder, $error);
+            return $this->writeFolderError($mailbox, $folder, $error, $owner);
         } catch (DriverException $failure) {
             // A table created before 2.10.1 keeps `sync_error` VARCHAR(32): a longer error (SQLSTATE 22001, value too
             // long) is stored cut to that width. Any other failure, or a connection closed on a lost savepoint, is
@@ -490,15 +502,39 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                 throw $failure;
             }
 
-            return $this->writeFolderError($mailbox, $folder, substr($error, 0, self::LEGACY_SYNC_ERROR_LENGTH));
+            return $this->writeFolderError($mailbox, $folder, substr($error, 0, self::LEGACY_SYNC_ERROR_LENGTH), $owner);
         }
     }
 
-    private function writeFolderError(MailboxId $mailbox, string $folder, string $error): bool
+    private function writeFolderError(MailboxId $mailbox, string $folder, string $error, ?string $owner): bool
     {
-        return $this->write('UPDATE ' . $this->cursorTable() . ' SET sync_error = ?, sync_error_at = ? WHERE mailbox_id = ? AND folder_key = ? AND sync_error IS NULL', [
-            $error, $this->now(), $mailbox->value, $folder,
-        ]) === 1;
+        $missing = str_starts_with($error, MailboxProviderFailure::FOLDER_MISSING);
+
+        return $this->write(
+            'UPDATE ' . $this->cursorTable() . ' SET sync_error = ?, sync_error_at = ? WHERE mailbox_id = ? AND folder_key = ? AND (sync_error IS NULL OR ' . ($missing ? 'NOT ' : '') . '(' . self::IS_MISSING . '))'
+            . ($owner !== null ? ' AND lease_owner = ?' : ''),
+            [$error, $this->now(), $mailbox->value, $folder, ...($owner !== null ? [$owner] : [])],
+        ) === 1;
+    }
+
+    /**
+     * Whether a followed folder is known to be missing from the mailbox (2.13.0): null when it is not, false when it is
+     * and nothing should ask the provider about it, true when it is and one more check was asked for.
+     */
+    public function missingFolder(MailboxId $mailbox, string $folder): ?bool
+    {
+        $rerun = $this->connection()->fetchOne('SELECT rerun FROM ' . $this->cursorTable() . ' WHERE mailbox_id = ? AND folder_key = ? AND ' . self::IS_MISSING, [$mailbox->value, $folder]);
+
+        return $rerun === false ? null : (int) (is_numeric($rerun) ? $rerun : 0) === 1;
+    }
+
+    /**
+     * Asks for one more check of a folder known to be missing (2.13.0, one conditional update; nothing for any other
+     * folder). The flag is the one of {@see requestRerun()}, so the sweep that takes the lease also takes the request.
+     */
+    public function requestMissingFolderCheck(MailboxId $mailbox, string $folder): void
+    {
+        $this->write('UPDATE ' . $this->cursorTable() . ' SET rerun = 1 WHERE mailbox_id = ? AND folder_key = ? AND ' . self::IS_MISSING, [$mailbox->value, $folder]);
     }
 
     /**

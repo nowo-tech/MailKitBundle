@@ -23,6 +23,12 @@ final class MailboxProviderFailure extends MailboxException
     /** The attachment is an attached e-mail or a cloud link (Q-MB-22). */
     public const NOT_DOWNLOADABLE = 'not_downloadable';
 
+    /** A followed folder no longer exists in the mailbox, which is still there (2.13.0). */
+    public const FOLDER_MISSING = 'folder_missing';
+
+    /** The provider cannot do it at all (2.13.0: folder listing on Gmail and IMAP); no provider call was made. */
+    public const NOT_SUPPORTED = 'not_supported';
+
     /** Any other refusal or an unusable answer. */
     public const REFUSED = 'refused';
 

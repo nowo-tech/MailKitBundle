@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.13.0](#to-2130)
 - [To 2.12.0](#to-2120)
 - [To 2.11.1](#to-2111)
 - [To 2.11.0](#to-2110)
@@ -90,6 +91,38 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.13.0
+
+From **2.12.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No schema change, no new Microsoft permission and nothing to configure. The folder tree
+([USAGE](USAGE.md#choosing-the-folders-2130)) is a new service you call when you need it.
+
+**One thing changes for hosts with Outlook mailboxes: the reason of a followed folder that was deleted.**
+
+| | 2.12.0 | 2.13.0 |
+|---|---|---|
+| `FolderSyncState::$syncError` | `not_found:<code>` | `folder_missing:<code>` (`isMissing()`) |
+| `MailboxFolderSyncFailedEvent::$reason` | `not_found` | `folder_missing` |
+| Sweeps of that folder | On every schedule, for ever | None until you act |
+| Subscription of that folder | Asked for at every renewal | None until the folder is back |
+
+- If your code compares the reason or the error with `not_found`, add `folder_missing`. `not_found` still exists, for a
+  404 that does not prove the folder is gone.
+- A folder that is `not_found` when you upgrade is checked by the next sweep. If it is gone, you get **one** event with
+  the new reason.
+- A missing folder is no longer retried by itself. After the folder is back, call `start()`, `resume()` or
+  `sweep($id, $folder)`; `sweep($id)` and the scheduled sweep skip it.
+- A **well-known** folder the mailbox does not have yet (`archive`, `clutter`) does not change: it stays `not_found`,
+  every sweep asks again, and it syncs by itself once it exists.
+- The event comes at most once and can be lost (a listener that throws, a worker that dies). Because a missing folder is
+  no longer retried, also read `status()` and `isMissing()`.
+- The messages already delivered are not reported as removed.
 
 ## To 2.12.0
 

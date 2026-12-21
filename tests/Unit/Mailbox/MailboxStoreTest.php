@@ -243,6 +243,46 @@ final class MailboxStoreTest extends TestCase
         }
     }
 
+    public function testAMissingFolderIsAStateOfItsOwn(): void
+    {
+        $this->store->ensureCursor($this->id, 'inbox');
+        $this->store->requestMissingFolderCheck($this->id, 'inbox');
+        self::assertNull($this->store->missingFolder($this->id, 'inbox'), 'a folder without that error');
+        self::assertTrue($this->store->acquireLease($this->id, 'inbox', 'w1', 60));
+        self::assertFalse($this->store->releaseLease($this->id, 'inbox', 'w1'), 'nothing was asked for');
+
+        // Only the lease holder may say so; from another error it is a transition, from itself it is not.
+        self::assertTrue($this->store->markFolderError($this->id, 'inbox', 'not_found:x'));
+        self::assertTrue($this->store->acquireLease($this->id, 'inbox', 'w2', 60));
+        self::assertFalse($this->store->markFolderError($this->id, 'inbox', 'folder_missing:x', 'w1'));
+        self::assertTrue($this->store->markFolderError($this->id, 'inbox', 'folder_missing:x', 'w2'));
+        self::assertFalse($this->store->markFolderError($this->id, 'inbox', 'folder_missing', 'w2'));
+        self::assertTrue($this->store->missingFolder($this->id, 'inbox'), 'a held lease counts as asked for: its answer is not known yet');
+        self::assertFalse($this->store->releaseLease($this->id, 'inbox', 'w2'));
+        self::assertFalse($this->store->missingFolder($this->id, 'inbox'));
+
+        // A request made while a check runs is still there for the sweep its release enqueues.
+        self::assertTrue($this->store->acquireLease($this->id, 'inbox', 'w2', 60));
+        $this->store->requestMissingFolderCheck($this->id, 'inbox');
+        self::assertTrue($this->store->releaseLease($this->id, 'inbox', 'w2'));
+        self::assertTrue($this->store->missingFolder($this->id, 'inbox'));
+        self::assertTrue($this->store->acquireLease($this->id, 'inbox', 'w2', 60));
+
+        // A lost cursor keeps the state with its time; a good page clears it.
+        $since = $this->store->cursors($this->id)[0]['sync_error_at'];
+        self::assertTrue($this->store->advanceCursor($this->id, 'inbox', 'w2', 0, null, 60, false));
+        self::assertSame(['folder_missing:x', $since], [$this->store->cursors($this->id)[0]['sync_error'], $this->store->cursors($this->id)[0]['sync_error_at']]);
+        self::assertTrue($this->store->advanceCursor($this->id, 'inbox', 'w2', 1, 'c1', 60, false));
+        self::assertNull($this->store->missingFolder($this->id, 'inbox'));
+        self::assertNull($this->store->cursors($this->id)[0]['sync_error_at']);
+
+        // Any other error is cleared by a lost cursor, as before; and it replaces the missing state.
+        self::assertTrue($this->store->markFolderError($this->id, 'inbox', 'folder_missing'));
+        self::assertTrue($this->store->markFolderError($this->id, 'inbox', 'refused'));
+        self::assertTrue($this->store->advanceCursor($this->id, 'inbox', 'w2', 2, null, 60, false));
+        self::assertNull($this->store->cursors($this->id)[0]['sync_error']);
+    }
+
     public function testDefineSchemaSkipsExistingTables(): void
     {
         $schema = new Schema();

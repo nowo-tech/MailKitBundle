@@ -24,6 +24,8 @@ use Nowo\MailKitBundle\Mailbox\Engine\CursorExpired;
 use Nowo\MailKitBundle\Mailbox\Engine\DraftRef;
 use Nowo\MailKitBundle\Mailbox\Engine\DraftState;
 use Nowo\MailKitBundle\Mailbox\Engine\FetchedMessage;
+use Nowo\MailKitBundle\Mailbox\Engine\FolderListingMailboxGatewayInterface;
+use Nowo\MailKitBundle\Mailbox\Engine\FolderTreeLimits;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxGatewayInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSession;
 use Nowo\MailKitBundle\Mailbox\Engine\OutgoingExtras;
@@ -39,6 +41,7 @@ use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxFolderTree;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailbox\Value\MessageEnvelope;
 use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
@@ -51,8 +54,10 @@ use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Mailbox\Value\SyncedMessage;
 use Nowo\MailKitBundle\Mailbox\Value\ThreadKey;
 use Nowo\MailKitBundle\Sender\MailAddress;
+use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use SensitiveParameter;
+use Symfony\Component\Clock\MonotonicClock;
 use Symfony\Component\Mime\Address;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\Exception\ExceptionInterface as MimeException;
@@ -65,8 +70,6 @@ use function base64_encode;
 use function fclose;
 use function fopen;
 use function fread;
-use function hash;
-use function hash_equals;
 use function in_array;
 use function is_array;
 use function is_bool;
@@ -77,11 +80,9 @@ use function json_encode;
 use function max;
 use function mb_substr;
 use function min;
-use function parse_url;
 use function preg_match;
 use function preg_quote;
 use function preg_replace;
-use function rawurldecode;
 use function rawurlencode;
 use function rewind;
 use function str_contains;
@@ -92,7 +93,6 @@ use function trim;
 use const FILEINFO_MIME_TYPE;
 use const JSON_THROW_ON_ERROR;
 use const JSON_UNESCAPED_SLASHES;
-use const PHP_URL_PATH;
 
 /**
  * Microsoft Graph delegated provider of the mailbox engine (2.5.0). Calls **only** `/me/…` paths with the host's
@@ -104,7 +104,8 @@ use const PHP_URL_PATH;
  * without it and MailKit drops older messages itself on every page of that cursor (2.10.1). Every remote field is
  * validated and bounded; HTML goes through the mail sanitiser. Graph errors become grant failures (pause) only for
  * grant, consent and account problems (design section 13); everything else is a {@see MailboxProviderFailure},
- * transient or not. Stateless.
+ * transient or not. A followed folder Graph no longer knows has its own reason (2.13.0). The folder tree is read by
+ * {@see GraphFolderTreeReader}. Stateless.
  *
  * Send (2.5.0 part 2, Q-MB-1): draft + send, never `sendMail`. A new message is a MIME draft (the 1.8 path: own
  * Message-ID, Bcc by a PATCH); a reply / reply all / forward is `createReply` / `createReplyAll` / `createForward` on
@@ -114,7 +115,7 @@ use const PHP_URL_PATH;
  * dropped (no script, style or event handler leaves the mailbox; no remote image is sent). These calls never resend:
  * the sender reads the draft state after any failure of the submit.
  */
-final class GraphMailboxGateway implements MailboxGatewayInterface
+final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListingMailboxGatewayInterface
 {
     /** Fields read by the fetch (one call). */
     public const SELECT = 'id,internetMessageId,conversationId,subject,from,sender,replyTo,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,body,hasAttachments,internetMessageHeaders';
@@ -146,8 +147,8 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
     /** Graph error codes of a token without a needed scope. */
     public const SCOPE_MISSING_CODES = ['ErrorInsufficientPermissionsInAccessToken', 'InsufficientScopes'];
 
-    /** Accepted (decoded, lower-cased) path of a delta link: `/me` or one user's mail-folder message delta. */
-    private const LINK_PATTERN = "#^/v1\\.0/(?:me|users/([^/()';]+)|users\\('([^/()';]+)'\\))/mailfolders(?:/([^/()';]+)|\\('([^/()';]+)'\\))/messages/delta\\z#";
+    /** Well-known name of the folder that holds every other one: it is there whenever the mailbox is. */
+    private const ROOT_FOLDER = 'msgfolderroot';
 
     /** Cap of an oversized message's envelope read. */
     private const MAX_OVERSIZED_BYTES = 262_144;
@@ -164,11 +165,16 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
     /** The outgoing HTML sanitiser of a gateway built without one. */
     private readonly MailHtmlSanitizer $outgoing;
 
+    private readonly GraphMailboxLinks $links;
+
+    private readonly GraphFolderTreeReader $folderTree;
+
     /**
      * @param GraphApiClient $api the 1.8 client (built for delegated calls: host pin, no app-only tokens needed)
      * @param GraphMessageNormalizer $normalizer the 1.9 normaliser with the mailbox HTML sanitiser
      * @param int $maxMessageBytes `mailboxes.limits.max_message_bytes`
      * @param MailHtmlSanitizer|null $outgoingSanitizer sanitiser of outgoing HTML (null: remote images dropped, 2 MB)
+     * @param ClockInterface|null $clock clock of the time limit of a folder listing (2.13.0; null: a monotonic one)
      */
     public function __construct(
         private readonly GraphApiClient $api,
@@ -176,8 +182,11 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
         private readonly int $maxMessageBytes = 26_214_400,
         private readonly ?LoggerInterface $logger = null,
         ?MailHtmlSanitizer $outgoingSanitizer = null,
+        ?ClockInterface $clock = null,
     ) {
-        $this->outgoing = $outgoingSanitizer ?? new MailHtmlSanitizer(RemoteImages::Dropped, 2_000_000);
+        $this->outgoing   = $outgoingSanitizer ?? new MailHtmlSanitizer(RemoteImages::Dropped, 2_000_000);
+        $this->links      = new GraphMailboxLinks($api);
+        $this->folderTree = new GraphFolderTreeReader($api, $this->links, $clock ?? new MonotonicClock(), $logger);
     }
 
     /**
@@ -294,6 +303,11 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
             if ($failure->status === 410 || $this->isSyncStateFailure($failure)) {
                 throw new CursorExpired();
             }
+            // A well-known folder can appear later under the same name (`archive`): it keeps `not_found`, asked again on
+            // every sweep (audit ZOE-M1). A deleted folder's id does not come back that way.
+            if ($failure->reason === MailboxProviderFailure::NOT_FOUND && !$folder->isWellKnown() && $this->isFolderMissing($session, $folder)) {
+                throw new MailboxProviderFailure('Microsoft Graph delta: the followed folder no longer exists.', MailboxProviderFailure::FOLDER_MISSING, $failure->status, null, $failure->providerCode, 'delta');
+            }
 
             throw $failure;
         }
@@ -326,6 +340,48 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
         $this->assertDeltaLink($session, $folder, $link);
 
         return new ChangePage($items, $window !== null ? $link . self::WINDOW_MARK . $window : $link, is_string($delta));
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function folders(MailboxSession $session, FolderTreeLimits $limits): MailboxFolderTree
+    {
+        return $this->folderTree->read($session, $limits);
+    }
+
+    /**
+     * After a delta answered 404: true only when Graph does not know the folder either **and** still knows the root
+     * folder of the mailbox (2.13.0). Graph documents no error code for a deleted folder and answers the same 404 for a
+     * mailbox it cannot open, so the two reads decide, not the code. Any other answer is not a proof: false.
+     *
+     * @throws MailboxGrantFailure the mailbox or the grant is gone, not the folder
+     * @throws MailboxProviderFailure transient only: nothing is known yet
+     */
+    private function isFolderMissing(MailboxSession $session, FolderRef $folder): bool
+    {
+        return $this->folderAnswer($session, $folder->key) === 404 && $this->folderAnswer($session, self::ROOT_FOLDER) === 200;
+    }
+
+    /**
+     * HTTP status of `GET /me/mailFolders/{key}?$select=id` (0 without one).
+     *
+     * @throws MailboxGrantFailure
+     * @throws MailboxProviderFailure transient only
+     */
+    private function folderAnswer(MailboxSession $session, string $key): int
+    {
+        try {
+            $this->call($session, 'GET', '/me/mailFolders/' . rawurlencode($key) . '?$select=id', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'list', self::MAX_SMALL_BYTES);
+        } catch (MailboxProviderFailure $failure) {
+            if ($failure->isRetryable()) {
+                throw $failure;
+            }
+
+            return (int) $failure->status;
+        }
+
+        return 200;
     }
 
     /**
@@ -858,35 +914,14 @@ final class GraphMailboxGateway implements MailboxGatewayInterface
     }
 
     /**
-     * A delta / next link is followed only on `https://graph.microsoft.com/v1.0/` (the 1.8 SSRF guard) when its path
-     * is exactly a mail-folder message delta of `/me`, of the session's address or of the account MailKit bound
-     * (`users/{id}` whose SHA-256 is the stored account hash): case-insensitive, no `.` / `..` segment or `;`, even
-     * after a second URL-decoding. The folder segment should be the cursor's folder (audit ZAT-I3): its key, or the
-     * provider id Graph names it by (read once per operation with `GET /me/mailFolders/{key}?$select=id`); another
-     * form is logged and accepted (audit ZAT-R1).
+     * A delta / next link is followed only when {@see GraphMailboxLinks} finds it is a mail-folder message delta of this
+     * mailbox. The folder segment should be the cursor's folder (audit ZAT-I3): its key, or the provider id Graph names
+     * it by (read once per operation with `GET /me/mailFolders/{key}?$select=id`); another form is logged and accepted
+     * (audit ZAT-R1).
      */
     private function assertDeltaLink(MailboxSession $session, FolderRef $folder, #[SensitiveParameter] string $url): void
     {
-        try {
-            $this->api->assertGraphUrl($url, 'delta');
-        } catch (GraphException $failure) {
-            throw self::failure($failure, 'delta');
-        }
-        $once  = strtolower(rawurldecode((string) parse_url($url, PHP_URL_PATH)));
-        $twice = rawurldecode($once);
-        foreach ([$once, $twice] as $path) {
-            if (str_contains($path, ';') || preg_match('#(?:^|/)\.{1,2}(?:/|$)#', $path) === 1) {
-                throw new MailboxProviderFailure('Microsoft Graph delta returned a link outside the mailbox; refused.', MailboxProviderFailure::REFUSED);
-            }
-        }
-        if (preg_match(self::LINK_PATTERN, $once, $match) !== 1) {
-            throw new MailboxProviderFailure('Microsoft Graph delta returned a link outside the mailbox; refused.', MailboxProviderFailure::REFUSED);
-        }
-        $user = ($match[1] ?? '') !== '' ? $match[1] : ($match[2] ?? '');
-        if ($user !== '' && $user !== $session->address && ($session->accountHash === null || !hash_equals($session->accountHash, hash('sha256', $user)))) {
-            throw new MailboxProviderFailure('Microsoft Graph delta returned a link outside the mailbox; refused.', MailboxProviderFailure::REFUSED);
-        }
-        $segment = ($match[3] ?? '') !== '' ? $match[3] : ($match[4] ?? '');
+        $segment = $this->links->folderOf($session, $url, GraphMailboxLinks::MESSAGES_DELTA, 'delta');
         if ($segment !== strtolower($folder->key) && $segment !== strtolower($this->folderId($session, $folder))) {
             // Audit ZAT-R1: the pinned host and the mailbox check above are the security boundary; an unrecognised
             // folder form (another id spelling) is logged and accepted instead of stopping the folder for good.

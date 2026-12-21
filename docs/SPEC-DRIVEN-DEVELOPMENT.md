@@ -67,6 +67,8 @@ The sections below state **behavior**; this subsection states **intent** in back
 - Delegated-mailbox send on behalf and send tracking (2.11.0, [spec 007](../specs/007-mailbox-send-on-behalf-tracking/spec.md)):
   writer recorded and returned on the sent copy, signature hook, optional writer header, receipt, opt-in open / click
   tracking through a host policy.
+- Folder tree of a delegated Outlook mailbox and missing followed folders (2.13.0,
+  [spec 008](../specs/008-mailbox-folder-tree/spec.md)): read only, bounded, stored nowhere.
 - Documented integration (see root `README.md` and `docs/`), configuration and runtime behaviour in [`CONFIGURATION.md`](CONFIGURATION.md) and [`USAGE.md`](USAGE.md), consumer-facing notes in [`CHANGELOG.md`](CHANGELOG.md) / [`UPGRADING.md`](UPGRADING.md).
 
 **Explicit non-goals**

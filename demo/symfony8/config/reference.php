@@ -2245,6 +2245,12 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         bus?: scalar|Param|null, // Messenger bus service id that receives the sync / fetch / renew messages (route them to an async transport). // Default: "messenger.default_bus"
  *         timeout?: float|Param, // Idle deadline of one provider call, in seconds (REQ-RUNTIME-001). // Default: 30.0
  *         max_folders?: int|Param, // Most followed folders per mailbox. // Default: 10
+ *         folder_tree?: array{ // 2.13.0: limits of one MailboxFolderReaderInterface::tree() call; reaching one cuts the list (MailboxFolderTree::$truncated).
+ *             max_folders?: int|Param, // Most folders listed. // Default: 500
+ *             max_depth?: int|Param, // Levels listed (1 = top-level folders only). // Default: 10
+ *             max_calls?: int|Param, // Most provider calls, besides the account check (one for the well-known names, then one per folder with children and per page of 100). // Default: 50
+ *             max_seconds?: int|Param, // Longest time of the listing, in seconds; each call is also cut at the time left. // Default: 20
+ *         },
  *         sync?: array{
  *             initial_window?: scalar|Param|null, // Window of a folder's first sweep (a mailbox may ask for another one up to max_initial_window). // Default: "P7D"
  *             max_initial_window?: scalar|Param|null, // Longest window a mailbox may ask for. // Default: "P90D"

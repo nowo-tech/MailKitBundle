@@ -50,6 +50,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Folder tree of a delegated Outlook mailbox**: `MailboxFolderReaderInterface::tree()` (public service) returns every
+  folder with its id (a `FolderRef` ready to follow), parent, display name, unread and total counts and well-known name.
+  Bounded by `mailboxes.folder_tree` (`max_folders` 500, `max_depth` 10, `max_calls` 50, `max_seconds` 20) with a
+  `$truncated` flag. Read only, nothing stored, no new Microsoft permission. Display names are untrusted text: escape
+  them. Gmail and IMAP mailboxes answer `MailboxProviderFailure` `not_supported`
+  ([USAGE](USAGE.md#choosing-the-folders-2130), [spec 008](../specs/008-mailbox-folder-tree/spec.md)).
+- `FolderSyncState::isMissing()`, `MailboxProviderFailure::FOLDER_MISSING` and `::NOT_SUPPORTED`.
+
+### Changed
+
+- **A followed Outlook folder that was deleted has its own reason, `folder_missing`** (it was `not_found`): one
+  `MailboxFolderSyncFailedEvent`, then no more provider calls and no subscription for that folder until the host changes
+  its settings or asks again with `start()`, `resume()` or `sweep()` naming it. The other folders go on and the messages
+  already delivered are not reported as removed. A well-known folder that does not exist yet (`archive`) stays
+  `not_found` and recovers by itself, as before ([UPGRADING](UPGRADING.md#to-2130)).
+
+### Security
+
+- Development and demo lock files: `twig/twig` 3.32.1 (four security fixes). MailKit's own constraint is unchanged.
+
 ## [2.12.0] - 2026-12-16
 
 ### Added

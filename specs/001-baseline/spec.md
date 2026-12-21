@@ -82,7 +82,8 @@ to compile with a message naming the fix; routes exist only through the `nowo_ma
 once as a `SyncedMessage` (later deliveries answer `Duplicate`); **When** the host sends a reply twice with the same
 idempotency key, **Then** Graph delivers it once, the second call answers `replayed: true` and the sent copy reaches the
 sink. Details: [spec 005](../005-delegated-mailboxes/spec.md); send on behalf and send tracking (2.11.0):
-[spec 007](../007-mailbox-send-on-behalf-tracking/spec.md).
+[spec 007](../007-mailbox-send-on-behalf-tracking/spec.md); folder tree and missing followed folders (2.13.0):
+[spec 008](../008-mailbox-folder-tree/spec.md).
 
 ---
 

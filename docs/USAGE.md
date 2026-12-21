@@ -50,6 +50,8 @@
 - [Delegated Outlook mailboxes (2.5.0)](#delegated-outlook-mailboxes-250)
   - [The ports you implement](#the-ports-you-implement)
   - [Starting, pausing, disconnecting](#starting-pausing-disconnecting)
+  - [Choosing the folders (2.13.0)](#choosing-the-folders-2130)
+  - [A followed folder that no longer exists (2.13.0)](#a-followed-folder-that-no-longer-exists-2130)
   - [What you receive](#what-you-receive)
   - [Sending from the mailbox](#sending-from-the-mailbox)
   - [Sending on behalf, signature and tracking (2.11.0)](#sending-on-behalf-signature-and-tracking-2110)
@@ -1298,9 +1300,9 @@ sweep (an unrecognised answer, an oversized page) is recorded on that folder: `s
 `FolderSyncState::$syncError` / `$syncErrorSince`, one `MailboxFolderSyncFailedEvent` is dispatched per transition,
 the sweep is acknowledged, and the next good sweep clears it. The mailbox and its other folders keep syncing.
 
-`$syncError` is the kind of the refusal (`refused`, `too_large`, `not_found`), followed by `:` and the provider's error
-code when it sent one (2.10.1): `refused:ErrorInvalidUrlQueryFilter`, `not_found:ErrorItemNotFound`. The code is a
-token of letters, digits, `.`, `_` and `-`; the whole value is at most 128 characters (32 on a cursor table created
+`$syncError` is the kind of the refusal (`refused`, `too_large`, `not_found`, and `folder_missing` since 2.13.0,
+[below](#a-followed-folder-that-no-longer-exists-2130)), followed by `:` and the provider's error code when it sent one
+(2.10.1): `refused:ErrorInvalidUrlQueryFilter`, `not_found:ErrorItemNotFound`. The code is a token of letters, digits, `.`, `_` and `-`; the whole value is at most 128 characters (32 on a cursor table created
 before 2.10.1 and not widened, see [UPGRADING](UPGRADING.md#to-2101)). Show it to administrators as is: it tells a
 refused request from a missing licence or a folder Graph no longer knows. The event carries the kind in `$reason` and
 the code in `$providerCode`; the warning log line carries `operation`, `status` and `graph_code` only.
@@ -1308,6 +1310,81 @@ the code in `$providerCode`; the warning log line carries `operation`, `status` 
 A folder's first delta asks Graph for the first-sync window with `$filter=receivedDateTime ge …`. If Graph answers 400
 to that filter (any code but a sync-state one), MailKit asks once more without it and drops the older messages itself,
 on every page of that cursor and on its later deltas, so the window holds; a second refusal is recorded as above.
+
+### Choosing the folders (2.13.0)
+
+`MailboxFolderReaderInterface` (public service) reads the folder tree of one Outlook mailbox, so its owner can choose
+what to share. Start the mailbox first, with its inbox; the scopes it already has are enough (`Mail.Read` or
+`Mail.ReadWrite`, or the smaller `Mail.ReadBasic`).
+
+```php
+use Nowo\MailKitBundle\Mailbox\Service\MailboxFolderReaderInterface;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
+
+$tree = $folderReader->tree(new MailboxId('mbx-42'));
+
+foreach ($tree->folders as $folder) {          // flat list, a parent always before its children
+    $folder->folder;                            // FolderRef: goes into MailboxSettings::$folders as it is
+    $folder->parent?->key;                      // null = top level
+    $folder->displayName;                       // UNTRUSTED text: escape it
+    $folder->unreadCount;
+    $folder->totalCount;
+    $folder->wellKnownName;                     // 'inbox', 'sentitems'… whatever the language, or null
+}
+$tree->truncated;                               // true: the list is not whole, say so in the picker
+$tree->wellKnownNamesRead;                      // false: a null wellKnownName proves nothing this time
+```
+
+- **The display name is untrusted text.** It may hold `/`, `\`, quotes or markup, be empty, or be the same as another
+  one. Escape it (`{{ folder.displayName }}` in Twig, never `|raw`), never split it or use it as a path or a key, and
+  keep it out of your logs: a folder name can be very personal. MailKit replaces control and bidirectional characters
+  with a space, cuts it to 255 characters and never logs it.
+- **Check who asks.** MailKit does not know your users: only let people who may see this mailbox call it.
+- It reads the provider on every call and stores nothing. Call it when the picker opens, not on every page.
+- It is bounded by `mailboxes.folder_tree` (500 folders, 10 levels, 50 calls, 20 seconds by default). A folder with
+  children costs one call, so a mailbox with many nested folders can be cut before 500 folders: raise `max_calls`.
+- Hidden folders and search folders (virtual views of other folders) are left out.
+- Folder ids do not change, also when the folder is renamed or moved. `inbox` and the inbox's own id are two different
+  `FolderRef`s: if you already follow `inbox`, compare `wellKnownName` so it is not followed twice.
+- Errors: `MailboxNotActive` (paused or not started), `MailboxGrantFailure` (the mailbox is paused, as in any other
+  call), `MailboxTokenUnavailable`, and `MailboxProviderFailure` with `transient` (try again; also when no folder could
+  be read in time), `not_supported` (Gmail and IMAP mailboxes: no provider call is made), `refused`, `too_large` or
+  `not_found`.
+- `max_seconds` covers the listing, with the retry after a refused token. It does not cover the account check before it
+  (one short call, bounded by `mailboxes.timeout`) or the time your token provider takes: leave room for them in your
+  request time limit.
+- Outlook limits the calls an application makes to one mailbox at the same time. A tree read during a sweep can be
+  throttled: you get `transient`, or a list with `wellKnownNamesRead: false`. Do not call `tree()` in a loop.
+
+### A followed folder that no longer exists (2.13.0)
+
+When a followed folder was deleted from an Outlook mailbox, the next sweep records `folder_missing` (or
+`folder_missing:<code>`) in `FolderSyncState::$syncError` and dispatches one `MailboxFolderSyncFailedEvent` with
+`$reason === 'folder_missing'` (`MailboxProviderFailure::FOLDER_MISSING`). `FolderSyncState::isMissing()` tells it from
+the other errors.
+
+**The event comes at most once; `status()` is the truth.** The state is stored first and the event is sent after it, so
+a listener that throws, or a worker that dies at that moment, loses the event, and it is not sent again. Do not rely on
+it alone: also read `status($id)` and `isMissing()`, for example when you show the mailbox.
+
+- MailKit says so only when the provider does not know the folder **and** still answers for the mailbox. A missing
+  mailbox or a lost grant pauses the mailbox as before; a temporary failure decides nothing and the next sweep asks again.
+- The mailbox stays active and its other folders go on. MailKit stops asking about the missing one: no token, no
+  sweep, no subscription, no retry.
+- **The messages you already have are not reported as removed**: `removed()` is not called for them. Keep them or
+  delete them by your own rules.
+- To recover: stop following the folder (or follow another one) and call `start()`; or call `start()`, `resume()` or
+  `sweep($id, $folder)` with the same settings to check it once more. If it is back, the error is cleared, the sync
+  goes on from where it was and the subscription is created again. If it is still missing, there is no second event.
+  A check that gets no answer stays asked for, and a later sweep does it.
+  `sweep($id)` without a folder and the scheduled sweep do not check it.
+- **A folder deleted in Outlook probably goes on syncing from Deleted Items** until it is deleted for good. The provider
+  documents that deleted items are moved there and that folder ids are constant; this has not been verified on a live
+  mailbox. So a person who deletes a folder to stop sharing it may still be sharing it. To notice it, read the tree:
+  when `$tree->wellKnownNamesRead` is true, go up from the followed folder through `$folder->parent`; if one of those
+  folders has the `wellKnownName` `deleteditems`, ask the person and stop following it.
+- A well-known folder the mailbox does not have yet (`archive`, `clutter`) is not a missing folder: it stays
+  `not_found`, every sweep asks again, and it syncs by itself once it exists.
 
 ### What you receive
 

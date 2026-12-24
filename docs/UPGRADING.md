@@ -93,6 +93,42 @@
 
 ## Unreleased
 
+From **2.14.0** (target 2.15.0):
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No schema change, no new dependency. Everything is additive and the default behaviour is unchanged (no extra Graph
+call, no extra permission).
+
+- **Internal-sender verdict** (opt-in, Beacon spec 294): `GraphInboundMessage::$internalSender`
+  (`InternalSenderResult`: `internal`, or `none` with an `InternalSenderReason`), `InboundSenderPolicy::accepts()` and
+  the config `nowo_mail_kit.graph.inbound.internal_sender` ([CONFIGURATION](CONFIGURATION.md#graphinboundinternal_sender-2150),
+  [USAGE](USAGE.md#internal-senders-2150)). To turn it on:
+  1. grant the application permission **`Domain.Read.All`** (admin consent) to the app of each mailbox profile
+     ([MICROSOFT-GRAPH-SETUP](MICROSOFT-GRAPH-SETUP.md#3-grant-the-application-permissions)); without it every
+     verdict is `domains_unavailable` and one warning is logged per backoff window;
+  2. set `internal_sender.enabled: true` (needs `graph.inbound.enabled`) and a dedicated `cache_pool` shared by your
+     pods;
+  3. accept the internal route explicitly where you require DMARC:
+     `InboundSenderPolicy::accepts($dmarcVerdict, $message->internalSender, acceptInternal: true)`. `requireDmarc`
+     keeps its 2.14 meaning; internal mail carries `dmarc=none` and is never a DMARC pass — count it as `internal`.
+- `GraphInboundMessage` gets one optional trailing constructor argument (`internalSender`, default
+  `none` / `not_evaluated`) and `withInternalSender()`. `SenderVerdict` and `AuthenticationResults` are unchanged (no new
+  case for your exhaustive `match`).
+- `GraphInboundProcessor` gets one optional trailing constructor argument (the private evaluator); `null` = off.
+- **`SyncedMessage::$boundReason`** (IMAP sync): `?BoundReason`, a trailing optional argument; null when the message was
+  read whole. Map it to your own drop / quarantine reason instead of a generic `oversized`
+  ([USAGE](USAGE.md#read-only-imap-mailboxes-2120)).
+- **Residual risk (probe P-3 waived by the owner).** No live probe was run for `X-MS-Exchange-Organization-*` headers
+  forged by an external sender: the verdict relies on Exchange Online's header firewall, which strips and re-stamps
+  them on inbound mail (Microsoft's documentation; the P-2 and P-4 headers show `Anonymous` / `Incoming`). Remaining
+  mitigations: an exact accepted From and Sender domain is required, a spoofed accepted-domain From from outside
+  normally fails DMARC and lands in quarantine, `MessageDirectionality: Originating` is required, and the feature is
+  opt-in. If you want certainty, run P-3 on your tenant with the `.eml` of the fixtures harness
+  ([spec 010 — probes](../specs/010-internal-sender-verdict/probes.md)) before enabling it.
+
 ## To 2.14.0
 
 From **2.13.0**:

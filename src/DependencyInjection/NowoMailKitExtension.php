@@ -48,6 +48,8 @@ use Nowo\MailKitBundle\Graph\Inbound\Command\GraphSchemaCommand;
 use Nowo\MailKitBundle\Graph\Inbound\Command\GraphSubscriptionsCommand;
 use Nowo\MailKitBundle\Graph\Inbound\Command\GraphSweepCommand;
 use Nowo\MailKitBundle\Graph\Inbound\ConfiguredInboundProfiles;
+use Nowo\MailKitBundle\Graph\Inbound\Domain\CachedAcceptedDomainsProvider;
+use Nowo\MailKitBundle\Graph\Inbound\Domain\GraphAcceptedDomainsProvider;
 use Nowo\MailKitBundle\Graph\Inbound\GraphDeltaSweeper;
 use Nowo\MailKitBundle\Graph\Inbound\GraphInboundHandlerInterface;
 use Nowo\MailKitBundle\Graph\Inbound\GraphInboundProcessor;
@@ -56,6 +58,8 @@ use Nowo\MailKitBundle\Graph\Inbound\GraphMessageNormalizer;
 use Nowo\MailKitBundle\Graph\Inbound\GraphSubscriptionManager;
 use Nowo\MailKitBundle\Graph\Inbound\InboundHtmlSanitizer;
 use Nowo\MailKitBundle\Graph\Inbound\InboundLimits;
+use Nowo\MailKitBundle\Graph\Inbound\InternalSenderEvaluator;
+use Nowo\MailKitBundle\Graph\Inbound\InternalSenderOptions;
 use Nowo\MailKitBundle\Graph\Inbound\Message\FetchGraphMessage;
 use Nowo\MailKitBundle\Graph\Inbound\Message\GraphInboundMessageHandler;
 use Nowo\MailKitBundle\Graph\Inbound\Message\RenewGraphSubscriptions;
@@ -601,6 +605,48 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
     }
 
     /**
+     * 2.15.0: the internal-sender evaluator of the Graph inbound processor (private), only with
+     * `graph.inbound.internal_sender.enabled`: the configured accepted-domains provider (default: the Graph adapter),
+     * always behind {@see CachedAcceptedDomainsProvider} (public, for `invalidate()`). Null when off (no service, no
+     * Graph call).
+     *
+     * @param array{enabled: bool, accepted_domains_provider: string|null, cache_pool: string, cache_ttl: int, failure_backoff: int, require_originating: bool, auth_source_suffixes: list<string>, auth_mechanisms: list<string>, require_email_service: bool, max_domains: int} $internal
+     */
+    private function internalSender(ContainerBuilder $container, array $internal): ?Reference
+    {
+        if (!$internal['enabled']) {
+            return null;
+        }
+        $logger   = new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE);
+        $provider = $internal['accepted_domains_provider'];
+        $inner    = is_string($provider) && $provider !== ''
+            ? new Reference($provider)
+            : new Definition(GraphAcceptedDomainsProvider::class, [
+                new Reference(GraphApiClient::class),
+                new Reference('clock'),
+                $internal['cache_ttl'],
+                $internal['require_email_service'],
+                $internal['max_domains'],
+                $logger,
+            ]);
+        $container->setDefinition(CachedAcceptedDomainsProvider::class, (new Definition(CachedAcceptedDomainsProvider::class, [
+            $inner,
+            new Reference($internal['cache_pool']),
+            new Reference('clock'),
+            $internal['cache_ttl'],
+            $internal['failure_backoff'],
+            $logger,
+        ]))->setPublic(true));
+        $container->setDefinition(InternalSenderEvaluator::class, (new Definition(InternalSenderEvaluator::class, [
+            new Reference(CachedAcceptedDomainsProvider::class),
+            new Definition(InternalSenderOptions::class, [true, $internal['require_originating'], $internal['auth_source_suffixes'], $internal['auth_mechanisms']]),
+            $logger,
+        ]))->setPublic(false));
+
+        return new Reference(InternalSenderEvaluator::class);
+    }
+
+    /**
      * 1.9: the inbound pipeline, only with `graph.inbound.enabled` (webhook controller, subscriptions, delta sweep,
      * processor, Messenger handlers, commands, DBAL store and its schema listener).
      *
@@ -610,7 +656,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      */
     private function registerGraphInbound(ContainerBuilder $container, array $inbound, array $doctrine, bool $hasOrm): void
     {
-        /** @var array{enabled: bool, handler: string, profiles: list<string>, profiles_provider: string|null, bus: string, connection: string|null, folder: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, rate_limit: int, client_rate_limit: int, allowed_ips: list<string>}, subscriptions: array{lifetime_minutes: int, renew_before_minutes: int}, sweep: array{initial_window: string, page_size: int, max_pages: int}, allow_remote_images: bool, retention_days: int, stale_claim_seconds: int, limits: array{max_message_bytes: int, max_attachments: int, max_attachment_bytes: int, max_total_attachment_bytes: int, max_html_bytes: int, allowed_types: list<string>}} $inbound */
+        /** @var array{enabled: bool, handler: string, profiles: list<string>, profiles_provider: string|null, bus: string, connection: string|null, folder: string, webhook: array{path: string, notification_url: string|null, max_body_bytes: int, max_notifications: int, rate_limit: int, client_rate_limit: int, allowed_ips: list<string>}, subscriptions: array{lifetime_minutes: int, renew_before_minutes: int}, sweep: array{initial_window: string, page_size: int, max_pages: int}, allow_remote_images: bool, retention_days: int, stale_claim_seconds: int, limits: array{max_message_bytes: int, max_attachments: int, max_attachment_bytes: int, max_total_attachment_bytes: int, max_html_bytes: int, allowed_types: list<string>}, internal_sender: array{enabled: bool, accepted_domains_provider: string|null, cache_pool: string, cache_ttl: int, failure_backoff: int, require_originating: bool, auth_source_suffixes: list<string>, auth_mechanisms: list<string>, require_email_service: bool, max_domains: int}} $inbound */
         if (!$inbound['enabled']) {
             return;
         }
@@ -652,6 +698,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             new Definition(InboundLimits::class, [$limits['max_message_bytes'], $limits['max_attachments'], $limits['max_attachment_bytes'], $limits['max_total_attachment_bytes'], $limits['max_html_bytes'], $limits['allowed_types']]),
             $inbound['stale_claim_seconds'],
             $logger,
+            $this->internalSender($container, $inbound['internal_sender']),
         ]))->setPublic(true));
         $container->setDefinition(GraphDeltaSweeper::class, (new Definition(GraphDeltaSweeper::class, [
             new Reference(GraphMailboxProviderInterface::class),
@@ -1761,24 +1808,27 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
     {
         /** @var array<string, array<string, mixed>> $config */
         $switches = [
-            'mailer.decorate'                   => $config['mailer']['decorate'] ?? null,
-            'dsn.allow_private_hosts'           => $config['dsn']['allow_private_hosts'] ?? null,
-            'dsn.allow_insecure_tls'            => $config['dsn']['allow_insecure_tls'] ?? null,
-            'resend.enabled'                    => $config['resend']['enabled'] ?? null,
-            'log.enabled'                       => $config['log']['enabled'] ?? null,
-            'log.map_entities'                  => $config['log']['map_entities'] ?? null,
-            'log.store_bodies'                  => $config['log']['store_bodies'] ?? null,
-            'personal_data.enabled'             => $config['personal_data']['enabled'] ?? null,
-            'graph.enabled'                     => $config['graph']['enabled'] ?? null,
-            'graph.inbound.enabled'             => $config['graph']['inbound']['enabled'] ?? null,
-            'graph.inbound.allow_remote_images' => $config['graph']['inbound']['allow_remote_images'] ?? null,
-            'tracking.enabled'                  => $config['tracking']['enabled'] ?? null,
-            'templates.enabled'                 => $config['templates']['enabled'] ?? null,
-            'tracking.skip_redacted'            => $config['tracking']['skip_redacted'] ?? null,
-            'web_ui.enabled'                    => $config['web_ui']['enabled'] ?? null,
-            'web_ui.export.enabled'             => $config['web_ui']['export']['enabled'] ?? null,
-            'web_ui.export.include_bodies'      => $config['web_ui']['export']['include_bodies'] ?? null,
-            'security.allow_unauthenticated'    => $config['security']['allow_unauthenticated'] ?? null,
+            'mailer.decorate'                                     => $config['mailer']['decorate'] ?? null,
+            'dsn.allow_private_hosts'                             => $config['dsn']['allow_private_hosts'] ?? null,
+            'dsn.allow_insecure_tls'                              => $config['dsn']['allow_insecure_tls'] ?? null,
+            'resend.enabled'                                      => $config['resend']['enabled'] ?? null,
+            'log.enabled'                                         => $config['log']['enabled'] ?? null,
+            'log.map_entities'                                    => $config['log']['map_entities'] ?? null,
+            'log.store_bodies'                                    => $config['log']['store_bodies'] ?? null,
+            'personal_data.enabled'                               => $config['personal_data']['enabled'] ?? null,
+            'graph.enabled'                                       => $config['graph']['enabled'] ?? null,
+            'graph.inbound.enabled'                               => $config['graph']['inbound']['enabled'] ?? null,
+            'graph.inbound.allow_remote_images'                   => $config['graph']['inbound']['allow_remote_images'] ?? null,
+            'graph.inbound.internal_sender.enabled'               => $config['graph']['inbound']['internal_sender']['enabled'] ?? null,
+            'graph.inbound.internal_sender.require_originating'   => $config['graph']['inbound']['internal_sender']['require_originating'] ?? null,
+            'graph.inbound.internal_sender.require_email_service' => $config['graph']['inbound']['internal_sender']['require_email_service'] ?? null,
+            'tracking.enabled'                                    => $config['tracking']['enabled'] ?? null,
+            'templates.enabled'                                   => $config['templates']['enabled'] ?? null,
+            'tracking.skip_redacted'                              => $config['tracking']['skip_redacted'] ?? null,
+            'web_ui.enabled'                                      => $config['web_ui']['enabled'] ?? null,
+            'web_ui.export.enabled'                               => $config['web_ui']['export']['enabled'] ?? null,
+            'web_ui.export.include_bodies'                        => $config['web_ui']['export']['include_bodies'] ?? null,
+            'security.allow_unauthenticated'                      => $config['security']['allow_unauthenticated'] ?? null,
         ];
         foreach ($switches as $path => $value) {
             if (!is_bool($value)) {

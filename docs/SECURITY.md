@@ -15,6 +15,7 @@ Bundle-specific security analysis. The short GitHub reporting policy lives in [`
   - [HTTP clients that retry (2.5.0, audits ZBU / ZBU-v)](#http-clients-that-retry-250-audits-zbu--zbu-v)
 - [IMAP mailboxes (2.12.0)](#imap-mailboxes-2120)
 - [Raw inbound MIME (2.14.0)](#raw-inbound-mime-2140)
+- [Internal-sender verdict (2.15.0)](#internal-sender-verdict-2150)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Logging](#logging)
 - [Resource limits and timeouts](#resource-limits-and-timeouts)
@@ -452,13 +453,53 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   escape the text they echo (comments such as `domain of <sender>`, the HELO name, quoted local parts): a receiver
   that writes that text unescaped lets a sender add a clause. To pass only on the receiver's DMARC result (never on an
   SPF / DKIM pass alone, which is all a domain without a DMARC record gets), call `fromTrusted()` with
-  `requireDmarc: true`.
+  `requireDmarc: true`. `requireDmarc: true` fully closes injected `dmarc=pass` clauses only with receivers that always
+  write their own DMARC clause, as Exchange Online does.
 - **Mail loops**: `LoopDetector` recognises auto-replies, bulk / list mail, bounces and your own notifications (marker
   header, Message-ID and reply domain): never answer them. `Auto-Submitted` and `Precedence` are compared on their
   first token, comments and parameters removed (`no (by hand)` is a person's mail).
 - **HTML and files are untrusted**: sanitise `html` (`MailHtmlSanitizer`) before display, refuse
   `InboundFileTypes::dangerous()` extensions, sniff the bytes, serve files as attachments with `nosniff`.
 - Stateless (FrankenPHP worker-safe): no property is written after construction.
+
+## Internal-sender verdict (2.15.0)
+
+`GraphInboundMessage::$internalSender` (opt-in, `graph.inbound.internal_sender`) says "Exchange Online of this
+mailbox's tenant authenticated the message as internal, and its From (and a different Sender) domain is exactly one of
+the tenant's verified e-mail domains". It is **not** a DMARC pass (internal mail carries `dmarc=none`; `requireDmarc`
+never gates it) and **not** a user authentication. Decision table: [USAGE — Internal senders](USAGE.md#internal-senders-2150).
+
+- **Provenance**: a private service fed only by the processor's own Graph read with the profile's app token. Raw MIME,
+  IMAP (which drops `X-MS-Exchange-Organization-*`, audit ZLD-M-1), webhooks and host-built messages are always
+  `not_evaluated`.
+- **What carries the decision**: `X-MS-Exchange-Organization-AuthAs: Internal`, `MessageDirectionality: Originating`
+  (both single-valued: a repeated stamp is `stamp_ambiguous`), then the exact accepted From / Sender domains. The
+  AuthSource suffix check (`.prod.outlook.com`) is a sanity check that filters on-premises / hybrid evaluators, **not
+  proof**: mail from outside and from other tenants carries such an AuthSource too (live probes P-2, P-4).
+- **Never read**: `X-MS-Exchange-CrossTenant-*` (another tenant's transport rule can set them),
+  `Authentication-Results-Original` (the sender tenant's own results, `dmarc=none` exactly like internal mail),
+  `X-EOPTenantAttributedMessage` (it names the receiving tenant). Header names match exactly, never by prefix.
+- **Domains**: exact match after lower-casing and one trailing dot; subdomains, parents, look-alikes, non-ASCII and IDN
+  in Unicode never match. Read from `GET /domains` (application permission `Domain.Read.All`), per tenant; fail
+  closed (`domains_unavailable`) on any error, during `failure_backoff`, or when the cached list expired (checked
+  against the clock: never stale, no stale-if-error). Whoever can write `cache_pool` can add a domain (the same trust as
+  the token cache): use a dedicated pool, not shared with untrusted applications.
+- **What `internal` does not exclude**: (a) a tenant member with Send As rights; (b) mail relayed by an OnPremises
+  inbound connector or `TreatMessagesAsInternal` — any application behind it can write an accepted-domain From; pin
+  `auth_mechanisms` (`04` was seen on Beacon's tenant, probe P-1) if your tenant has such connectors; (c) hybrid tenants
+  (on-premises headers promoted to `Organization-*`): unsupported by default (AuthSource suffix); (d) a Microsoft-side
+  connector mis-attribution to another tenant.
+- **Residual risk — forged organization headers from outside (probe P-3 waived by the owner, 2026-12-24).** No live
+  probe was run for `X-MS-Exchange-Organization-*` headers forged by an external sender. MailKit relies on Exchange
+  Online's header firewall, which strips these headers from inbound mail and stamps its own (as Microsoft documents,
+  and as the P-2 and P-4 headers show: `Anonymous` / `Incoming` on mail from outside and from another tenant). If the
+  firewall ever let forged stamps through with a spoofed accepted-domain From, the verdict would be `internal`.
+  Remaining mitigations: the exact accepted From **and** Sender domain is required; a spoofed accepted-domain From sent
+  from outside normally fails DMARC and is quarantined by Exchange Online; `MessageDirectionality: Originating` is
+  required; the feature is opt-in. Hosts that want certainty should run P-3 themselves with the `.eml` of the fixtures
+  harness (`tests/Fixtures/internal-sender/P-3-forged-org-headers.eml`, see
+  [spec 010 — probes](../specs/010-internal-sender-verdict/probes.md)) and drop the received headers in as a fixture.
+- Logs carry the profile and the reason code only (no address, domain, subject or header value).
 
 ## Stored e-mail templates (2.7.0)
 
@@ -604,6 +645,9 @@ brand surface is **re-verified (Delta IW-C **Pass**; IW-I12 Info: a host part re
   (`/x/../e/o/`), a partial `<base href>` plus a relative `src`, or IDNA full-width / ideographic full-stop characters
   is not recognised. Only a hand-crafted message can do that (a client that quotes or forwards the real message keeps
   the URL as sent), and its worst effect is one extra open counted on that send: out of scope.
+- **Internal-sender verdict, forged organization headers (2.15.0, probe P-3 waived).** See
+  [Internal-sender verdict](#internal-sender-verdict-2150): it relies on Exchange Online's header firewall; run P-3 on
+  your tenant if you need certainty.
 - **Framework fallback.** `MAILER_DSN` is not validated (ops configuration).
 - **Recipients in the log** are personal data even without bodies: protect the UI, purge, honour erasure requests.
 - **Brand images are only as trustworthy as the reader.** The helper trusts the bytes `BrandAssetReaderInterface`

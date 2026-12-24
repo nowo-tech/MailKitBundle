@@ -35,6 +35,7 @@ use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapFailure;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxImapAccountProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentKind;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
+use Nowo\MailKitBundle\Mailbox\Value\BoundReason;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
@@ -240,7 +241,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $parser           = $this->parser;
         $max              = $this->maxMessageBytes;
 
-        /** @var array{raw: string|null, size: int, parsed: ImapParsedMessage}|null $read */
+        /** @var array{raw: string|null, size: int, parsed: ImapParsedMessage, boundReason: BoundReason|null}|null $read */
         $read = $this->run($session, 'get_message', static function (ImapConnectionInterface $connection, ImapAccount $account) use ($validity, $uid, $parser, $max): ?array {
             if ($connection->examine($account->folder)->uidValidity !== $validity) {
                 return null;
@@ -259,11 +260,11 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
                     $parsed = $parser->parse($raw);
 
                     // A MIME structure over the parser's bounds is handled like an oversized message.
-                    return ['raw' => $parsed->bounded ? $raw : null, 'size' => strlen($raw), 'parsed' => $parsed];
+                    return ['raw' => $parsed->bounded ? $raw : null, 'size' => strlen($raw), 'parsed' => $parsed, 'boundReason' => $parsed->bounded ? null : $parsed->boundReason];
                 }
 
                 // The server under-reported the size: only the header section is kept.
-                return ['raw' => null, 'size' => strlen($raw), 'parsed' => $parser->parse($raw, false)];
+                return ['raw' => null, 'size' => strlen($raw), 'parsed' => $parser->parse($raw, false), 'boundReason' => BoundReason::SizeTooLarge];
             }
             // Over the cap: only the start of its header section is read.
             $header = $connection->fetchHeader($uid, self::MAX_HEADER_BYTES + 1);
@@ -271,7 +272,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
                 return null;
             }
 
-            return ['raw' => null, 'size' => $size, 'parsed' => strlen($header) <= self::MAX_HEADER_BYTES ? $parser->parse($header, false) : new ImapParsedMessage([], null, null, [])];
+            return ['raw' => null, 'size' => $size, 'parsed' => strlen($header) <= self::MAX_HEADER_BYTES ? $parser->parse($header, false) : new ImapParsedMessage([], null, null, []), 'boundReason' => BoundReason::SizeTooLarge];
         });
         if ($read === null) {
             return null;
@@ -290,7 +291,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
             true,
         );
 
-        return new FetchedMessage($message, $folder, $envelope, ['raw' => $read['raw'], 'size' => $read['size'], 'parsed' => $parsed], $read['raw'] === null);
+        return new FetchedMessage($message, $folder, $envelope, ['raw' => $read['raw'], 'size' => $read['size'], 'parsed' => $parsed, 'boundReason' => $read['boundReason']], $read['raw'] === null);
     }
 
     /**
@@ -339,6 +340,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         $parsed = $message->data['parsed'] ?? null;
         $parsed = $parsed instanceof ImapParsedMessage ? $parsed : new ImapParsedMessage([], null, null, []);
         $raw    = $message->data['raw'] ?? null;
+        $bound  = $message->data['boundReason'] ?? null;
         $data   = $this->graphData($parsed);
 
         $attached = false;
@@ -382,6 +384,7 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
             oversized: $message->oversized,
             origin: $origin,
             rawMime: is_string($raw) ? $raw : null,
+            boundReason: $message->oversized && $bound instanceof BoundReason ? $bound : null,
         );
     }
 

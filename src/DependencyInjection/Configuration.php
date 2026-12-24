@@ -9,6 +9,7 @@ use Nowo\MailKitBundle\Brand\BrandedEmailText;
 use Nowo\MailKitBundle\Dsn\MailerDsnValidator;
 use Nowo\MailKitBundle\Graph\GraphApiClient;
 use Nowo\MailKitBundle\Graph\GraphMailbox;
+use Nowo\MailKitBundle\Graph\Inbound\Domain\AcceptedDomains;
 use Nowo\MailKitBundle\Graph\Inbound\InboundLimits;
 use Nowo\MailKitBundle\Graph\Send\GraphSendLimits;
 use Nowo\MailKitBundle\Log\SentMailCsvExporter;
@@ -43,6 +44,7 @@ use function sprintf;
 use function str_starts_with;
 use function strtolower;
 use function strtotime;
+use function substr;
 use function trim;
 
 use const FILTER_FLAG_IPV4;
@@ -843,6 +845,85 @@ final class Configuration implements ConfigurationInterface
             ->validate()
                 ->ifTrue(static fn (array $v): bool => ($v['enabled'] ?? false) === true && (!is_string($v['handler'] ?? null) || $v['handler'] === ''))
                 ->thenInvalid('nowo_mail_kit.graph.inbound.enabled needs graph.inbound.handler (your GraphInboundHandlerInterface service).')
+            ->end()
+            ->validate()
+                ->ifTrue(static fn (array $v): bool => ($v['internal_sender']['enabled'] ?? false) === true && ($v['enabled'] ?? false) !== true)
+                ->thenInvalid('nowo_mail_kit.graph.inbound.internal_sender.enabled needs nowo_mail_kit.graph.inbound.enabled: true.')
+            ->end();
+        $node->children()->append($this->internalSenderNode())->end();
+
+        return $node;
+    }
+
+    /**
+     * `graph.inbound.internal_sender` (2.15.0, spec 010): the opt-in internal-sender verdict of Graph inbound messages.
+     */
+    private function internalSenderNode(): ArrayNodeDefinition
+    {
+        /** @var ArrayNodeDefinition $node */
+        $node = (new TreeBuilder('internal_sender'))->getRootNode();
+        $node
+            ->info('2.15.0: GraphInboundMessage::$internalSender — "internal" when Exchange Online of the mailbox\'s tenant stamped the message AuthAs Internal (Originating, AuthSource under a trusted suffix) and the From (and a different Sender) domain is one of the tenant\'s verified e-mail domains (GET /domains, application permission Domain.Read.All). Never a DMARC pass. Off by default: no Graph call, verdict none / disabled.')
+            ->addDefaultsIfNotSet()
+            ->children()
+                ->booleanNode('enabled')->defaultFalse()->end()
+                ->scalarNode('accepted_domains_provider')
+                    ->info('Service id of a Graph\\Inbound\\Domain\\AcceptedDomainsProviderInterface; null = the Graph adapter (GET /domains). Always wrapped by the cache.')
+                    ->defaultNull()
+                ->end()
+                ->scalarNode('cache_pool')
+                    ->info('PSR-6 pool service id of the accepted-domain lists (one entry per tenant). A pool shared by every pod is recommended; whoever can write it can add a domain, so use a dedicated pool.')
+                    ->defaultValue('cache.app')
+                    ->cannotBeEmpty()
+                ->end()
+                ->integerNode('cache_ttl')->info('Seconds a list is used (checked against the clock; never served stale).')->defaultValue(3600)->min(300)->max(86_400)->end()
+                ->integerNode('failure_backoff')->info('Seconds without a new Graph refresh after a failure (verdicts still fail closed: domains_unavailable).')->defaultValue(60)->min(10)->max(900)->end()
+                ->booleanNode('require_originating')->info('Also require X-MS-Exchange-Organization-MessageDirectionality: Originating.')->defaultTrue()->end()
+                ->arrayNode('auth_source_suffixes')
+                    ->info('X-MS-Exchange-Organization-AuthSource must end with one of these (leading dot required: a label boundary). Not empty. A sanity check only, not proof: external and cross-tenant mail has a .prod.outlook.com AuthSource too.')
+                    ->scalarPrototype()->end()
+                    ->defaultValue(['.prod.outlook.com'])
+                    ->validate()
+                        ->always(static fn (array $v): array => self::lower($v))
+                    ->end()
+                    ->validate()
+                        ->ifTrue(static function (array $v): bool {
+                            if ($v === []) {
+                                return true;
+                            }
+                            foreach ($v as $suffix) {
+                                if (!is_string($suffix) || !str_starts_with($suffix, '.') || AcceptedDomains::normalize(substr($suffix, 1)) !== substr($suffix, 1)) {
+                                    return true;
+                                }
+                            }
+
+                            return false;
+                        })
+                        ->thenInvalid('nowo_mail_kit.graph.inbound.internal_sender.auth_source_suffixes must list host-name suffixes with a leading dot (such as ".prod.outlook.com"), at least one.')
+                    ->end()
+                ->end()
+                ->arrayNode('auth_mechanisms')
+                    ->info('Optional allow-list of X-MS-Exchange-Organization-AuthMechanism values (2 hex digits; "04" was seen on internal Outlook mail of one tenant, probe P-1); empty = any.')
+                    ->scalarPrototype()->end()
+                    ->defaultValue([])
+                    ->validate()
+                        ->always(static fn (array $v): array => self::lower($v))
+                    ->end()
+                    ->validate()
+                        ->ifTrue(static function (array $v): bool {
+                            foreach ($v as $mechanism) {
+                                if (!is_string($mechanism) || preg_match('/^[0-9a-f]{2}\z/', $mechanism) !== 1) {
+                                    return true;
+                                }
+                            }
+
+                            return false;
+                        })
+                        ->thenInvalid('nowo_mail_kit.graph.inbound.internal_sender.auth_mechanisms must contain 2-hex-digit values such as "04".')
+                    ->end()
+                ->end()
+                ->booleanNode('require_email_service')->info('Keep only domains whose supportedServices contains Email.')->defaultTrue()->end()
+                ->integerNode('max_domains')->info('Most /domains entries read; more = too_many, fail closed.')->defaultValue(1000)->min(1)->max(10_000)->end()
             ->end();
 
         return $node;

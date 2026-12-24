@@ -53,6 +53,10 @@ final readonly class SyncedMessage
      * @param string|null $rawMime 2.12.0: the RFC 5322 source of an IMAP message within `limits.max_message_bytes`
      *                             (parse it yourself if you need more than the normalised fields); null for the other
      *                             providers and for an oversized message. Untrusted, like every other field
+     * @param BoundReason|null $boundReason 2.15.0: why an IMAP message arrived bounded (`$oversized` true: no body,
+     *                                      attachments or raw source), from the limits the IMAP sync enforces; null
+     *                                      when the message was read whole, and for the other providers. A fixed
+     *                                      code, never message data
      */
     public function __construct(
         public MailboxId $mailbox,
@@ -85,6 +89,7 @@ final readonly class SyncedMessage
         public MessageOrigin $origin,
         public ?OnBehalfOf $onBehalfOf = null,
         public ?string $rawMime = null,
+        public ?BoundReason $boundReason = null,
     ) {
     }
 
@@ -141,6 +146,7 @@ final readonly class SyncedMessage
             'origin'              => $this->origin,
             'onBehalfOf'          => $this->onBehalfOf,
             'rawMime'             => $this->rawMime,
+            'boundReason'         => $this->boundReason,
         ];
 
         return new self(...array_replace($arguments, $changes));

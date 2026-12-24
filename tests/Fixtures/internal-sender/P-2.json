@@ -1,0 +1,23 @@
+{
+    "probe": "P-2",
+    "description": "External Gmail message: every check passes, Exchange stamps Anonymous / Incoming; AuthSource is also under .prod.outlook.com (not an internal signal); CrossTenant-Id is the receiving tenant.",
+    "source": "Beacon tenant live probe, 2026-12-24; sanitised (addresses, tenant domain and tenant id replaced; server names and header shapes kept)",
+    "mailbox": "shared@contoso.example",
+    "accepted_domains": ["contoso.example"],
+    "message": {
+        "from": {"emailAddress": {"name": "User", "address": "user@gmail.example"}},
+        "sender": {"emailAddress": {"name": "User", "address": "user@gmail.example"}},
+        "toRecipients": [{"emailAddress": {"name": "Alice", "address": "alice@contoso.example"}}],
+        "internetMessageHeaders": [
+            {"name": "Authentication-Results", "value": "spf=pass (sender IP is 192.0.2.10) smtp.mailfrom=gmail.example; dkim=pass (signature was verified) header.d=gmail.example;dmarc=pass action=none header.from=gmail.example;compauth=pass reason=100"},
+            {"name": "X-MS-Exchange-Organization-MessageDirectionality", "value": "Incoming"},
+            {"name": "X-MS-Exchange-Organization-AuthAs", "value": "Anonymous"},
+            {"name": "X-MS-Exchange-Organization-AuthSource", "value": "ZR1PEPF0000E6B9.eurprd07.prod.outlook.com"},
+            {"name": "X-MS-Exchange-CrossTenant-Id", "value": "00000000-0000-0000-0000-000000000000"},
+            {"name": "X-MS-Exchange-CrossTenant-AuthAs", "value": "Anonymous"},
+            {"name": "X-MS-Exchange-CrossTenant-AuthSource", "value": "ZR1PEPF0000E6B9.eurprd07.prod.outlook.com"},
+            {"name": "X-MS-Exchange-CrossTenant-FromEntityHeader", "value": "Internet"}
+        ]
+    },
+    "expected": {"verdict": "none", "reason": "stamp_not_internal", "dmarc": "pass"}
+}

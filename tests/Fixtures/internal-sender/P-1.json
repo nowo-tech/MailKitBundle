@@ -1,0 +1,22 @@
+{
+    "probe": "P-1",
+    "description": "Internal reply: Outlook on the web, user to colleague, same tenant. Only P2P / MAPI hops inside eurprd03.",
+    "source": "Beacon tenant live probe, 2026-12-24; sanitised (addresses, tenant domain and tenant id replaced; server names and header shapes kept)",
+    "mailbox": "shared@contoso.example",
+    "accepted_domains": ["contoso.example"],
+    "message": {
+        "from": {"emailAddress": {"name": "Alice", "address": "alice@contoso.example"}},
+        "sender": {"emailAddress": {"name": "Alice", "address": "alice@contoso.example"}},
+        "toRecipients": [{"emailAddress": {"name": "Bob", "address": "bob@contoso.example"}}],
+        "internetMessageHeaders": [
+            {"name": "Received", "value": "from VI1PR03MB4637.eurprd03.prod.outlook.com (::1) by VI1PR03MB4637.eurprd03.prod.outlook.com with HTTPS"},
+            {"name": "Received", "value": "from VI1PR03MB4637.eurprd03.prod.outlook.com ([fe80::1]) by VI1PR03MB4637.eurprd03.prod.outlook.com ([fe80::1%5]) with mapi"},
+            {"name": "Authentication-Results", "value": "dkim=none (message not signed) header.d=none; dmarc=none action=none header.from=contoso.example;"},
+            {"name": "X-MS-Exchange-Organization-MessageDirectionality", "value": "Originating"},
+            {"name": "X-MS-Exchange-Organization-AuthAs", "value": "Internal"},
+            {"name": "X-MS-Exchange-Organization-AuthMechanism", "value": "04"},
+            {"name": "X-MS-Exchange-Organization-AuthSource", "value": "VI1PR03MB4637.eurprd03.prod.outlook.com"}
+        ]
+    },
+    "expected": {"verdict": "internal", "reason": null, "dmarc": null}
+}

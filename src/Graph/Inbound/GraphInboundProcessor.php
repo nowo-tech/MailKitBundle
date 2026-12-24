@@ -40,6 +40,9 @@ use const FILEINFO_MIME_TYPE;
  * A host exception releases the claim and is rethrown (Messenger retries); a failure to store the decision after
  * the host handled the message keeps the claim (no second hand-over) and is rethrown.
  *
+ * 2.15.0: the internal-sender verdict ({@see InternalSenderEvaluator}) is computed here, from the resource this
+ * processor fetched with the profile's app token, and attached with {@see GraphInboundMessage::withInternalSender()}.
+ *
  * Stateless (FrankenPHP worker mode); logs carry the profile, the decision and counts — never addresses, subjects,
  * bodies or file names.
  */
@@ -65,6 +68,9 @@ final class GraphInboundProcessor
 
     /**
      * @param int $staleClaimSeconds a `processing` claim older than this is taken over (crashed worker)
+     * @param InternalSenderEvaluator|null $internalSender 2.15.0: the internal-sender verdict of each message (null:
+     *                                                     `graph.inbound.internal_sender` off, every message is
+     *                                                     `none` / `disabled` and no extra Graph call is made)
      */
     public function __construct(
         private readonly GraphMailboxProviderInterface $mailboxes,
@@ -75,6 +81,7 @@ final class GraphInboundProcessor
         private readonly InboundLimits $limits = new InboundLimits(),
         private readonly int $staleClaimSeconds = 900,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?InternalSenderEvaluator $internalSender = null,
     ) {
     }
 
@@ -142,7 +149,8 @@ final class GraphInboundProcessor
             if (!$oversized && ($data['hasAttachments'] ?? false) === true) {
                 [$attachments, $attachedMessage] = $this->attachments($mailbox, $path);
             }
-            $message  = $this->normalizer->normalize($profile, $mailbox->address, $data, $attachments, $attachedMessage, $oversized);
+            $message = $this->normalizer->normalize($profile, $mailbox->address, $data, $attachments, $attachedMessage, $oversized)
+                ->withInternalSender($this->internalSender?->evaluate($mailbox, $data, $oversized) ?? InternalSenderResult::none(InternalSenderReason::Disabled));
             $decision = $this->handler->handle($message);
         } catch (Throwable $exception) {
             $this->releaseClaim($profile, $key);

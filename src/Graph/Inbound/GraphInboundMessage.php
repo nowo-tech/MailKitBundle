@@ -34,6 +34,10 @@ final class GraphInboundMessage
      *                        results or attachments were read, and no recipients when even the envelope is huge
      *                        (quarantine it, or fetch it yourself)
      * @param string|null $listId List-Id without angle brackets (2.5.0), or null
+     * @param InternalSenderResult $internalSender 2.15.0: the internal-sender verdict, set only by
+     *                                             {@see GraphInboundProcessor} (`none` / `disabled` with the feature
+     *                                             off); a message built elsewhere is `none` / `not_evaluated`. Never a
+     *                                             DMARC pass: combine with {@see InboundSenderPolicy::accepts()}
      */
     public function __construct(
         public readonly string $profile,
@@ -57,6 +61,38 @@ final class GraphInboundMessage
         public readonly array $plusTags,
         public readonly bool $oversized = false,
         public readonly ?string $listId = null,
+        public readonly InternalSenderResult $internalSender = new InternalSenderResult(InternalSenderVerdict::None, InternalSenderReason::NotEvaluated),
     ) {
+    }
+
+    /**
+     * The same message with another internal-sender verdict (2.15.0).
+     */
+    public function withInternalSender(InternalSenderResult $result): self
+    {
+        return new self(
+            $this->profile,
+            $this->graphId,
+            $this->internetMessageId,
+            $this->inReplyTo,
+            $this->references,
+            $this->conversationId,
+            $this->from,
+            $this->sender,
+            $this->replyTo,
+            $this->to,
+            $this->cc,
+            $this->subject,
+            $this->text,
+            $this->html,
+            $this->receivedAt,
+            $this->attachments,
+            $this->authentication,
+            $this->forwarded,
+            $this->plusTags,
+            $this->oversized,
+            $this->listId,
+            $result,
+        );
     }
 }

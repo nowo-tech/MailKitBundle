@@ -170,12 +170,14 @@ final readonly class ImapMessageParser
      */
     public function parse(string $raw, bool $withBody = true): ImapParsedMessage
     {
-        $end     = strpos($raw, "\r\n\r\n");
-        $end     = $end === false ? strpos($raw, "\n\n") : $end;
-        $section = $end === false ? $raw : substr($raw, 0, $end);
-        $headers = self::headers($section);
-        if (!$withBody || $end === false) {
-            return new ImapParsedMessage($headers, null, null, []);
+        $end = strpos($raw, "\r\n\r\n");
+        $end = $end === false ? strpos($raw, "\n\n") : $end;
+        // The header section is cut at MAX_MIME_HEADER_BYTES before it is read: a larger one keeps the fields of its
+        // first MAX_MIME_HEADER_BYTES and the message is handled like an oversized one (bounded false).
+        $within  = ($end === false ? strlen($raw) : $end) <= self::MAX_MIME_HEADER_BYTES;
+        $headers = self::headers($end === false ? $raw : substr($raw, 0, $end));
+        if (!$withBody || $end === false || !$within) {
+            return new ImapParsedMessage($headers, null, null, [], $within);
         }
         // Counted as the library holds it: a message without CRLF has every LF doubled first.
         $size = str_contains($raw, "\r\n") ? strlen($raw) : strlen($raw) + substr_count($raw, "\n");
@@ -257,16 +259,25 @@ final readonly class ImapMessageParser
     }
 
     /**
-     * Unfolded header values by lower-cased name, topmost first (bounded).
+     * Unfolded header values by lower-cased name, topmost first (bounded: only the first
+     * {@see MAX_MIME_HEADER_BYTES} of the section, whole lines only, and at most {@see MAX_HEADERS} lines are read).
      *
      * @return array<string, list<string>>
      */
     public static function headers(string $section): array
     {
+        if (strlen($section) > self::MAX_MIME_HEADER_BYTES) {
+            $section = substr($section, 0, self::MAX_MIME_HEADER_BYTES);
+            $section = substr($section, 0, (int) strrpos($section, "\n"));
+        }
         $unfolded = (string) preg_replace('/\r?\n[ \t]+/', ' ', $section);
-        $headers  = [];
-        $count    = 0;
-        foreach (explode("\n", $unfolded) as $line) {
+        $lines    = explode("\n", $unfolded, self::MAX_HEADERS + 1);
+        if (count($lines) > self::MAX_HEADERS) {
+            $lines = array_slice($lines, 0, self::MAX_HEADERS); // the unread rest
+        }
+        $headers = [];
+        $count   = 0;
+        foreach ($lines as $line) {
             $colon = strpos($line, ':');
             if ($colon === false || $colon === 0 || ++$count > self::MAX_HEADERS) {
                 continue;

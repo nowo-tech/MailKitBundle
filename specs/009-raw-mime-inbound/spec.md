@@ -86,8 +86,11 @@ once; two workers polling at once never list or move a UID twice.
   `all()`, `recipients()` / `recipient()` (local part as written), `domainOf()`; quoted strings and comments removed
   before the angle-addr is read; unbalanced quoting gives none.
 - **FR-008** `AuthenticationResults::fromTrusted(list $headers, list $trustedAuthservIds, string $fromDomain):
-  SenderVerdict`: topmost header only, authserv-id allowlist (none built in), comments ignored, `dmarc=pass` only for
-  the From domain, else an aligned SPF / DKIM pass; `fromPassingDomains()`, `domainsAligned()`.
+  SenderVerdict`: topmost header only, authserv-id allowlist (none built in), tokenised per RFC 8601 (quoted strings
+  and comments split nothing), a repeated `dmarc` / `spf` result or conflicting `dkim` results for one domain give
+  none, `dmarc=pass` only with a `header.from` equal to the From domain, else an aligned SPF / DKIM (`header.d` or
+  `header.i`) pass; `fromPassingDomains()`, `domainsAligned()`; alignment strict unless an
+  `OrganizationalDomainInterface` is given.
 - **FR-009** `Mailbox\Mime\LoopDetector::detect(headers, returnPath, from, ?LoopMarker): ?LoopReason` and
   `isAutomated()`.
 - **FR-010** `InboundFileTypes::dangerous()` / `DANGEROUS_EXTENSIONS` are a stable public contract.
@@ -100,12 +103,18 @@ once; two workers polling at once never list or move a UID twice.
 
 ## Behaviour to know
 
-- Memory: about three times the raw size (input, normalised copy, decoded parts). Time: linear in the size times the
-  nesting depth at most.
+- Memory: about three times the raw size (input, normalised copy, decoded parts). Time: bounded by the limits, not
+  linear in every shape: each nesting level may scan its part again (at most about `max_depth` times the raw size),
+  searches inside a part copy at most about twice the distance to their hit, and lines that only look like a
+  delimiter count against a budget of `max_parts` × 1000 per message (`too_many_parts`).
+- An entity with two `Content-Type`, `Content-Transfer-Encoding` or `Content-Disposition` fields is refused
+  (`ambiguous`). File names go through `AttachmentFilename::neutralise()`; a `Content-ID` is kept only with RFC 2392
+  characters; charsets are converted only from a list of real text charsets (pseudo-encodings are read as UTF-8); the
+  text limit is in UTF-8 bytes after the conversion; `Authentication-Results` values are kept up to 16 KB.
 - A message whose header block has no blank line is all headers (no body).
 - A part without headers (a blank line right after the delimiter) is `text/plain`.
-- The IMAP gateway's own parser (child process, 2.12.0) is unchanged; `RawMimeReader` is for the host's reading of
-  `SyncedMessage::$rawMime` and of webhook payloads.
+- The IMAP gateway's own parser (child process, 2.12.0) applies its header size limit before it reads the header
+  section; `RawMimeReader` is for the host's reading of `SyncedMessage::$rawMime` and of webhook payloads.
 
 ## Success Criteria
 

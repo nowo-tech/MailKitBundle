@@ -26,6 +26,7 @@ use Nowo\MailKitBundle\Mailbox\Imap\ImapAccount;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapEncryption;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapHostGuard;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapMailboxGateway;
+use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapProbeResult;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
@@ -53,6 +54,7 @@ use function array_filter;
 use function array_map;
 use function array_slice;
 use function array_values;
+use function intdiv;
 use function json_encode;
 use function range;
 use function str_contains;
@@ -275,6 +277,18 @@ final class ImapMailboxGatewayTest extends TestCase
         $fetched = $gateway->fetch($this->session(), FolderRef::inbox(), ImapMailboxGateway::messageId(1, $huge));
         self::assertNull($fetched?->envelope->from);
         self::assertSame('', $fetched?->envelope->subject);
+    }
+
+    public function testAHeaderSectionOverTheParserBoundIsDeliveredLikeAnOversizedMessage(): void
+    {
+        $raw     = "From: a@example.org\r\nSubject: Padded\r\n" . str_repeat("X-a: b\r\n", intdiv(ImapMessageParser::MAX_MIME_HEADER_BYTES, 8) + 10) . "\r\nbody\r\n";
+        $uid     = $this->server->deliver('INBOX', $raw);
+        $fetched = $this->gateway->fetch($this->session(), FolderRef::inbox(), ImapMailboxGateway::messageId(1, $uid));
+        self::assertInstanceOf(FetchedMessage::class, $fetched);
+        self::assertTrue($fetched->oversized);
+        self::assertSame('Padded', $fetched->envelope->subject);
+        self::assertSame([], $this->gateway->attachments($this->session(), $fetched));
+        self::assertNull($this->gateway->normalize($this->session(), $fetched, [], MessageOrigin::Sync)->rawMime);
     }
 
     public function testAnUnderReportedSizeKeepsOnlyTheHeaders(): void

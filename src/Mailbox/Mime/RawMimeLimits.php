@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Mime;
 
 use InvalidArgumentException;
+use Nowo\MailKitBundle\Graph\Inbound\AuthenticationResults;
 
 /**
  * Bounds of {@see RawMimeReader} (2.14.0, `nowo_mail_kit.inbound_mime.limits`). Every bound is enforced while the
@@ -21,7 +22,8 @@ final readonly class RawMimeLimits
      * @param int $maxHeaders most fields in one header block (after unfolding)
      * @param int $maxFileBytes largest decoded file; larger ones are not decoded (estimated from the encoded size)
      * @param int $maxTextBytes text (and HTML) body kept, in all; longer bodies are cut, never refused
-     * @param int $maxHeaderValueBytes longest header value kept (longer values are cut)
+     * @param int $maxHeaderValueBytes longest header value kept (longer values are cut; `Authentication-Results` is kept
+     *                                 up to 16 KB, see {@see AuthenticationResults::MAX_HEADER})
      */
     public function __construct(
         public int $maxRawBytes = 31_457_280,

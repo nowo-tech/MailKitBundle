@@ -29,6 +29,9 @@ final class LoopDetectorTest extends TestCase
         yield 'precedence bulk' => [[['Precedence', 'bulk']], null, '', LoopReason::BulkPrecedence];
         yield 'precedence list' => [[['Precedence', 'LIST']], null, '', LoopReason::BulkPrecedence];
         yield 'precedence junk' => [[['Precedence', 'junk']], null, '', LoopReason::BulkPrecedence];
+        yield 'precedence with a comment' => [[['Precedence', 'bulk (x)']], null, '', LoopReason::BulkPrecedence];
+        yield 'precedence with a parameter' => [[['Precedence', 'bulk; x']], null, '', LoopReason::BulkPrecedence];
+        yield 'auto-submitted after a comment' => [[['Auto-Submitted', '(robot) auto-generated']], null, '', LoopReason::AutoSubmitted];
         yield 'list-id' => [[['List-Id', '<dev.lists.test>']], null, '', LoopReason::ListHeader];
         yield 'list-unsubscribe' => [[['List-Unsubscribe', '<mailto:u@x>']], null, '', LoopReason::ListHeader];
         yield 'null return path (envelope)' => [[], '<>', '', LoopReason::NullReturnPath];
@@ -62,6 +65,9 @@ final class LoopDetectorTest extends TestCase
             ['In-Reply-To', '<host.issue.ab12@reply.host.test>'],
             ['References', '<host.issue.ab12@reply.host.test>'],
             ['Auto-Submitted', ''],
+            ['Auto-Submitted', 'no (a person (really) wrote it \\) )'],
+            ['Auto-Submitted', ' No ; x=y'],
+            ['Auto-Submitted', '(only a comment)'],
         ];
         $detector = new LoopDetector();
 

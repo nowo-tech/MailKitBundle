@@ -8,9 +8,11 @@ use Nowo\MailKitBundle\Mailbox\Address\MailboxParser;
 
 use function explode;
 use function in_array;
+use function preg_replace;
 use function rtrim;
 use function str_ends_with;
 use function str_replace;
+use function strlen;
 use function strtolower;
 use function trim;
 
@@ -51,11 +53,12 @@ final class LoopDetector
         foreach ($headers as [$name, $value]) {
             $name   = strtolower(trim($name));
             $value  = strtolower(trim($value));
+            $token  = $name === 'auto-submitted' || $name === 'precedence' ? self::token($value) : $value;
             $reason = match (true) {
-                $name === 'auto-submitted'                                                                      => $value !== '' && trim(explode(';', $value, 2)[0]) !== 'no' ? LoopReason::AutoSubmitted : null,
+                $name === 'auto-submitted'                                                                      => $token !== '' && $token !== 'no' ? LoopReason::AutoSubmitted : null,
                 in_array($name, ['x-autoreply', 'x-autorespond', 'x-autoresponder'], true)                      => LoopReason::AutoReplyHeader,
                 $name === 'list-id' || $name === 'list-unsubscribe'                                             => LoopReason::ListHeader,
-                $name === 'precedence'                                                                          => in_array($value, self::BULK_PRECEDENCE, true) ? LoopReason::BulkPrecedence : null,
+                $name === 'precedence'                                                                          => in_array($token, self::BULK_PRECEDENCE, true) ? LoopReason::BulkPrecedence : null,
                 $name === 'return-path'                                                                         => str_replace([' ', "\t"], '', $value) === '<>' ? LoopReason::NullReturnPath : null,
                 $header !== '' && $name === $header                                                             => LoopReason::OwnMarker,
                 $domain !== '' && $name === 'message-id' && str_ends_with(rtrim($value, " \t>"), '@' . $domain) => LoopReason::OwnMessageId,
@@ -67,6 +70,32 @@ final class LoopDetector
         }
 
         return null;
+    }
+
+    /**
+     * The first token of a structured value: RFC 5322 comments removed (nested included), parameters after `;` and
+     * anything after white space dropped (`no (by a person)` is `no`, `bulk; x` is `bulk`).
+     */
+    private static function token(string $value): string
+    {
+        $out    = '';
+        $depth  = 0;
+        $length = strlen($value);
+        for ($i = 0; $i < $length; ++$i) {
+            $char = $value[$i];
+            if ($char === '\\' && $depth > 0) {
+                ++$i;
+            } elseif ($char === '(') {
+                ++$depth;
+                $out .= ' ';
+            } elseif ($char === ')' && $depth > 0) {
+                --$depth;
+            } elseif ($depth === 0) {
+                $out .= $char;
+            }
+        }
+
+        return (string) preg_replace('/[\s;].*$/sD', '', trim(explode(';', $out, 2)[0]));
     }
 
     /**

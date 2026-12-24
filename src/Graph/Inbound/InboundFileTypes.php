@@ -7,6 +7,8 @@ namespace Nowo\MailKitBundle\Graph\Inbound;
 use Nowo\MailKitBundle\Mailbox\Mime\RawMimeFile;
 
 use function in_array;
+use function preg_replace;
+use function rtrim;
 use function strrpos;
 use function strtolower;
 use function substr;
@@ -56,11 +58,13 @@ final class InboundFileTypes
     ];
 
     /**
-     * Lower-cased extension of a file name ('' when none).
+     * Lower-cased extension of a file name ('' when none). Trailing dots, white space and invisible characters are
+     * ignored first (`a.exe.` and `a.exe ` are `exe`), as a desktop drops them when it saves the file.
      */
     public static function extension(string $filename): string
     {
-        $dot = strrpos($filename, '.');
+        $filename = preg_replace('/[\s.\p{Cc}\p{Cf}\p{Z}]+\z/u', '', $filename) ?? rtrim($filename, " .\t\n\r\0\x0B");
+        $dot      = strrpos($filename, '.');
 
         return $dot === false ? '' : strtolower(substr($filename, $dot + 1));
     }

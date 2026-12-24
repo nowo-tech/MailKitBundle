@@ -17,7 +17,10 @@ enum RawMimeRejection: string
     /** Over {@see RawMimeLimits::$maxRawBytes} (checked before anything else is read). */
     case TooLarge = 'too_large';
 
-    /** More than {@see RawMimeLimits::$maxParts} MIME entities, multiparts included. */
+    /**
+     * More than {@see RawMimeLimits::$maxParts} MIME entities, multiparts included, or more than `max_parts` × 1000
+     * lines that look like a delimiter but are not one.
+     */
     case TooManyParts = 'too_many_parts';
 
     /** Multiparts nested deeper than {@see RawMimeLimits::$maxDepth}. */
@@ -28,4 +31,7 @@ enum RawMimeRejection: string
 
     /** A header block with more than {@see RawMimeLimits::$maxHeaders} fields. */
     case TooManyHeaders = 'too_many_headers';
+
+    /** An entity with more than one `Content-Type`, `Content-Transfer-Encoding` or `Content-Disposition` field. */
+    case Ambiguous = 'ambiguous';
 }

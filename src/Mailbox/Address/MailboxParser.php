@@ -35,7 +35,11 @@ final class MailboxParser
     /** Header values longer than this are not read (an address list is never this long). */
     public const MAX_VALUE = 16384;
 
-    private const ADDR_SPEC = '/^[^\s@<>(),;:"\[\]\\\\]+@[A-Za-z0-9](?:[A-Za-z0-9\-.]{0,252}[A-Za-z0-9])?$/D';
+    /**
+     * A local part without white space, control bytes or specials, then a domain of LDH labels (no empty label: no
+     * `..`, no leading or trailing dot), 253 characters at most.
+     */
+    private const ADDR_SPEC = '/^[^\x00-\x20\x7F@<>(),;:"\[\]\\\\]+@(?=[^@]{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*$/D';
 
     /**
      * The single mailbox of a From-like value, lower case; '' when there is none, several, or it is malformed.

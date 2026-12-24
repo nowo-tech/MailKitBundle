@@ -4,21 +4,22 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Mime;
 
+use Nowo\MailKitBundle\Graph\Inbound\AuthenticationResults;
+use Nowo\MailKitBundle\Graph\Send\AttachmentFilename;
 use Nowo\MailKitBundle\Mailbox\Value\SyncedMessage;
-use ValueError;
 
 use function array_shift;
 use function base64_decode;
 use function count;
 use function explode;
-use function function_exists;
-use function iconv;
 use function in_array;
 use function intdiv;
 use function ksort;
+use function max;
 use function mb_convert_encoding;
+use function mb_list_encodings;
 use function mb_scrub;
-use function mb_substr;
+use function mb_strcut;
 use function min;
 use function preg_match;
 use function preg_match_all;
@@ -26,10 +27,12 @@ use function preg_replace;
 use function preg_replace_callback;
 use function quoted_printable_decode;
 use function rawurldecode;
+use function rtrim;
 use function str_contains;
 use function str_ends_with;
 use function str_replace;
 use function str_starts_with;
+use function strcasecmp;
 use function strlen;
 use function strpos;
 use function strspn;
@@ -49,17 +52,26 @@ use const PREG_SET_ORDER;
  * Every limit of {@see RawMimeLimits} is enforced **while** reading:
  *
  * - the raw size before anything else;
- * - the part count and the nesting depth: parts are found by a bounded scan of offsets into the one message string
- *   (no copy of a part, no tree), counted as they are found, so a message with a million boundaries stops at the
- *   limit;
+ * - the part count and the nesting depth: parts are found by a scan of offsets into the one message string (no copy
+ *   of a part, no tree), counted as they are found, so a message with a million boundaries stops at the limit;
+ *   lines that only look like a delimiter (`--boundaryX`) count against a budget of `max_parts` × 1000 for the whole
+ *   message, and a search inside a part copies at most about twice the distance to what it finds;
  * - each header block (top level and per part) in bytes and in fields;
  * - a file over the per-file size is estimated from its encoded size and not decoded (it comes out
- *   {@see RawMimeFile::$oversized}); text and HTML bodies are cut at the text limit, never refused.
+ *   {@see RawMimeFile::$oversized}); text and HTML bodies are cut at the text limit (in UTF-8 bytes, after the charset
+ *   conversion), never refused.
+ *
+ * An entity with more than one `Content-Type`, `Content-Transfer-Encoding` or `Content-Disposition` is refused
+ * ({@see RawMimeRejection::Ambiguous}): readers that take the first and the last would see different messages.
+ * File names go through {@see AttachmentFilename::neutralise()} (no directory part, no control or bidi characters, no
+ * leading dots, no trailing dots or spaces); a `Content-ID` is kept only when it has RFC 2392 characters only.
  *
  * Nothing is decompressed: base64 and quoted-printable only shrink, an archive stays an opaque file and a
  * `message/rfc822` part is a file, never parsed. RFC 2047 encoded words (file names, {@see RawMimeMessage::decoded()})
- * and RFC 2231 parameters (`filename*=utf-8''…`, continuations) are decoded; charsets go to UTF-8 (unknown or invalid
- * bytes are scrubbed). A header without a valid `Content-Type` is `text/plain` (RFC 2045 §5.2).
+ * and RFC 2231 parameters (`filename*=utf-8''…`, continuations) are decoded; charsets go to UTF-8 when they are in
+ * {@see self::CHARSETS} (real text charsets only: an mbstring pseudo-encoding such as `html-entities`, `base64` or
+ * `utf-7` is treated as unknown) and invalid bytes are scrubbed. A header without a valid `Content-Type` is
+ * `text/plain` (RFC 2045 §5.2).
  *
  * Stateless: every counter lives in the call (FrankenPHP worker-safe). No exception carries message content.
  */
@@ -71,14 +83,44 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
     /** One RFC 2047 encoded word. */
     private const ENCODED_WORD = '=\?[^?\s]{1,40}\?[QqBb]\?[^?\s]*\?=';
 
-    /** Bytes searched at once when a search must stop before the end of the message. */
+    /** Bytes searched first when a search must stop before the end of the message (doubled up to {@see self::WINDOW}). */
+    private const FIRST_WINDOW = 512;
+
+    /** Most bytes copied by one step of a search that must stop before the end of the message. */
     private const WINDOW = 1_048_576;
+
+    /** Lines that look like a delimiter but are not one, allowed per {@see RawMimeLimits::$maxParts} part. */
+    private const FALSE_DELIMITERS_PER_PART = 1000;
+
+    /** RFC 2392 `Content-ID` characters (printable ASCII except `<`, `>`, `"` and `\`), at most 255. */
+    private const CONTENT_ID = '/^[!#-;=?-\[\]-~]{1,255}$/D';
+
+    /**
+     * Text charsets converted to UTF-8 (lower-case label => mbstring name). Anything else, mbstring pseudo-encodings
+     * included, is read as UTF-8 and scrubbed.
+     */
+    private const CHARSETS = [
+        'iso-8859-1'   => 'ISO-8859-1', 'latin1' => 'ISO-8859-1', 'iso8859-1' => 'ISO-8859-1',
+        'iso-8859-2'   => 'ISO-8859-2', 'iso-8859-3' => 'ISO-8859-3', 'iso-8859-4' => 'ISO-8859-4',
+        'iso-8859-5'   => 'ISO-8859-5', 'iso-8859-6' => 'ISO-8859-6', 'iso-8859-7' => 'ISO-8859-7',
+        'iso-8859-8'   => 'ISO-8859-8', 'iso-8859-8-i' => 'ISO-8859-8', 'iso-8859-9' => 'ISO-8859-9',
+        'iso-8859-10'  => 'ISO-8859-10', 'iso-8859-13' => 'ISO-8859-13', 'iso-8859-14' => 'ISO-8859-14',
+        'iso-8859-15'  => 'ISO-8859-15', 'iso-8859-16' => 'ISO-8859-16',
+        'windows-1251' => 'Windows-1251', 'cp1251' => 'Windows-1251',
+        'windows-1252' => 'Windows-1252', 'cp1252' => 'Windows-1252',
+        'windows-1254' => 'Windows-1254', 'cp1254' => 'Windows-1254',
+        'cp850'        => 'CP850', 'cp866' => 'CP866', 'ibm866' => 'CP866',
+        'koi8-r'       => 'KOI8-R', 'koi8-u' => 'KOI8-U',
+        'shift_jis'    => 'SJIS', 'shift-jis' => 'SJIS', 'sjis' => 'SJIS', 'windows-31j' => 'SJIS-win', 'cp932' => 'SJIS-win',
+        'euc-jp'       => 'EUC-JP', 'iso-2022-jp' => 'ISO-2022-JP',
+        'euc-kr'       => 'EUC-KR', 'ks_c_5601-1987' => 'UHC', 'cp949' => 'UHC', 'iso-2022-kr' => 'ISO-2022-KR',
+        'big5'         => 'BIG-5', 'big-5' => 'BIG-5',
+        'gb2312'       => 'EUC-CN', 'euc-cn' => 'EUC-CN', 'gbk' => 'CP936', 'cp936' => 'CP936', 'gb18030' => 'GB18030',
+        'utf-16'       => 'UTF-16', 'utf-16le' => 'UTF-16LE', 'utf-16be' => 'UTF-16BE',
+    ];
 
     /** Parameters read from one structured header. */
     private const MAX_PARAMETERS = 64;
-
-    /** Longest file name kept (characters). */
-    private const NAME_MAX = 255;
 
     /**
      * @param RawMimeLimits $limits the bounds
@@ -104,11 +146,12 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
         if ($headers === []) {
             throw new RawMimeRejected(RawMimeRejection::Unparsable);
         }
-        $parts = 0;
-        $text  = null;
-        $html  = null;
-        $files = [];
-        $this->walk($raw, $headers, $bodyFrom, strlen($raw), 1, $parts, $text, $html, $files);
+        $parts  = 0;
+        $budget = $this->limits->maxParts * self::FALSE_DELIMITERS_PER_PART;
+        $text   = null;
+        $html   = null;
+        $files  = [];
+        $this->walk($raw, $headers, $bodyFrom, strlen($raw), 1, $parts, $budget, $text, $html, $files);
 
         return new RawMimeMessage($headers, $text ?? '', $html, $files);
     }
@@ -135,7 +178,7 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
      * @param list<array{0: string, 1: string}> $headers
      * @param list<RawMimeFile> $files
      */
-    private function walk(string $raw, array $headers, int $from, int $end, int $depth, int &$parts, ?string &$text, ?string &$html, array &$files): void
+    private function walk(string $raw, array $headers, int $from, int $end, int $depth, int &$parts, int &$budget, ?string &$text, ?string &$html, array &$files): void
     {
         if ($depth > $this->limits->maxDepth) {
             throw new RawMimeRejected(RawMimeRejection::TooDeep);
@@ -143,20 +186,20 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
         if (++$parts > $this->limits->maxParts) {
             throw new RawMimeRejected(RawMimeRejection::TooManyParts);
         }
-        [$type, $params] = $this->parameters($this->first($headers, 'content-type') ?? '');
+        [$type, $params] = $this->parameters($this->single($headers, 'content-type') ?? '');
         if (!str_contains($type, '/')) {
             $type = 'text/plain';
         }
         if (str_starts_with($type, 'multipart/')) {
-            foreach ($this->children($raw, $params['boundary'] ?? '', $from, $end) as [$start, $stop]) {
+            foreach ($this->children($raw, $params['boundary'] ?? '', $from, $end, $budget) as [$start, $stop]) {
                 [$childHeaders, $childFrom] = $this->headerBlock($raw, $start, $stop);
-                $this->walk($raw, $childHeaders, $childFrom, $stop, $depth + 1, $parts, $text, $html, $files);
+                $this->walk($raw, $childHeaders, $childFrom, $stop, $depth + 1, $parts, $budget, $text, $html, $files);
             }
 
             return;
         }
-        $encoding                          = strtolower(trim($this->first($headers, 'content-transfer-encoding') ?? ''));
-        [$disposition, $dispositionParams] = $this->parameters($this->first($headers, 'content-disposition') ?? '');
+        $encoding                          = strtolower(trim($this->single($headers, 'content-transfer-encoding') ?? ''));
+        [$disposition, $dispositionParams] = $this->parameters($this->single($headers, 'content-disposition') ?? '');
         $name                              = self::decodeWords($dispositionParams['filename'] ?? $params['name'] ?? '');
         if (($type === 'text/plain' || $type === 'text/html') && $disposition !== 'attachment' && $name === '') {
             if ($type === 'text/plain') {
@@ -168,13 +211,14 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
             return;
         }
         $contentId = trim($this->first($headers, 'content-id') ?? '', " \t<>");
+        $contentId = preg_match(self::CONTENT_ID, $contentId) === 1 ? $contentId : null;
         $bytes     = $this->file($raw, $from, $end - $from, $encoding);
         $files[]   = new RawMimeFile(
-            $name === '' ? 'attachment' : mb_substr($name, 0, self::NAME_MAX, 'UTF-8'),
+            AttachmentFilename::neutralise($name),
             $type,
             $bytes ?? '',
-            $disposition === 'inline' || $contentId !== '',
-            $contentId === '' ? null : mb_substr(mb_scrub($contentId, 'UTF-8'), 0, self::NAME_MAX, 'UTF-8'),
+            $disposition === 'inline' || $contentId !== null,
+            $contentId,
             $bytes === null,
         );
     }
@@ -188,9 +232,10 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
         if ($room <= 0) {
             return $current;
         }
-        // A bounded slice: quoted-printable needs at most three bytes per decoded byte, base64 4 per 3.
+        // A bounded slice: quoted-printable needs at most three bytes per decoded byte, base64 4 per 3. The limit is
+        // in UTF-8 bytes, so the cut comes after the conversion (on a character boundary).
         $slice   = substr($raw, $from, min($end - $from, $room * 3 + 4));
-        $decoded = self::utf8(substr($this->decode($slice, $encoding), 0, $room), $charset);
+        $decoded = mb_strcut(self::utf8($this->decode($slice, $encoding), $charset), 0, $room, 'UTF-8');
 
         return $current === null ? $decoded : $current . "\n" . $decoded;
     }
@@ -236,11 +281,12 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
 
     /**
      * The parts of a multipart body as offsets: delimiters (`--boundary` at a line start, then only spaces or tabs) are
-     * found by a bounded scan; the preamble and the epilogue are dropped; more parts than the limit refuse the message.
+     * found by a bounded scan; the preamble and the epilogue are dropped; more parts than the limit, or more lines that
+     * only look like a delimiter than `$budget` (shared by the whole message), refuse the message.
      *
      * @return list<array{0: int, 1: int}>
      */
-    private function children(string $raw, string $boundary, int $from, int $end): array
+    private function children(string $raw, string $boundary, int $from, int $end, int &$budget): array
     {
         if (preg_match(self::BOUNDARY, $boundary) !== 1) {
             throw new RawMimeRejected(RawMimeRejection::Unparsable);
@@ -263,6 +309,9 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
                 return $children; // the close delimiter: the rest is the epilogue
             }
             if (strspn($raw, " \t", $after, $lineEnd - $after) !== $lineEnd - $after) {
+                if (--$budget < 0) {
+                    throw new RawMimeRejected(RawMimeRejection::TooManyParts);
+                }
                 $position = $hit + 1; // `--boundaryXYZ` is not this delimiter
 
                 continue;
@@ -310,8 +359,9 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
     }
 
     /**
-     * Offset of `$needle` between `$from` and `$end` (the whole needle before `$end`), searched in bounded windows when
-     * `$end` is not the end of the message.
+     * Offset of `$needle` between `$from` and `$end` (the whole needle before `$end`). When `$end` is not the end of
+     * the message, the search runs in windows that start small and double (a search copies about twice the distance to
+     * its hit, never a fixed large window) and never reads past `$end`.
      */
     private function find(string $raw, string $needle, int $from, int $end): int|false
     {
@@ -319,8 +369,9 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
         if ($end === strlen($raw)) {
             return $from + $length <= $end ? strpos($raw, $needle, $from) : false;
         }
+        $window = self::FIRST_WINDOW;
         while ($from + $length <= $end) {
-            $span = min(self::WINDOW, $end - $from);
+            $span = min($window, $end - $from);
             $hit  = strpos(substr($raw, $from, $span), $needle);
             if ($hit !== false) {
                 return $from + $hit;
@@ -329,6 +380,7 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
                 return false;
             }
             $from += $span - $length + 1;
+            $window = min($window * 2, self::WINDOW);
         }
 
         return false;
@@ -336,7 +388,10 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
 
     /**
      * Unfolded name / value pairs of a header block, in order (an mbox `From ` line and lines that are no field are
-     * skipped).
+     * skipped). Spaces before the colon (RFC 5322 obsolete syntax) are accepted, so `From :` is a From field too. A
+     * bare CR or a NUL in a value becomes a space. Values are cut at `max_header_value_bytes`, except
+     * `Authentication-Results`, kept whole up to {@see AuthenticationResults::MAX_HEADER} (a longer one is cut one byte
+     * past it, so it is not believed).
      *
      * @return list<array{0: string, 1: string}>
      */
@@ -355,14 +410,35 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
             if ($colon === false || $colon === 0) {
                 continue;
             }
-            $name = substr($line, 0, $colon);
+            $name = rtrim(substr($line, 0, $colon), " \t");
             if (preg_match('/^[!-9;-~]{1,76}$/D', $name) !== 1) {
                 continue;
             }
-            $headers[] = [$name, substr(trim(substr($line, $colon + 1)), 0, $this->limits->maxHeaderValueBytes)];
+            $max       = strcasecmp($name, 'authentication-results') === 0 ? max($this->limits->maxHeaderValueBytes, AuthenticationResults::MAX_HEADER + 1) : $this->limits->maxHeaderValueBytes;
+            $headers[] = [$name, substr(trim(str_replace(["\r", "\0"], ' ', substr($line, $colon + 1))), 0, $max)];
         }
 
         return $headers;
+    }
+
+    /**
+     * The value of a field an entity may have once; more than one refuses the message.
+     *
+     * @param list<array{0: string, 1: string}> $headers
+     */
+    private function single(array $headers, string $name): ?string
+    {
+        $found = null;
+        foreach ($headers as [$header, $value]) {
+            if (strtolower($header) === $name) {
+                if ($found !== null) {
+                    throw new RawMimeRejected(RawMimeRejection::Ambiguous);
+                }
+                $found = $value;
+            }
+        }
+
+        return $found;
     }
 
     /**
@@ -492,24 +568,19 @@ final readonly class RawMimeReader implements RawMimeReaderInterface
     }
 
     /**
-     * Bytes in a declared charset as valid UTF-8 (unknown charsets and invalid bytes are scrubbed).
+     * Bytes in a declared charset as valid UTF-8: a charset of {@see self::CHARSETS} that this mbstring knows is
+     * converted; any other (UTF-8, ASCII, unknown, a pseudo-encoding) is read as UTF-8; invalid bytes are scrubbed.
      */
     private static function utf8(string $bytes, string $charset): string
     {
         if ($bytes === '') {
             return '';
         }
-        $charset = strtolower(trim($charset, " \t\"'"));
-        if (in_array($charset, ['', 'utf-8', 'utf8', 'us-ascii', 'ascii'], true)) {
+        $encoding = self::CHARSETS[strtolower(trim($charset, " \t\"'"))] ?? null;
+        if ($encoding === null || !in_array($encoding, mb_list_encodings(), true)) {
             return mb_scrub($bytes, 'UTF-8');
         }
 
-        try {
-            $converted = mb_convert_encoding($bytes, 'UTF-8', $charset);
-        } catch (ValueError) {
-            $converted = function_exists('iconv') ? @iconv($charset, 'UTF-8//IGNORE', $bytes) : false;
-        }
-
-        return mb_scrub($converted === false ? $bytes : $converted, 'UTF-8');
+        return mb_scrub(mb_convert_encoding($bytes, 'UTF-8', $encoding), 'UTF-8');
     }
 }

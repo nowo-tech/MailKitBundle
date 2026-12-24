@@ -33,6 +33,15 @@ final class MailboxParserTest extends TestCase
         self::assertSame('', MailboxParser::single('(unbalanced a@example.com'));
         self::assertSame('', MailboxParser::single('closing) a@example.com'));
         self::assertSame('', MailboxParser::single('not an address'));
+        self::assertSame('', MailboxParser::single("a\0b@evil.test"), 'control bytes in the local part');
+        self::assertSame('', MailboxParser::single("<a\x01@bank.com>"));
+        self::assertSame('', MailboxParser::single("a\x7F@bank.com"));
+        self::assertSame('', MailboxParser::single('a@bank..com'), 'an empty label');
+        self::assertSame('', MailboxParser::single('a@.bank.com'));
+        self::assertSame('', MailboxParser::single('<a@bank.com.>'));
+        self::assertSame('', MailboxParser::single('a@-bank.com'));
+        self::assertSame('', MailboxParser::single('a@' . str_repeat('a', 64) . '.com'), 'a label over 63 characters');
+        self::assertSame('a.b@mail-1.example.com', MailboxParser::single('a.b@Mail-1.Example.com'));
         self::assertSame('', MailboxParser::single('  '));
         self::assertSame('', MailboxParser::single(str_repeat('a', MailboxParser::MAX_VALUE + 1)));
     }

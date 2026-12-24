@@ -123,9 +123,15 @@ No schema change, no new dependency and nothing to configure: everything is addi
 
 - **New config key** `nowo_mail_kit.inbound_mime.limits` (defaults as above: 30 MB raw, 100 parts, depth 10, 256 KB
   and 500 fields per header block, 15 MB per file, 1 MB of text). Unknown keys are still refused.
-- **IMAP mailboxes** behave as in 2.13.0. 2.14.0 adds a test suite against a real server (GreenMail) and documents the
-  two-poller guarantee ([USAGE](USAGE.md#two-pollers-and-worker-mode-2140)); no code path of the gateway changed.
-- `InboundFileTypes::dangerous()` and `DANGEROUS_EXTENSIONS` are now a stable public contract.
+- **IMAP mailboxes** behave as in 2.13.0, except that the header size limit applies earlier: a message whose header
+  section is over `ImapMessageParser::MAX_MIME_HEADER_BYTES` (256 KB) keeps its first fields and is delivered like an
+  oversized one (`bounded` false, no raw source). 2.14.0 adds a test suite against a real server (GreenMail) and
+  documents the two-poller guarantee ([USAGE](USAGE.md#two-pollers-and-worker-mode-2140)).
+- `InboundFileTypes::dangerous()` and `DANGEROUS_EXTENSIONS` are now a stable public contract; `extension()` ignores
+  trailing dots, white space and invisible characters.
+- `AuthenticationResults::fromTrusted()` / `fromPassingDomains()` / `domainsAligned()` (new in 2.14.0) align strictly
+  unless you pass an `OrganizationalDomainInterface`; Beacon's `InboundAuthenticationPolicy::aligned()` was relaxed
+  (subdomains): give the port if you relied on that.
 
 ## To 2.13.0
 

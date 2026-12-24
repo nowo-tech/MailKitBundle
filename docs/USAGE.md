@@ -1966,10 +1966,16 @@ if ($from === '' || $verdict === SenderVerdict::Fail) {
   From fields, unbalanced quotes or comments give `''`. `recipients()` / `recipient()` keep the local part as written
   (a `reply+<token>` address may carry a case-sensitive token) and lower-case the domain.
 - `fromTrusted()` reads the **topmost** header only (the receiving server prepends its own) and only when its
-  authserv-id is in your list. There is no built-in trusted id: an empty list gives `None`. `dmarc=pass` counts only
-  when its `header.from` is the From domain; without DMARC, an SPF or DKIM pass for an aligned domain (relaxed
-  alignment) passes and a pass for other domains only fails. Provider verdict fields (SES `dmarcVerdict`, Mailgun,
-  SendGrid) go through `fromPassingDomains()`.
+  authserv-id is in your list. There is no built-in trusted id: an empty list gives `None`. The value is tokenised per
+  RFC 8601 (a `;` inside a quoted string or a comment splits nothing); a second `dmarc` or `spf` result, or two
+  different `dkim` results for one domain, gives `None`. `dmarc=pass` counts only with a `header.from` equal to the
+  From domain; without DMARC, an SPF (`smtp.mailfrom` / `smtp.helo`) or DKIM (`header.d`, else the domain of
+  `header.i`, as Gmail writes it) pass for an aligned domain passes and a pass for other domains only fails. Provider
+  verdict fields (SES `dmarcVerdict`, Mailgun, SendGrid) go through `fromPassingDomains()`.
+- Alignment is **strict** by default (the same domain): MailKit ships no Public Suffix List, and "one a subdomain of
+  the other" would align `attacker.eu.org` with `eu.org`. For relaxed alignment (`bounce.example.com` for
+  `example.com`), pass an `OrganizationalDomainInterface` (last argument of `fromTrusted()`, `fromPassingDomains()`
+  and `domainsAligned()`) backed by a maintained list, for example `jeremykendall/php-domain-parser`.
 - A verdict is a spam / spoofing signal for a policy decision: never a user authentication.
 - IMAP mailboxes: the gateway drops `Authentication-Results` from the **normalised** message (`SyncedMessage::$authentication`
   is always empty), but `$rawMime` keeps every header. Trust an authserv-id there only if your mail server writes it
@@ -1998,11 +2004,14 @@ Reasons: `auto_submitted` (RFC 3834), `auto_reply_header`, `bulk_precedence`, `l
 
 ### Files
 
-`RawMimeMessage::$files` lists every non-body leaf: `name` (decoded, at most 255 characters, `attachment` when none),
-`declaredType`, `bytes`, `inline` (`Content-Disposition: inline` or a `Content-ID`), `contentId` (without angle
-brackets) and `oversized` (over `max_file_bytes`: not decoded, no bytes; refuse it by size). Everything is sender data:
-refuse `InboundFileTypes::dangerous(InboundFileTypes::extension($file->name))`, sniff the bytes before trusting the
-type, and serve stored files as attachments with `X-Content-Type-Options: nosniff`.
+`RawMimeMessage::$files` lists every non-body leaf: `name` (decoded, then `AttachmentFilename::neutralise()`d: no
+directory part, no control or bidi characters, no leading dots, no trailing dots or spaces, at most 200 characters,
+`attachment` when none), `declaredType`, `bytes`, `inline` (`Content-Disposition: inline` or a valid `Content-ID`),
+`contentId` (without angle brackets; null unless it has RFC 2392 characters only) and `oversized` (over
+`max_file_bytes`: not decoded, no bytes; refuse it by size). Everything is sender data: refuse
+`InboundFileTypes::dangerous(InboundFileTypes::extension($file->name))`, sniff the bytes before trusting the type, and
+serve stored files as attachments with `X-Content-Type-Options: nosniff`. The name is a display label and a download
+name, **never a path**: store a file under your own id.
 
 ## Stored e-mail templates (2.7.0)
 

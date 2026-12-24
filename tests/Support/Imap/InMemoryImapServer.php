@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Tests\Support\Imap;
 
+use Closure;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use Nowo\MailKitBundle\Mailbox\Imap\Client\ImapConnectionInterface;
@@ -51,6 +52,9 @@ final class InMemoryImapServer implements ImapConnectorInterface
 
     /** Connections opened and not closed yet. */
     public int $open = 0;
+
+    /** @var (Closure(string, string): void)|null called before every command (operation, detail): a race hook */
+    public ?Closure $onStep = null;
 
     /** False: the server answers MOVE with NO (the client falls back to COPY + `\Deleted` + UID EXPUNGE). */
     public bool $supportsMove = true;
@@ -161,6 +165,9 @@ final class InMemoryImapServer implements ImapConnectorInterface
      */
     public function step(string $operation, string $detail = ''): void
     {
+        if ($this->onStep instanceof Closure) {
+            ($this->onStep)($operation, $detail);
+        }
         $this->log[] = $operation . ($detail !== '' ? ' ' . $detail : '');
         if (isset($this->failures[$operation])) {
             $kind = $this->failures[$operation];

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Graph\Inbound;
 
+use Nowo\MailKitBundle\Mailbox\Mime\RawMimeFile;
+
 use function in_array;
 use function strrpos;
 use function strtolower;
@@ -13,6 +15,10 @@ use function substr;
  * File-type rules of inbound attachments (1.9, audit NQ-L3): extensions that are refused whatever the bytes look
  * like (active content and executables a browser or desktop could run), and the extensions that match a detected
  * content type. A name whose extension disagrees with the detected type gets a safe name with the canonical extension.
+ *
+ * Public contract (2.14.0): {@see self::dangerous()} and {@see self::DANGEROUS_EXTENSIONS} are used by hosts for
+ * files from any inbound source (e.g. {@see RawMimeFile}); the list only grows within
+ * a major.
  */
 final class InboundFileTypes
 {

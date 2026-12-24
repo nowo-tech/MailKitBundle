@@ -9,7 +9,7 @@ COMPOSE_BIN := $(shell $(DOCKER_BIN) compose version >/dev/null 2>&1 && echo "$(
 COMPOSE     := $(COMPOSE_BIN) -f $(COMPOSE_FILE)
 SERVICE_PHP := php
 
-.PHONY: help up down down-dev build shell install ensure-up test test-coverage test-coverage-100 coverage-check validate-phpdoc test-e2e demo-screenshots coverage-php-percent cs-check cs-fix qa clean release-check release-check-demos demo-smoke composer-sync rector rector-dry phpstan igor update validate assets setup-hooks check-no-cursor-coauthor check-open-prs check-no-raw-html-form check-twig-extra validate-translations test-with-db test-coverage-with-db db-up strip-cursor-coauthor-from-history
+.PHONY: help up down down-dev build shell install ensure-up test test-coverage test-coverage-100 coverage-check validate-phpdoc test-e2e demo-screenshots coverage-php-percent cs-check cs-fix qa clean release-check release-check-demos demo-smoke composer-sync rector rector-dry phpstan igor update validate assets setup-hooks check-no-cursor-coauthor check-open-prs check-no-raw-html-form check-twig-extra validate-translations test-with-db test-coverage-with-db db-up imap-tls imap-up test-imap strip-cursor-coauthor-from-history
 
 help:
 	@echo "Mail Kit Bundle - Development Commands"
@@ -42,6 +42,7 @@ help:
 	@echo "  validate-translations  YAML syntax + key parity of the 7 locales (REQ-MAKE-004 / REQ-I18N-002)"
 	@echo "  test-with-db           Integration suite on SQLite + log tests on the root-compose MySQL 8.4 (db profile; REQ-TEST-005)"
 	@echo "  test-coverage-with-db  Log tests on the root-compose MySQL 8.4 with text coverage (REQ-TEST-005)"
+	@echo "  test-imap              IMAP gateway against GreenMail with a throw-away test CA (imap profile, 2.14.0)"
 	@echo "  check-open-prs Fail if unresolved open GitHub PRs remain (REQ-REL-003)"
 	@echo "  demo-smoke    REQ-TEST-011: boot demo + HTTP 200 (make -C demo demo-smoke)"
 	@echo "  composer-sync Validate composer.json and align composer.lock (no install)"
@@ -68,11 +69,11 @@ up:
 	@echo "✅ Container ready!"
 
 down:
-	$(COMPOSE) --profile db down
+	$(COMPOSE) --profile db --profile imap down
 
 # Stop containers without removing volumes (REQ-MAKE-007)
 down-dev:
-	$(COMPOSE) --profile db down --remove-orphans
+	$(COMPOSE) --profile db --profile imap down --remove-orphans
 
 shell:
 	$(COMPOSE) exec $(SERVICE_PHP) sh
@@ -176,6 +177,18 @@ MAIL_KIT_TEST_DATABASE_URL ?= mysql://root:ci-throwaway@db:3306/mailkit?serverVe
 
 db-up:
 	$(COMPOSE) --profile db up -d --wait db
+
+# 2.14.0: throw-away TLS material (test CA + server certificate) for GreenMail, regenerated on every run.
+imap-tls: ensure-up
+	$(COMPOSE) exec -T $(SERVICE_PHP) php tests/Support/Imap/greenmail/make-tls.php var/imap-tls
+
+imap-up: imap-tls
+	$(COMPOSE) --profile imap up -d --force-recreate imap
+	@for i in $$(seq 1 30); do $(COMPOSE) exec -T $(SERVICE_PHP) php -r 'exit(@fsockopen("imap.test", 3993) ? 0 : 1);' && exit 0; sleep 1; done; echo "GreenMail did not start"; exit 1
+
+# The IMAP gateway against a real server (GreenMail): TLS verified with the test CA, STARTTLS, XOAUTH2, probe, sweep.
+test-imap: imap-up
+	$(COMPOSE) exec -T -e MAIL_KIT_TEST_IMAP_HOST=imap.test $(SERVICE_PHP) php -d openssl.cafile=/app/var/imap-tls/ca.pem vendor/bin/phpunit --no-coverage --fail-on-skipped --group imap
 
 test-with-db: ensure-up db-up
 	$(COMPOSE) exec -T $(SERVICE_PHP) vendor/bin/phpunit --testsuite Integration

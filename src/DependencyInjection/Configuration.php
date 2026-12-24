@@ -270,6 +270,7 @@ final class Configuration implements ConfigurationInterface
                 ->append($this->mailboxesNode())
                 ->append($this->templatesNode())
                 ->append($this->trackingNode())
+                ->append($this->inboundMimeNode())
                 ->arrayNode('doctrine')
                     ->addDefaultsIfNotSet()
                     ->children()
@@ -435,6 +436,35 @@ final class Configuration implements ConfigurationInterface
             ->end();
 
         return $treeBuilder;
+    }
+
+    /**
+     * 2.14.0 (MK-RAW-MIME): bounds of the raw-MIME reader service (`Mailbox\Mime\RawMimeReaderInterface`).
+     */
+    private function inboundMimeNode(): ArrayNodeDefinition
+    {
+        /** @var ArrayNodeDefinition $node */
+        $node = (new TreeBuilder('inbound_mime'))->getRootNode();
+        $node
+            ->info('2.14.0: the bounded raw-MIME reader (Mailbox\\Mime\\RawMimeReaderInterface, public service) for raw messages from inbound webhooks or IMAP (SyncedMessage::$rawMime). Pure PHP, always registered, stateless.')
+            ->addDefaultsIfNotSet()
+            ->children()
+                ->arrayNode('limits')
+                    ->info('Enforced while the message is read. A larger message, more parts, deeper nesting or a larger header block refuses the message (RawMimeRejected with a reason); a larger file comes out oversized without bytes; longer bodies are cut.')
+                    ->addDefaultsIfNotSet()
+                    ->children()
+                        ->integerNode('max_raw_bytes')->info('Largest raw message (checked first).')->defaultValue(31_457_280)->min(1024)->max(209_715_200)->end()
+                        ->integerNode('max_parts')->info('Most MIME entities, multiparts included.')->defaultValue(100)->min(1)->max(10_000)->end()
+                        ->integerNode('max_depth')->info('Deepest multipart nesting (the top level is 1).')->defaultValue(10)->min(1)->max(50)->end()
+                        ->integerNode('max_header_bytes')->info('Largest header block (top level or of one part).')->defaultValue(262_144)->min(1024)->max(4_194_304)->end()
+                        ->integerNode('max_headers')->info('Most fields in one header block.')->defaultValue(500)->min(10)->max(10_000)->end()
+                        ->integerNode('max_file_bytes')->info('Largest decoded file; larger files are not decoded (oversized).')->defaultValue(15_728_640)->min(1)->max(209_715_200)->end()
+                        ->integerNode('max_text_bytes')->info('Text and HTML body kept, each in all; longer bodies are cut.')->defaultValue(1_048_576)->min(1024)->max(52_428_800)->end()
+                    ->end()
+                ->end()
+            ->end();
+
+        return $node;
     }
 
     /**

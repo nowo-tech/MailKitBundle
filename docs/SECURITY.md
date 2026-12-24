@@ -14,6 +14,7 @@ Bundle-specific security analysis. The short GitHub reporting policy lives in [`
 - [Delegated mailboxes (2.5.0)](#delegated-mailboxes-250)
   - [HTTP clients that retry (2.5.0, audits ZBU / ZBU-v)](#http-clients-that-retry-250-audits-zbu--zbu-v)
 - [IMAP mailboxes (2.12.0)](#imap-mailboxes-2120)
+- [Raw inbound MIME (2.14.0)](#raw-inbound-mime-2140)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Logging](#logging)
 - [Resource limits and timeouts](#resource-limits-and-timeouts)
@@ -397,6 +398,39 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   holds every address and the whole body).
 - Read-only by design: MailKit never sends through IMAP, never deletes a message (the fallback without MOVE expunges
   only the UID it copied) and never reads with a flag change (`EXAMINE`).
+- **Verified against a real server** (2.14.0, `make test-imap`, GreenMail with a throw-away test CA): the handshake
+  fails with `certificate verify failed` for an unknown CA and for a certificate that does not name the host, implicit
+  TLS never falls back to plain text on a plain port, STARTTLS upgrades before the login, a wrong password or token is
+  `auth_failed`, and no log record holds the password, the token or a body.
+- **Two pollers** (2.14.0, `ImapPollerRaceTest` on MySQL / MariaDB / PostgreSQL): the folder lease (conditional
+  `UPDATE`) and the cursor compare-and-set keep a second poller from listing the same UIDs; a fetch delivered twice
+  moves the message once.
+
+## Raw inbound MIME (2.14.0)
+
+`Mailbox\Mime\RawMimeReader` reads untrusted raw messages (any sender can write any byte of them).
+
+- **Bounded while reading** (`inbound_mime.limits`): the raw size before anything else; parts and nesting counted as
+  the delimiters are found, by a scan of offsets in the one message string (no piece list, no tree: a million
+  boundaries stop at the limit in linear time and constant extra memory); each header block in bytes and in fields;
+  searches inside a nested part stop at the end of that part (1 MB windows), so nesting multiplies the scan by the depth
+  at most. Structured headers are split by a linear scanner (no backtracking regular expression), at most 64
+  parameters, values cut at 8 KB. Each limit has its own `RawMimeRejection`; the exception carries the reason only.
+- **No decompression bomb**: base64 and quoted-printable only shrink; a file's decoded size is estimated from its
+  encoded size **before** decoding and an oversized file is never decoded; archives and `message/rfc822` parts are
+  opaque files. Peak memory is about three times the raw size.
+- **Headers stay as written**: RFC 2047 words are decoded only by `decoded()` / `decodeWords()` (display text, control
+  and format characters replaced), never before an address is parsed, so an encoded `<` or `,` cannot forge a mailbox.
+- **From spoofing**: `MailboxParser` removes quoted display names and comments before it reads the angle-addr; several
+  mailboxes, several From fields or unbalanced quoting give no sender.
+- **Forged verdicts**: `AuthenticationResults::fromTrusted()` believes only the topmost header, only from an
+  authserv-id you list (none built in), DMARC only for the From domain, SPF / DKIM only when aligned. Make sure your
+  receiving server strips incoming `Authentication-Results` with its own authserv-id; otherwise list nothing.
+- **Mail loops**: `LoopDetector` recognises auto-replies, bulk / list mail, bounces and your own notifications (marker
+  header, Message-ID and reply domain): never answer them.
+- **HTML and files are untrusted**: sanitise `html` (`MailHtmlSanitizer`) before display, refuse
+  `InboundFileTypes::dangerous()` extensions, sniff the bytes, serve files as attachments with `nosniff`.
+- Stateless (FrankenPHP worker-safe): no property is written after construction.
 
 ## Stored e-mail templates (2.7.0)
 

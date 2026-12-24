@@ -1,0 +1,50 @@
+Return-Path: <alice@example.com>
+Authentication-Results: mx.provider.test; spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com; dmarc=pass (p=reject) header.from=example.com
+Authentication-Results: forged.test; dmarc=fail header.from=example.com
+From: =?UTF-8?B?QWxpY2Ugw4FsdmFyZXo=?= <Alice@Example.com>
+To: "Beacon" <reply+tok.en-1@reply.beacon.test>
+Cc: bob@example.com, "Carol, C." <carol@example.com>
+Subject: =?ISO-8859-1?Q?Re:_Caf=E9_crash?=
+Message-ID: <m1@example.com>
+In-Reply-To: <beacon.issue.abc@reply.beacon.test>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="outer"
+
+preamble
+--outer
+Content-Type: multipart/related; boundary="rel"
+
+--rel
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=ISO-8859-1
+Content-Transfer-Encoding: quoted-printable
+
+Caf=E9 is fixed.
+See the screenshot.
+
+--alt
+Content-Type: text/html; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+<html><body><p>Café is <b>fixed</b>.</p><script>alert(1)</script><img src="cid:shot1@example.com" alt="shot"><img src="https://tracker.test/p.gif"></body></html>
+--alt--
+
+--rel
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-ID: <shot1@example.com>
+Content-Disposition: inline
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAIB4rGjpwAAAABJRU5ErkJggg==
+--rel--
+
+--outer
+Content-Type: application/pdf; name="ignored.pdf"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename*=UTF-8''r%C3%A9sum%C3%A9.pdf
+
+JVBERi0xLjQKMSAwIG9iajw8Pj5lbmRvYmoKdHJhaWxlcjw8Pj4KJSVFT0YK
+--outer--
+epilogue

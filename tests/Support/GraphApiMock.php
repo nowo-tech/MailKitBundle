@@ -63,6 +63,13 @@ final class GraphApiMock
     /** @var (Closure(string, string, array<string, string>, string): ?MockResponse)|null */
     public ?Closure $override = null;
 
+    /**
+     * 2.15.0: `GET /domains` entries per tenant (absent tenant: 403, Domain.Read.All not granted).
+     *
+     * @var array<string, list<mixed>>
+     */
+    public array $tenantDomains = [];
+
     /** @var list<bool|null> isDraft answers consumed one per read before falling back to */
     public array $draftStates = [];
 
@@ -224,6 +231,17 @@ final class GraphApiMock
             }
 
             return self::json(['error' => ['code' => 'NotSupported']], 400);
+        }
+
+        if (str_starts_with($url, 'https://graph.microsoft.com/v1.0/domains?')) {
+            $token = (string) preg_replace('/^Bearer /', '', $headers['authorization'] ?? '');
+            if (!isset($this->tokens[$token])) {
+                return self::json(['error' => ['code' => 'InvalidAuthenticationToken']], 401);
+            }
+
+            return isset($this->tenantDomains[$this->tokens[$token]])
+                ? self::json(['value' => $this->tenantDomains[$this->tokens[$token]]])
+                : self::json(['error' => ['code' => 'Authorization_RequestDenied']], 403);
         }
 
         if (preg_match('#^https://graph\.microsoft\.com/v1\.0/users/([^/]+)(/.*)?$#', $url, $m) !== 1) {

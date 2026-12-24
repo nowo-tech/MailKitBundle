@@ -28,6 +28,7 @@ use Nowo\MailKitBundle\Mailbox\Imap\ImapHostGuard;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapMailboxGateway;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapMessageParser;
 use Nowo\MailKitBundle\Mailbox\Imap\ImapProbeResult;
+use Nowo\MailKitBundle\Mailbox\Value\BoundReason;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
@@ -253,6 +254,7 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertNull($synced->html);
         self::assertSame('See you', $synced->text);
         self::assertSame('msgid:p1@example.org', $synced->threadKey->value);
+        self::assertNull($synced->boundReason, '2.15.0: read whole');
     }
 
     public function testAMessageOverTheCapIsNeverDownloaded(): void
@@ -271,12 +273,14 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertTrue($synced->oversized);
         self::assertNull($synced->rawMime);
         self::assertSame('', $synced->text);
+        self::assertSame(BoundReason::SizeTooLarge, $synced->boundReason);
 
         // A header section over the bound is not parsed either.
         $huge    = $this->server->deliver('INBOX', ImapMessages::text('Huge', 'x', 'a@example.org', 'h@example.org', ['X-Pad' => str_repeat('p', ImapMailboxGateway::MAX_HEADER_BYTES)]));
         $fetched = $gateway->fetch($this->session(), FolderRef::inbox(), ImapMailboxGateway::messageId(1, $huge));
         self::assertNull($fetched?->envelope->from);
         self::assertSame('', $fetched?->envelope->subject);
+        self::assertSame(BoundReason::SizeTooLarge, $gateway->normalize($this->session(), $fetched, [], MessageOrigin::Sync)->boundReason);
     }
 
     public function testAHeaderSectionOverTheParserBoundIsDeliveredLikeAnOversizedMessage(): void
@@ -288,7 +292,9 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertTrue($fetched->oversized);
         self::assertSame('Padded', $fetched->envelope->subject);
         self::assertSame([], $this->gateway->attachments($this->session(), $fetched));
-        self::assertNull($this->gateway->normalize($this->session(), $fetched, [], MessageOrigin::Sync)->rawMime);
+        $synced = $this->gateway->normalize($this->session(), $fetched, [], MessageOrigin::Sync);
+        self::assertNull($synced->rawMime);
+        self::assertSame(BoundReason::HeadersTooLarge, $synced->boundReason);
     }
 
     public function testAnUnderReportedSizeKeepsOnlyTheHeaders(): void
@@ -302,6 +308,7 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertTrue($fetched->oversized);
         self::assertSame('Liar', $fetched->envelope->subject);
         self::assertGreaterThan(300, $fetched->data['size']);
+        self::assertSame(BoundReason::SizeTooLarge, $fetched->data['boundReason']);
     }
 
     public function testAGoneOrStaleMessageIsNull(): void
@@ -400,6 +407,7 @@ final class ImapMailboxGatewayTest extends TestCase
         self::assertNull($synced->rawMime);
         self::assertTrue($synced->oversized);
         self::assertSame([], $synced->attachments);
+        self::assertSame(BoundReason::PartHeadersTooLarge, $synced->boundReason, 'crafted: 5000 part header lines');
 
         try {
             $this->gateway->open($this->session(), $id, new ProviderAttachmentId($id->value . '-0'), 1000);

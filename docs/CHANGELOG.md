@@ -52,6 +52,37 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Internal-sender verdict for Graph inbound mail** (opt-in, Beacon spec 294, [spec 010](../specs/010-internal-sender-verdict/spec.md)):
+  `GraphInboundMessage::$internalSender` (`InternalSenderResult`: `InternalSenderVerdict` `internal` / `none` and an
+  `InternalSenderReason` with 15 stable codes) answers "did Exchange Online of this mailbox's tenant authenticate the
+  message as internal (`AuthAs: Internal`, `Originating`), with a From — and a different Sender — domain that is exactly
+  one of the tenant's verified e-mail domains?". Computed only by `GraphInboundProcessor` from its own Graph read, by a
+  private `InternalSenderEvaluator` (15-row decision table, first match wins: delivery evidence `isDraft` / `sentDateTime` / `receivedDateTime` / `internetMessageId` → `not_delivered`, resubmission headers or a DMARC / compauth failure → `resubmitted`, then the stamps and domains); never a DMARC pass, never a user
+  authentication. Subdomains, parents and look-alikes never match; `X-MS-Exchange-CrossTenant-*`,
+  `Authentication-Results-Original` and `X-EOPTenantAttributedMessage` are never read; the AuthSource suffix is a
+  sanity check only. Accepted domains through the port `Graph\Inbound\Domain\AcceptedDomainsProviderInterface`
+  (default `GraphAcceptedDomainsProvider`: `GET /domains`, permission `Domain.Read.All`), always behind
+  `CachedAcceptedDomainsProvider` (per tenant, TTL checked against the clock, fail closed with a backoff, no
+  stale-if-error, shared across pods). `InboundSenderPolicy::accepts()` combines it with the DMARC verdict (internal
+  never rescues a fail). Config `graph.inbound.internal_sender.*`, off by default: no Graph call, verdict
+  `none` / `disabled`. Live probes P-1, P-2 and P-4 are asserted as sanitised fixtures; P-3 was waived (residual risk,
+  [SECURITY](SECURITY.md#internal-sender-verdict-2150)).
+- `SyncedMessage::$boundReason` (`Mailbox\Value\BoundReason`): why an IMAP message arrived bounded — one case per limit
+  the IMAP sync enforces (`size_too_large`, `headers_too_large`, `header_field_too_large`, `too_many_addresses`,
+  `part_headers_too_large`, `too_many_parts`, `too_deep`, `nesting_too_large`, `parse_too_large`, `parse_timeout`,
+  `parse_memory`, `parse_crashed`); null when the message was read whole.
+
+### Documentation
+
+- Internal-sender trust boundary: mailbox writers (delegates, apps with `Mail.ReadWrite`, `.eml` imports) can create
+  items that pass; enable the feature only on mailboxes without delegates or third-party write apps, `Mail.Read` is
+  enough for inbound-only profiles (SECURITY exclusion (e)). Send on Behalf: credit the Sender.
+
+- `requireDmarc: true` fully closes injected `dmarc=pass` clauses only with receivers that always write their own DMARC
+  clause, as Exchange Online does (SECURITY, USAGE).
+
 ## [2.14.0] - 2026-12-24
 
 ### Added

@@ -70,6 +70,36 @@ final class GraphConfigurationTest extends TestCase
         self::assertSame([], $inbound['webhook']['allowed_ips']);
     }
 
+    public function testInternalSenderDefaults(): void
+    {
+        $inbound = $this->process([])['inbound'];
+        self::assertIsArray($inbound);
+        self::assertSame([
+            'enabled'                   => false,
+            'accepted_domains_provider' => null,
+            'cache_pool'                => 'cache.app',
+            'cache_ttl'                 => 3600,
+            'failure_backoff'           => 60,
+            'require_originating'       => true,
+            'auth_source_suffixes'      => ['.prod.outlook.com'],
+            'auth_mechanisms'           => [],
+            'require_email_service'     => true,
+            'max_domains'               => 1000,
+        ], $inbound['internal_sender']);
+
+        $custom = $this->process(['enabled' => true, 'mailbox_provider' => 'App\\Mail\\Mailboxes', 'inbound' => ['enabled' => true, 'handler' => 'App\\Inbound', 'internal_sender' => [
+            'enabled'              => true,
+            'cache_ttl'            => 300,
+            'failure_backoff'      => 900,
+            'auth_source_suffixes' => [' .PROD.Outlook.com ', '.mail.example.us'],
+            'auth_mechanisms'      => ['0A', '04'],
+        ]]])['inbound'];
+        self::assertIsArray($custom);
+        self::assertTrue($custom['internal_sender']['enabled']);
+        self::assertSame(['.prod.outlook.com', '.mail.example.us'], $custom['internal_sender']['auth_source_suffixes']);
+        self::assertSame(['0a', '04'], $custom['internal_sender']['auth_mechanisms']);
+    }
+
     public function testIpRanges(): void
     {
         foreach (['203.0.113.7', '203.0.113.0/24', '0.0.0.0/0', '2001:db8::/32', '2001:db8::1', '::/0'] as $range) {
@@ -121,6 +151,17 @@ final class GraphConfigurationTest extends TestCase
         yield 'retention shorter than the sweep window' => [['inbound' => ['retention_days' => 2, 'sweep' => ['initial_window' => 'P2DT1H']]], 'retention_days must exceed'];
         yield 'allowed ip' => [['inbound' => ['webhook' => ['allowed_ips' => ['203.0.113.0/33']]]], 'allowed_ips must contain IP addresses or CIDR ranges'];
         yield 'allowed ip name' => [['inbound' => ['webhook' => ['allowed_ips' => ['graph.microsoft.com']]]], 'allowed_ips must contain'];
+        yield 'internal sender without inbound' => [['inbound' => ['internal_sender' => ['enabled' => true]]], 'internal_sender.enabled needs nowo_mail_kit.graph.inbound.enabled: true'];
+        yield 'internal sender empty suffixes' => [['inbound' => ['internal_sender' => ['auth_source_suffixes' => []]]], 'auth_source_suffixes must list'];
+        yield 'internal sender suffix without dot' => [['inbound' => ['internal_sender' => ['auth_source_suffixes' => ['prod.outlook.com']]]], 'auth_source_suffixes must list'];
+        yield 'internal sender suffix not a host' => [['inbound' => ['internal_sender' => ['auth_source_suffixes' => ['.prod outlook']]]], 'auth_source_suffixes must list'];
+        yield 'internal sender mechanism' => [['inbound' => ['internal_sender' => ['auth_mechanisms' => ['004']]]], 'auth_mechanisms must contain'];
+        yield 'internal sender ttl low' => [['inbound' => ['internal_sender' => ['cache_ttl' => 299]]], 'cache_ttl'];
+        yield 'internal sender ttl high' => [['inbound' => ['internal_sender' => ['cache_ttl' => 86_401]]], 'cache_ttl'];
+        yield 'internal sender backoff low' => [['inbound' => ['internal_sender' => ['failure_backoff' => 9]]], 'failure_backoff'];
+        yield 'internal sender backoff high' => [['inbound' => ['internal_sender' => ['failure_backoff' => 901]]], 'failure_backoff'];
+        yield 'internal sender max domains' => [['inbound' => ['internal_sender' => ['max_domains' => 0]]], 'max_domains'];
+        yield 'internal sender pool' => [['inbound' => ['internal_sender' => ['cache_pool' => '']]], 'cache_pool'];
         yield 'lifetime' => [['inbound' => ['subscriptions' => ['lifetime_minutes' => 20_000]]], 'lifetime_minutes'];
     }
 

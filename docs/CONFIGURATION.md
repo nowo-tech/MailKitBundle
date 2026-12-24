@@ -14,6 +14,7 @@
 - [brand](#brand)
 - [graph](#graph)
   - [graph.inbound](#graphinbound)
+  - [graph.inbound.internal_sender (2.15.0)](#graphinboundinternal_sender-2150)
 - [mailboxes](#mailboxes)
   - [mailboxes.gmail (2.6.0, send-only)](#mailboxesgmail-260-send-only)
   - [mailboxes.imap (2.12.0, read-only)](#mailboxesimap-2120-read-only)
@@ -209,7 +210,7 @@ nowo_mail_kit:
         retry_after: 1                 # seconds, CONFLICT_001 answers only (0 … 3600)
 ```
 
-Unknown keys are rejected. Switches (`mailer.decorate`, `dsn.allow_private_hosts`, `dsn.allow_insecure_tls`, `resend.enabled`, `log.enabled`, `log.map_entities`, `log.store_bodies`, `personal_data.enabled`, `graph.enabled`, `graph.inbound.enabled`, `graph.inbound.allow_remote_images`, `tracking.enabled`, `tracking.skip_redacted`, `web_ui.enabled`, `web_ui.export.enabled`, `web_ui.export.include_bodies`, `security.allow_unauthenticated`) must be literal booleans: `%env(bool:…)%` placeholders are refused because they would read as `true` while the container is built.
+Unknown keys are rejected. Switches (`mailer.decorate`, `dsn.allow_private_hosts`, `dsn.allow_insecure_tls`, `resend.enabled`, `log.enabled`, `log.map_entities`, `log.store_bodies`, `personal_data.enabled`, `graph.enabled`, `graph.inbound.enabled`, `graph.inbound.allow_remote_images`, `graph.inbound.internal_sender.enabled` / `.require_originating` / `.require_email_service`, `tracking.enabled`, `tracking.skip_redacted`, `web_ui.enabled`, `web_ui.export.enabled`, `web_ui.export.include_bodies`, `security.allow_unauthenticated`) must be literal booleans: `%env(bool:…)%` placeholders are refused because they would read as `true` while the container is built.
 
 ## mailer
 
@@ -371,6 +372,25 @@ Since 1.9 (Beacon spec 229 block B). Opt-in; needs `graph.enabled`, symfony/mess
 | `limits.max_attachments` / `max_attachment_bytes` / `max_total_attachment_bytes` | `20` / `26214400` / `52428800` | Attachments beyond these are reported as rejected (`count`, `size`, `total_size`), not read. |
 | `limits.max_html_bytes` | `1048576` | HTML passed to the sanitizer (longer: cut). |
 | `limits.allowed_types` | PDF, PNG, JPEG, GIF, WebP, plain text, CSV, Word / Excel / PowerPoint (legacy and OOXML), OpenDocument | Content types accepted **as detected from the bytes** (finfo), `fnmatch` patterns, lower-cased; any other type is rejected (`type`). `application/zip` is **not** in the default (owner decision 2026-11-12): add it explicitly; archives and legacy Office files are not scanned inside. Independently, dangerous extensions (`InboundFileTypes::DANGEROUS_EXTENSIONS`: `html`, `svg`, `js`, `php*`, `exe`, `bat`, `ps1`, `lnk`, macro-enabled Office…) are always rejected (`extension`). |
+
+### graph.inbound.internal_sender (2.15.0)
+
+Opt-in internal-sender verdict of Graph inbound messages (`GraphInboundMessage::$internalSender`); needs
+`graph.inbound.enabled` and the application permission `Domain.Read.All`. Usage and decision table:
+[USAGE — Internal senders](USAGE.md#internal-senders-2150); trust analysis: [SECURITY](SECURITY.md#internal-sender-verdict-2150).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `false` | Off: no service, no Graph call, every message `none` / `disabled`. Literal boolean; needs `graph.inbound.enabled`. |
+| `accepted_domains_provider` | `null` | Service id of a `Graph\Inbound\Domain\AcceptedDomainsProviderInterface`; null = `GraphAcceptedDomainsProvider` (`GET /domains`). Always wrapped by the cache. |
+| `cache_pool` | `cache.app` | PSR-6 pool of the per-tenant lists. Use a dedicated pool shared by every pod: whoever can write it can add a domain. |
+| `cache_ttl` | `3600` | Seconds a list is used (300 – 86400), checked against the clock; never served stale. |
+| `failure_backoff` | `60` | Seconds without a new Graph refresh after a failure (10 – 900); verdicts stay `domains_unavailable`. |
+| `require_originating` | `true` | Also require `X-MS-Exchange-Organization-MessageDirectionality: Originating`. Literal boolean. |
+| `auth_source_suffixes` | `['.prod.outlook.com']` | `AuthSource` must end with one (leading dot required: a label boundary; at least one). A sanity check, not proof: external and cross-tenant mail has such an AuthSource too. |
+| `auth_mechanisms` | `[]` | Optional allow-list of `AuthMechanism` values (2 hex digits; `04` was seen on internal mail of Beacon's tenant); empty = any. |
+| `require_email_service` | `true` | Keep only domains whose `supportedServices` contains `Email`. Literal boolean. |
+| `max_domains` | `1000` | Most `/domains` entries read (1 – 10000); more = `too_many`, fail closed. |
 
 ## mailboxes
 

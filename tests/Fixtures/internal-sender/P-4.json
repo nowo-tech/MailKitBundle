@@ -1,0 +1,28 @@
+{
+    "probe": "P-4",
+    "description": "Message from another Microsoft 365 tenant: the top Authentication-Results passes for the sender domain; Authentication-Results-Original carries the sender tenant's dmarc=none (it looks like P-1 and is never read); Anonymous / Incoming; X-EOPTenantAttributedMessage names the receiving tenant (never read).",
+    "source": "Beacon tenant live probe, 2026-12-24; sanitised (addresses, tenant domains and tenant id replaced; server names and header shapes kept). Delivery properties (isDraft, internetMessageId, sentDateTime, receivedDateTime) added for the 2.15 delivery check (audit ZPQ-1); not part of the live capture",
+    "mailbox": "shared@contoso.example",
+    "accepted_domains": ["contoso.example"],
+    "message": {
+        "isDraft": false,
+        "internetMessageId": "<p-4-probe-20261224@fabrikam.example>",
+        "sentDateTime": "2026-12-24T09:41:30Z",
+        "receivedDateTime": "2026-12-24T09:41:36Z",
+        "from": {"emailAddress": {"name": "Carol", "address": "carol@fabrikam.example"}},
+        "sender": {"emailAddress": {"name": "Carol", "address": "carol@fabrikam.example"}},
+        "toRecipients": [{"emailAddress": {"name": "Bob", "address": "bob@contoso.example"}}],
+        "internetMessageHeaders": [
+            {"name": "Received", "value": "from the sender tenant's EOP outbound (fabrikam.example) by MA3PEPF00000407.eurprd04.prod.outlook.com"},
+            {"name": "Authentication-Results", "value": "spf=pass (sender IP is 198.51.100.20) smtp.mailfrom=fabrikam.example; dkim=pass (signature was verified) header.d=fabrikam.example;dmarc=pass action=none header.from=fabrikam.example;compauth=pass reason=100"},
+            {"name": "Authentication-Results-Original", "value": "dkim=none header.d=none; dmarc=none header.from=fabrikam.example;"},
+            {"name": "X-MS-Exchange-Organization-MessageDirectionality", "value": "Incoming"},
+            {"name": "X-MS-Exchange-Organization-AuthAs", "value": "Anonymous"},
+            {"name": "X-MS-Exchange-Organization-AuthSource", "value": "MA3PEPF00000407.eurprd04.prod.outlook.com"},
+            {"name": "X-EOPTenantAttributedMessage", "value": "00000000-0000-0000-0000-000000000000:0"},
+            {"name": "X-MS-Exchange-Transport-CrossTenantHeadersStripped", "value": "MA3PEPF00000407.eurprd04.prod.outlook.com"},
+            {"name": "X-MS-Exchange-Transport-CrossTenantHeadersPromoted", "value": "MA3PEPF00000407.eurprd04.prod.outlook.com"}
+        ]
+    },
+    "expected": {"verdict": "none", "reason": "stamp_not_internal", "dmarc": "pass"}
+}

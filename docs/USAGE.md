@@ -1181,6 +1181,7 @@ final class TaskMailInbound implements GraphInboundHandlerInterface
 | `html` | Sanitised (see below), or null for a text-only message. Still render it in a sandboxed / CSP-restricted view. |
 | `internetMessageId`, `inReplyTo`, `references`, `conversationId` | Threading ids (no angle brackets; References oldest first, newest 100). |
 | `authentication` | `AuthenticationResults` (`spf`, `dkim`, `dmarc`, `aligned()`) of the **first** `Authentication-Results` header, only for mail Exchange received from outside (`X-MS-Exchange-Organization-AuthAs: Anonymous`), else null verdicts. This assumes Exchange Online Protection strips `X-MS-Exchange-Organization-*` and its own `Authentication-Results` from incoming mail (header firewall); in hybrid / on-premises routing (mail entering through your own servers) the first header may be another hop's — treat verdicts as advisory there. A coarse spam signal for your quarantine rule — **not** a user authentication (neither is a plus-address tag: anyone can write to it). |
+| `internalSender` | 2.15.0: `InternalSenderResult` (`verdict` `internal` / `none`, `reason`) — see [Internal senders](#internal-senders-2150). `none` / `disabled` while the feature is off; `none` / `not_evaluated` on a message you build yourself. |
 | `oversized` | The message was over `limits.max_message_bytes`: subject, sender and ids only — no body, headers, threading headers, verdicts or attachments, and no To / Cc when even the envelope is over 256 KiB. Quarantine it or fetch it yourself. |
 | `forwarded` | Subject prefix (`Fwd:`, `RV:`, `WG:` …), an attached e-mail, `Resent-From` / `X-Forwarded-*` headers or a forward marker in the text. |
 | `attachments` | `InboundAttachment`: neutralised `filename`, `safeFilename` (extension of the detected type — store and serve under this name), `declaredContentType` (informative), `contentType` **detected** with finfo, `size`, `inline` / `contentId` (for `cid:` images), `stream()` while your handler runs, or a `rejection` (`type`, `extension`, `size`, `count`, `total_size`, `unsupported`). Serve stored files with the detected type, `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`. |
@@ -1189,6 +1190,105 @@ HTML sanitising (symfony/html-sanitizer): safe elements and attributes only — 
 event handlers or `style` attributes; links `http` / `https` / `mailto` with `rel="noopener noreferrer nofollow"`; no
 relative URLs; images `cid:` (the message's inline parts) only, remote `http(s)` images only with
 `allow_remote_images: true`. The input is cut to `limits.max_html_bytes`.
+
+### Internal senders (2.15.0)
+
+An intra-tenant reply (a colleague answering from Outlook) is stamped `X-MS-Exchange-Organization-AuthAs: Internal`
+and carries `dmarc=none` (no DMARC is evaluated inside a tenant), so a host that requires a DMARC pass drops it.
+`GraphInboundMessage::$internalSender` is a **separate**, opt-in signal for it: "Exchange Online of this mailbox's
+tenant authenticated the message as internal, and its From domain is one of the tenant's verified e-mail domains". It
+is never a DMARC pass and never a user authentication; `requireDmarc` never gates it, and internal mail is never
+expected to pass DMARC.
+
+```yaml
+nowo_mail_kit:
+    graph:
+        inbound:
+            enabled: true
+            internal_sender:
+                enabled: true          # needs the application permission Domain.Read.All
+                cache_pool: cache.redis_mail_domains   # shared by every pod, dedicated (see SECURITY)
+                cache_ttl: 900
+```
+
+```php
+use Nowo\MailKitBundle\Graph\Inbound\InboundSenderPolicy;
+use Nowo\MailKitBundle\Graph\Inbound\SenderVerdict;
+
+// $message->authentication is the AuthenticationResults of fromExchange() (spf / dkim / dmarc strings, or null):
+$dmarc = match ($message->authentication->dmarc) {
+    'pass'  => SenderVerdict::Pass,
+    'fail'  => SenderVerdict::Fail,
+    default => SenderVerdict::None,   // none, null (internal mail, AuthAs other than Anonymous), anything else
+};
+if (!InboundSenderPolicy::accepts($dmarc, $message->internalSender, acceptInternal: true)) {
+    return InboundDecision::quarantine('sender');
+}
+// Count it as `internal` when $message->internalSender->isInternal(), never as `dmarc_pass`.
+// Author: the Sender when it differs from the From (Send on Behalf), see below.
+```
+
+`accepts()`: DMARC `Pass` → true; `Fail` → false (internal never rescues a fail); `None` → `$acceptInternal` and the
+message is internal.
+
+The verdict is computed by a private service (`InternalSenderEvaluator`) only for messages the processor read itself
+from Graph with the profile's app token. Decision table, first matching row wins:
+
+| # | Input | Verdict / reason |
+| --- | --- | --- |
+| 1 | `internal_sender.enabled: false` | none / `disabled` |
+| 2 | Oversized (no headers read) | none / `oversized` |
+| 3 | No delivery evidence: `isDraft` not `false`, `sentDateTime` or `receivedDateTime` missing / not a UTC date-time, sent more than 5 minutes after received, `internetMessageId` not `<local@domain>` | none / `not_delivered` |
+| 4 | No `X-MS-Exchange-Organization-AuthAs` | none / `stamp_missing` |
+| 5 | `AuthAs`, `AuthSource` or `MessageDirectionality` more than once | none / `stamp_ambiguous` |
+| 6 | `AuthAs` is not `Internal` | none / `stamp_not_internal` |
+| 7 | `require_originating` and `MessageDirectionality` not `Originating` | none / `not_originating` |
+| 8 | `AuthSource` missing, not a host name, or not under `auth_source_suffixes` (a sanity check only) | none / `auth_source_untrusted` |
+| 9 | `auth_mechanisms` set and `AuthMechanism` missing, repeated or not listed | none / `auth_mechanism_refused` |
+| 10 | `X-MS-Exchange-Inbox-Rules-Loop`, `X-MS-Exchange-Generated-Message-Source`, `Resent-From` or `X-MS-Exchange-Organization-AutoForwarded` present, or an `Authentication-Results` with `dmarc=fail` / `compauth=fail` | none / `resubmitted` |
+| 11 | From missing, not exactly one `@`, or its domain not ASCII LDH | none / `from_invalid` |
+| 12 | Accepted domains unavailable (Graph error, 403, backoff) | none / `domains_unavailable` |
+| 13 | From domain not exactly one of the tenant's domains | none / `from_domain_not_accepted` |
+| 14 | Sender different from From and its domain not one of them | none / `sender_domain_not_accepted` |
+| 15 | Otherwise | **internal** |
+
+From and Sender are the addresses of the normalised message (`$message->from->address`, `$message->sender->address`),
+so the verdict is about the exact address you read.
+
+- The decision rests on `AuthAs: Internal` + `Originating` and the exact From / Sender domains. The AuthSource suffix is
+  **not** proof: external and cross-tenant mail also carries a `.prod.outlook.com` AuthSource (live probes P-2, P-4).
+  `AuthMechanism` is an optional pin: `04` was seen on Beacon's tenant (P-1); pin it only if your tenant has
+  OnPremises / relay connectors.
+- **Mailbox writers are inside the trust boundary** (exclusion (e)): `internetMessageHeaders` is a stored property of
+  the item, not proof of delivery. A delegate of the mailbox, any app with `Mail.ReadWrite` on it (MailKit's own
+  credential included) or a user who drags an `.eml` into it can create an item with any From and these stamps. Row 3
+  stops drafts and naive client-created items only: no Graph property attests transport delivery (every one, including
+  `PR_MESSAGE_FLAGS` and the delivery time, can be set when an item is created). Enable the feature only on mailboxes
+  with no delegates and no third-party apps that can write to them, restricted by an application access policy; a
+  profile used only for inbound mail needs just `Mail.Read` (the inbound pipeline never writes to the mailbox).
+- Row 3 reads only properties that a move (`POST /messages/{id}/move`) or a mark-read leaves unchanged; it never reads
+  `parentFolderId`, `createdDateTime`, `lastModifiedDateTime`, `isRead` or `changeKey`. A delivered message moved to
+  another folder or marked read stays internal; a created item stays `not_delivered` wherever it is moved.
+- **Send on Behalf**: when the Sender differs from the From and both are accepted, the verdict is `internal` and the
+  Sender wrote the message (the From is the mailbox it was sent on behalf of): credit the Sender, or show it as "Sender
+  on behalf of From".
+- Exact domains only: a listed `contoso.com` does not make `mail.contoso.com` internal, nor the other way round;
+  look-alikes (`contoso.com.evil.test`, Cyrillic letters, IDN in Unicode) never match.
+- Never read: `X-MS-Exchange-CrossTenant-*`, `Authentication-Results-Original` (the sender tenant's own `dmarc=none`),
+  `X-EOPTenantAttributedMessage` (it names the receiving tenant). Header names are compared case-insensitively with
+  surrounding white space ignored, never by prefix (a copy of a stamp with a trailing space in its name is
+  `stamp_ambiguous` next to the real one).
+- Accepted domains: `GET /domains` with the profile's own app token (`isVerified` true, `Email` service), cached per
+  tenant in `cache_pool` for `cache_ttl` (checked against the clock: never served stale, no stale-if-error); a failed
+  refresh fails closed for `failure_backoff` without calling Graph again. An entry fetched "in the future" or older than
+  `cache_ttl` (a TTL lowered since) is a miss. Graph is called only after rows 1 – 11 pass, so external mail never
+  triggers it. Refreshes are not single-flight: when an entry expires, the pods that see an internal message at that
+  moment may each refresh once (bounded by the internal mail rate, at most 10 Graph pages each; accepted). `CachedAcceptedDomainsProvider::invalidate($mailbox)` (public service) drops a
+  tenant's entry for every pod. Your own `AcceptedDomainsProviderInterface` (`accepted_domains_provider`) is always
+  wrapped by the cache.
+- `domains_unavailable` never throws into the pipeline: the message is handed over with `none` (apply your DMARC rule).
+- Logs: profile and reason code only. Stateless (FrankenPHP worker mode).
+- Probes and fixtures: [spec 010 — probes](../specs/010-internal-sender-verdict/probes.md).
 
 ### DDD / hexagonal host
 
@@ -1821,6 +1921,12 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
   1 MB, a top-level header over 256 KB, part headers over 256 KB in all, more than 4000 "address words" in the
   address fields of all header blocks) is never handed to the MIME library: it is delivered like an oversized message
   (headers only, no raw source) and acknowledged, so it is not redelivered.
+- 2.15.0: `SyncedMessage::$boundReason` (`Mailbox\Value\BoundReason`, string-backed) says why such a message arrived
+  bounded; null when it was read whole (and for the other providers). One case per enforced limit: `size_too_large`
+  (`limits.max_message_bytes`), `headers_too_large` (top-level header over 256 KB), `header_field_too_large` (a field
+  over 16 KB), `too_many_addresses` (4000 address words), `part_headers_too_large` (part header lines / bytes / total),
+  `too_many_parts`, `too_deep`, `nesting_too_large` (nested byte budget), `parse_too_large` (`imap.max_parse_bytes`),
+  `parse_timeout`, `parse_memory`, `parse_crashed` (the isolated parse stopped). A fixed code, never message data.
 - The MIME parse runs in a child PHP process (`imap.parse_isolation`, on by default) limited to `imap.parse_timeout`
   seconds of CPU time and 10 × `imap.max_parse_bytes` + 64 MB of memory, in its own process group (all of it is
   stopped at the deadline); a parse over those limits (or a crash) is handled the same way, and an out-of-memory end
@@ -1974,6 +2080,8 @@ if ($from === '' || $verdict === SenderVerdict::Fail) {
   verdict fields (SES `dmarcVerdict`, Mailgun, SendGrid) go through `fromPassingDomains()`. An ambiguous value (a
   repeated result, properties that cannot be read) is `None`, but `Fail` when it holds a failure: ambiguity never
   hides a `fail`. Pass `requireDmarc: true` to accept only a DMARC pass (an SPF / DKIM pass alone is then `None`).
+  `requireDmarc: true` fully closes injected `dmarc=pass` clauses only with receivers that always write their own DMARC
+  clause, as Exchange Online does.
 - Alignment is **strict** by default (the same domain): MailKit ships no Public Suffix List, and "one a subdomain of
   the other" would align `attacker.eu.org` with `eu.org`. For relaxed alignment (`bounce.example.com` for
   `example.com`), pass an `OrganizationalDomainInterface` (last argument of `fromTrusted()`, `fromPassingDomains()`

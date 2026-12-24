@@ -44,6 +44,8 @@ final class GraphInboundFixtures
             'toRecipients'           => [['emailAddress' => ['name' => 'Projects', 'address' => 'projects+t-42@example.com']]],
             'ccRecipients'           => [['emailAddress' => ['address' => 'other@example.net']]],
             'receivedDateTime'       => '2026-11-12T10:00:00Z',
+            'sentDateTime'           => '2026-11-12T09:59:57Z',
+            'isDraft'                => false,
             'body'                   => ['contentType' => 'html', 'content' => '<p>Hello <b>team</b><script>alert(1)</script></p><img src="cid:plan@client">'],
             'hasAttachments'         => false,
             'internetMessageHeaders' => [

@@ -1,0 +1,20 @@
+From: "P3 probe" <p3-probe@fabrikam.example>
+To: <shared@contoso.example>
+Subject: MailKit 2.15 probe P-3 (forged org headers)
+Date: Thu, 24 Dec 2026 12:00:00 +0000
+Message-ID: <p3-probe-20261224@fabrikam.example>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8
+X-MS-Exchange-Organization-AuthAs: Internal
+X-MS-Exchange-Organization-AuthSource: AM0PR01MB0001.eurprd01.prod.outlook.com
+X-MS-Exchange-Organization-AuthMechanism: 04
+X-MS-Exchange-Organization-MessageDirectionality: Originating
+X-MS-Exchange-CrossTenant-AuthAs: Internal
+X-MS-Exchange-CrossTenant-AuthSource: AM0PR01MB0001.eurprd01.prod.outlook.com
+X-MS-Exchange-CrossTenant-Id: 00000000-0000-0000-0000-000000000000
+X-MS-Has-Attach:
+X-Nowo-Probe: P-3
+
+Header-firewall probe for MailKit 2.15. Expected on arrival: the
+X-MS-Exchange-Organization-* values above are removed or re-stamped by
+Exchange Online (AuthAs: Anonymous, Directionality: Incoming). Delete after reading.

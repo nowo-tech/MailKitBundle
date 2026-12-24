@@ -10,6 +10,7 @@ use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeResult;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeRunnerInterface;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeUnavailable;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\InProcessMimeRunner;
+use Nowo\MailKitBundle\Mailbox\Value\BoundReason;
 use Psr\Log\LoggerInterface;
 use Stringable;
 use Throwable;
@@ -177,12 +178,13 @@ final readonly class ImapMessageParser
         $within  = ($end === false ? strlen($raw) : $end) <= self::MAX_MIME_HEADER_BYTES;
         $headers = self::headers($end === false ? $raw : substr($raw, 0, $end));
         if (!$withBody || $end === false || !$within) {
-            return new ImapParsedMessage($headers, null, null, [], $within);
+            return new ImapParsedMessage($headers, null, null, [], $within, $within ? null : BoundReason::HeadersTooLarge);
         }
         // Counted as the library holds it: a message without CRLF has every LF doubled first.
-        $size = str_contains($raw, "\r\n") ? strlen($raw) : strlen($raw) + substr_count($raw, "\n");
-        if ($size > $this->effectiveMaxParseBytes || !self::mimeBounded($raw)) {
-            return new ImapParsedMessage($headers, null, null, [], false);
+        $size  = str_contains($raw, "\r\n") ? strlen($raw) : strlen($raw) + substr_count($raw, "\n");
+        $bound = $size > $this->effectiveMaxParseBytes ? BoundReason::ParseTooLarge : self::mimeBound($raw);
+        if ($bound instanceof BoundReason) {
+            return new ImapParsedMessage($headers, null, null, [], false, $bound);
         }
 
         try {
@@ -197,7 +199,11 @@ final readonly class ImapMessageParser
                 default                 => 'MailKit IMAP: the isolated MIME parse crashed; the message keeps its headers only.',
             }, ['reason' => $aborted->reason, 'bytes' => $size]);
 
-            return new ImapParsedMessage($headers, null, null, [], false);
+            return new ImapParsedMessage($headers, null, null, [], false, match ($aborted->reason) {
+                ImapMimeAborted::MEMORY => BoundReason::ParseMemory,
+                ImapMimeAborted::TIME   => BoundReason::ParseTimeout,
+                default                 => BoundReason::ParseCrashed,
+            });
         } catch (ImapMimeUnavailable $unavailable) {
             // Audit ZLD-v4-L-2: not the message's doing; the operation fails as transient and is retried.
             $this->logger?->warning('MailKit IMAP: the isolated MIME parse could not run; the message is retried.', ['reason' => ImapFailure::PARSE_UNAVAILABLE, 'detail' => $unavailable->getMessage()]);
@@ -246,16 +252,28 @@ final readonly class ImapMessageParser
      */
     public static function mimeBounded(string $raw): bool
     {
+        return !self::mimeBound($raw) instanceof BoundReason;
+    }
+
+    /**
+     * The first bound of {@see mimeBounded()} the message breaks (2.15.0), or null when the MIME library may parse it.
+     */
+    public static function mimeBound(string $raw): ?BoundReason
+    {
         $blob   = str_contains($raw, "\r\n") ? $raw : str_replace("\n", "\r\n", $raw);
         $header = strpos($blob, "\r\n\r\n");
         $header = $header === false ? 0 : $header;
         $budget = [0, strlen($blob) + self::MIME_NESTED_SLACK, self::MAX_PART_HEADERS_TOTAL_BYTES, self::MAX_ADDRESS_WORDS];
-        if ($header > self::MAX_MIME_HEADER_BYTES || !self::fieldsBounded($blob, 0, $header, $budget)) {
-            return false;
+        if ($header > self::MAX_MIME_HEADER_BYTES) {
+            return BoundReason::HeadersTooLarge;
+        }
+        $fields = self::fieldsBound($blob, 0, $header, $budget);
+        if ($fields instanceof BoundReason) {
+            return $fields;
         }
         $boundary = self::boundary(substr($blob, 0, $header));
 
-        return $boundary === null || self::partsBounded($blob, $boundary, $header + 4, strlen($blob), 1, $budget);
+        return $boundary === null ? null : self::partsBound($blob, $boundary, $header + 4, strlen($blob), 1, $budget);
     }
 
     /**
@@ -425,27 +443,28 @@ final readonly class ImapMessageParser
      *
      * @param array{0: int, 1: int, 2: int, 3: int} $budget parts seen so far, nested segment bytes left, part header bytes left, addresses left
      */
-    private static function partsBounded(string $blob, string $boundary, int $start, int $end, int $depth, array &$budget): bool
+    private static function partsBound(string $blob, string $boundary, int $start, int $end, int $depth, array &$budget): ?BoundReason
     {
         if ($depth > self::MAX_MIME_DEPTH || $start > $end) {
-            return $start > $end;
+            return $start > $end ? null : BoundReason::TooDeep;
         }
         $marker  = '--' . $boundary;
         $markers = substr_count($blob, $marker, $start, $end - $start);
         if ($markers >= self::MAX_MIME_PARTS - $budget[0]) {
-            return false;
+            return BoundReason::TooManyParts;
         }
         $from = $start;
         for ($i = 0; $i <= $markers; ++$i) {
-            $at   = $i < $markers ? strpos($blob, $marker, $from) : false;
-            $stop = $at === false ? $end : $at;
-            if (!self::partBounded($blob, $from, $stop, $depth, $budget)) {
-                return false;
+            $at    = $i < $markers ? strpos($blob, $marker, $from) : false;
+            $stop  = $at === false ? $end : $at;
+            $bound = self::partBound($blob, $from, $stop, $depth, $budget);
+            if ($bound instanceof BoundReason) {
+                return $bound;
             }
             $from = $stop + strlen($marker);
         }
 
-        return true;
+        return null;
     }
 
     /**
@@ -454,15 +473,15 @@ final readonly class ImapMessageParser
      *
      * @param array{0: int, 1: int, 2: int, 3: int} $budget parts seen so far, nested segment bytes left, part header bytes left, addresses left
      */
-    private static function partBounded(string $blob, int $start, int $end, int $depth, array &$budget): bool
+    private static function partBound(string $blob, int $start, int $end, int $depth, array &$budget): ?BoundReason
     {
         $start += 2;
         $length = $end - $start;
         if ($length <= 0 || ($length === 2 && (substr($blob, $start, 2) === '--' || substr($blob, $start, 2) === "\r\n"))) {
-            return true;
+            return null;
         }
         if (++$budget[0] > self::MAX_MIME_PARTS) {
-            return false;
+            return BoundReason::TooManyParts;
         }
         if (substr($blob, $start, 2) === "\r\n") {
             $split = $start;
@@ -475,7 +494,7 @@ final readonly class ImapMessageParser
                 // No empty line: the library strips every line (each a copy of the rest).
                 $lines = substr_count($blob, "\r\n", $start, $length);
                 if ($lines > self::MAX_PART_HEADER_LINES) {
-                    return false;
+                    return BoundReason::PartHeadersTooLarge;
                 }
                 $split = $start;
                 for ($i = 0; $i < $lines; ++$i) {
@@ -484,19 +503,23 @@ final readonly class ImapMessageParser
             }
         }
         $budget[2] -= $split - $start;
-        if ($split - $start > self::MAX_PART_HEADER_BYTES || $budget[2] < 0 || substr_count($blob, "\r\n", $start, $split - $start) > self::MAX_PART_HEADER_LINES || !self::fieldsBounded($blob, $start, $split, $budget)) {
-            return false;
+        if ($split - $start > self::MAX_PART_HEADER_BYTES || $budget[2] < 0 || substr_count($blob, "\r\n", $start, $split - $start) > self::MAX_PART_HEADER_LINES) {
+            return BoundReason::PartHeadersTooLarge;
+        }
+        $fields = self::fieldsBound($blob, $start, $split, $budget);
+        if ($fields instanceof BoundReason) {
+            return $fields;
         }
         $boundary = self::boundary(substr($blob, $start, $split - $start));
         if ($boundary === null) {
-            return true;
+            return null;
         }
         // The library drops the last two characters of the part body before splitting it again; every such segment is
         // copied again at the next level, so their sizes are budgeted.
         $stop = max($split, $end - 2);
         $budget[1] -= $stop - $split;
 
-        return $budget[1] >= 0 && self::partsBounded($blob, $boundary, $split, $stop, $depth + 1, $budget);
+        return $budget[1] < 0 ? BoundReason::NestingTooLarge : self::partsBound($blob, $boundary, $split, $stop, $depth + 1, $budget);
     }
 
     /**
@@ -508,7 +531,7 @@ final readonly class ImapMessageParser
      *
      * @param array{0: int, 1: int, 2: int, 3: int} $budget parts seen so far, nested segment bytes left, part header bytes left, address words left
      */
-    private static function fieldsBounded(string $blob, int $start, int $end, array &$budget): bool
+    private static function fieldsBound(string $blob, int $start, int $end, array &$budget): ?BoundReason
     {
         $field   = 0;
         $address = false;
@@ -517,7 +540,7 @@ final readonly class ImapMessageParser
             $stop   = $eol === false || $eol > $end ? $end : $eol;
             $length = $stop - $start;
             if ($length > self::MAX_HEADER_FIELD_BYTES) {
-                return false;
+                return BoundReason::HeaderFieldTooLarge;
             }
             if ($length > 0 && str_contains(" \t\x0B\f\r\n", $blob[$start])) {
                 $field += $length;
@@ -531,13 +554,16 @@ final readonly class ImapMessageParser
             if ($address && $length > 0) {
                 $budget[3] -= 1 + substr_count($blob, ',', $start, $length) + substr_count($blob, ' ', $start, $length) + substr_count($blob, "\t", $start, $length);
             }
-            if ($field > self::MAX_HEADER_FIELD_BYTES || $budget[3] < 0) {
-                return false;
+            if ($field > self::MAX_HEADER_FIELD_BYTES) {
+                return BoundReason::HeaderFieldTooLarge;
+            }
+            if ($budget[3] < 0) {
+                return BoundReason::TooManyAddresses;
             }
             $start = $stop + 2;
         }
 
-        return true;
+        return null;
     }
 
     /**

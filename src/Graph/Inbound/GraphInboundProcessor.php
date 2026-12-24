@@ -40,6 +40,9 @@ use const FILEINFO_MIME_TYPE;
  * A host exception releases the claim and is rethrown (Messenger retries); a failure to store the decision after
  * the host handled the message keeps the claim (no second hand-over) and is rethrown.
  *
+ * 2.15.0: the internal-sender verdict ({@see InternalSenderEvaluator}) is computed here, from the resource this
+ * processor fetched with the profile's app token, and attached with {@see GraphInboundMessage::withInternalSender()}.
+ *
  * Stateless (FrankenPHP worker mode); logs carry the profile, the decision and counts — never addresses, subjects,
  * bodies or file names.
  */
@@ -49,7 +52,7 @@ final class GraphInboundProcessor
     public const ID_PATTERN = '/^[A-Za-z0-9+\/=_-]{1,512}\z/';
 
     /** Fields read from Graph. */
-    public const SELECT = 'id,internetMessageId,conversationId,subject,from,sender,replyTo,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments,internetMessageHeaders';
+    public const SELECT = 'id,internetMessageId,conversationId,subject,from,sender,replyTo,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isDraft,body,hasAttachments,internetMessageHeaders';
 
     /** Fields read from an oversized message (no body, no headers). */
     public const SELECT_OVERSIZED = 'id,internetMessageId,conversationId,subject,from,sender,replyTo,toRecipients,ccRecipients,receivedDateTime,hasAttachments';
@@ -65,6 +68,9 @@ final class GraphInboundProcessor
 
     /**
      * @param int $staleClaimSeconds a `processing` claim older than this is taken over (crashed worker)
+     * @param InternalSenderEvaluator|null $internalSender 2.15.0: the internal-sender verdict of each message (null:
+     *                                                     `graph.inbound.internal_sender` off, every message is
+     *                                                     `none` / `disabled` and no extra Graph call is made)
      */
     public function __construct(
         private readonly GraphMailboxProviderInterface $mailboxes,
@@ -75,6 +81,7 @@ final class GraphInboundProcessor
         private readonly InboundLimits $limits = new InboundLimits(),
         private readonly int $staleClaimSeconds = 900,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?InternalSenderEvaluator $internalSender = null,
     ) {
     }
 
@@ -143,6 +150,7 @@ final class GraphInboundProcessor
                 [$attachments, $attachedMessage] = $this->attachments($mailbox, $path);
             }
             $message  = $this->normalizer->normalize($profile, $mailbox->address, $data, $attachments, $attachedMessage, $oversized);
+            $message  = $message->withInternalSender($this->internalSender?->evaluate($mailbox, $message, $data) ?? InternalSenderResult::none(InternalSenderReason::Disabled));
             $decision = $this->handler->handle($message);
         } catch (Throwable $exception) {
             $this->releaseClaim($profile, $key);

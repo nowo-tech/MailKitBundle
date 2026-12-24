@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.15.0](#to-2150)
 - [To 2.14.0](#to-2140)
 - [To 2.13.0](#to-2130)
 - [To 2.12.0](#to-2120)
@@ -92,6 +93,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.15.0
+
+From **2.14.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 From **2.14.0** (target 2.15.0):
 

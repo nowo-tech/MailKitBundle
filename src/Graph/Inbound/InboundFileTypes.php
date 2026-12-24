@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Graph\Inbound;
 
+use Nowo\MailKitBundle\Mailbox\Mime\RawMimeFile;
+
 use function in_array;
+use function preg_replace;
+use function rtrim;
 use function strrpos;
 use function strtolower;
 use function substr;
@@ -13,6 +17,10 @@ use function substr;
  * File-type rules of inbound attachments (1.9, audit NQ-L3): extensions that are refused whatever the bytes look
  * like (active content and executables a browser or desktop could run), and the extensions that match a detected
  * content type. A name whose extension disagrees with the detected type gets a safe name with the canonical extension.
+ *
+ * Public contract (2.14.0): {@see self::dangerous()} and {@see self::DANGEROUS_EXTENSIONS} are used by hosts for
+ * files from any inbound source (e.g. {@see RawMimeFile}); the list only grows within
+ * a major.
  */
 final class InboundFileTypes
 {
@@ -50,11 +58,13 @@ final class InboundFileTypes
     ];
 
     /**
-     * Lower-cased extension of a file name ('' when none).
+     * Lower-cased extension of a file name ('' when none). Trailing dots, white space and invisible characters are
+     * ignored first (`a.exe.` and `a.exe ` are `exe`), as a desktop drops them when it saves the file.
      */
     public static function extension(string $filename): string
     {
-        $dot = strrpos($filename, '.');
+        $filename = preg_replace('/[\s.\p{Cc}\p{Cf}\p{Z}]+\z/u', '', $filename) ?? rtrim($filename, " .\t\n\r\0\x0B");
+        $dot      = strrpos($filename, '.');
 
         return $dot === false ? '' : strtolower(substr($filename, $dot + 1));
     }

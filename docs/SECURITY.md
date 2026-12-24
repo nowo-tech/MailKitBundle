@@ -14,6 +14,7 @@ Bundle-specific security analysis. The short GitHub reporting policy lives in [`
 - [Delegated mailboxes (2.5.0)](#delegated-mailboxes-250)
   - [HTTP clients that retry (2.5.0, audits ZBU / ZBU-v)](#http-clients-that-retry-250-audits-zbu--zbu-v)
 - [IMAP mailboxes (2.12.0)](#imap-mailboxes-2120)
+- [Raw inbound MIME (2.14.0)](#raw-inbound-mime-2140)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Logging](#logging)
 - [Resource limits and timeouts](#resource-limits-and-timeouts)
@@ -397,6 +398,67 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   holds every address and the whole body).
 - Read-only by design: MailKit never sends through IMAP, never deletes a message (the fallback without MOVE expunges
   only the UID it copied) and never reads with a flag change (`EXAMINE`).
+- **Verified locally against a real server** (2.14.0, `make test-imap`, GreenMail with a throw-away test CA; the CI
+  `imap` job is not required yet): the handshake
+  fails with `certificate verify failed` for an unknown CA and for a certificate that does not name the host, implicit
+  TLS never falls back to plain text on a plain port, STARTTLS upgrades before the login, a wrong password or token is
+  `auth_failed`, and no log record holds the password, the token or a body.
+- **Two pollers** (2.14.0, `ImapPollerRaceTest` on MySQL / MariaDB / PostgreSQL, a deterministic interleaving: the
+  second poller runs inside the first one's listing step): the folder lease (conditional `UPDATE`) keeps a second
+  poller from listing the same UIDs (the cursor compare-and-set is a second line, not exercised by that test); a fetch
+  delivered twice moves the message once.
+- **Header section** (2.14.0): the header section of a fetched message is read within
+  `ImapMessageParser::MAX_MIME_HEADER_BYTES` and `MAX_HEADERS` lines; a larger section keeps its first fields and the
+  message is delivered like an oversized one (`bounded` false).
+
+## Raw inbound MIME (2.14.0)
+
+`Mailbox\Mime\RawMimeReader` reads untrusted raw messages (any sender can write any byte of them).
+
+- **Bounded while reading** (`inbound_mime.limits`): the raw size before anything else; parts and nesting counted as
+  the delimiters are found, by a scan of offsets in the one message string (no piece list, no tree: a million
+  boundaries stop at the limit with constant extra memory); each header block in bytes and in fields. Lines that only
+  look like a delimiter (`--boundaryX`) count against a budget of `max_parts` × 1000 for the whole message. A search
+  inside a nested part stops at the end of that part and copies at most about twice the distance to its hit (windows
+  from 512 bytes, doubled up to 1 MB). The work is bounded by these limits, not linear in every shape: each nesting
+  level may scan its part again, so the scan is at most about `max_depth` times the raw size, plus the delimiter
+  budget. Structured headers are split by a linear scanner (no backtracking regular expression), at most 64
+  parameters, values cut at 8 KB (`Authentication-Results` kept whole up to 16 KB; a longer one is not believed). Each
+  limit has its own `RawMimeRejection`; the exception carries the reason only.
+- **One reading only**: an entity with two `Content-Type`, `Content-Transfer-Encoding` or `Content-Disposition` fields
+  is refused (`ambiguous`), so the reader cannot see a text body where another reader sees an attachment. Charsets are
+  converted only from a list of real text charsets; mbstring pseudo-encodings (`html-entities`, `base64`, `uuencode`,
+  `qprint`, `utf-7`…) are read as UTF-8 and scrubbed, so no second decoding layer hides content. A bare CR or NUL in a
+  header value becomes a space; a `Content-ID` with other than RFC 2392 characters is dropped (null).
+- **File names are never paths**: every name goes through `AttachmentFilename::neutralise()` (no directory part, no
+  control or bidi characters, no `:`, no leading dots, no trailing dots or spaces), as on the Graph and IMAP paths, and
+  `InboundFileTypes::extension()` ignores trailing dots, spaces and invisible characters. Still never build a storage
+  path from a name: use your own id.
+- **No decompression bomb**: base64 and quoted-printable only shrink; a file's decoded size is estimated from its
+  encoded size **before** decoding and an oversized file is never decoded; archives and `message/rfc822` parts are
+  opaque files. Peak memory is about three times the raw size.
+- **Headers stay as written**: RFC 2047 words are decoded only by `decoded()` / `decodeWords()` (display text, control
+  and format characters replaced), never before an address is parsed, so an encoded `<` or `,` cannot forge a mailbox.
+- **From spoofing**: `MailboxParser` removes quoted display names and comments before it reads the angle-addr; several
+  mailboxes, several From fields or unbalanced quoting give no sender.
+- **Forged verdicts**: `AuthenticationResults::fromTrusted()` believes only the topmost header, only from an
+  authserv-id you list (none built in), DMARC only with a `header.from` equal to the From domain, SPF / DKIM only when
+  aligned. The value is tokenised per RFC 8601 (a `;` inside a quoted string or a comment splits nothing, property
+  values are never read as results), and a second `dmarc` or `spf` result, or two different `dkim` results for one
+  domain, gives none. Alignment is strict (the same domain) unless you pass an `OrganizationalDomainInterface` backed
+  by a Public Suffix List; MailKit ships none, and "a subdomain of the other" would align `attacker.eu.org` with
+  `eu.org`. A second result can only cancel a pass, never hide a `fail`. Make sure your receiving server strips
+  incoming `Authentication-Results` with its own authserv-id; otherwise list nothing. Trust only receivers that
+  escape the text they echo (comments such as `domain of <sender>`, the HELO name, quoted local parts): a receiver
+  that writes that text unescaped lets a sender add a clause. To pass only on the receiver's DMARC result (never on an
+  SPF / DKIM pass alone, which is all a domain without a DMARC record gets), call `fromTrusted()` with
+  `requireDmarc: true`.
+- **Mail loops**: `LoopDetector` recognises auto-replies, bulk / list mail, bounces and your own notifications (marker
+  header, Message-ID and reply domain): never answer them. `Auto-Submitted` and `Precedence` are compared on their
+  first token, comments and parameters removed (`no (by hand)` is a person's mail).
+- **HTML and files are untrusted**: sanitise `html` (`MailHtmlSanitizer`) before display, refuse
+  `InboundFileTypes::dangerous()` extensions, sniff the bytes, serve files as attachments with `nosniff`.
+- Stateless (FrankenPHP worker-safe): no property is written after construction.
 
 ## Stored e-mail templates (2.7.0)
 

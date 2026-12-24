@@ -51,6 +51,49 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Bounded raw-MIME reader** (MK-RAW-MIME, `Mailbox\Mime\RawMimeReaderInterface`, public service, pure PHP, no new
+  dependency): reads a raw RFC 5322 message from any source (an inbound webhook's raw MIME, `SyncedMessage::$rawMime`
+  of an IMAP mailbox) into its top-level headers (as written, topmost first), the text and HTML bodies in UTF-8 and the
+  files (name, declared type, bytes, inline flag, `Content-ID`). Limits are enforced **while** reading, each with its
+  own `RawMimeRejection` reason: raw size, part count (found by a bounded scan of offsets, never a list of pieces,
+  with a budget for lines that only look like a delimiter), nesting depth, header block size and field count
+  (`nowo_mail_kit.inbound_mime.limits`); duplicate structure fields are `ambiguous`. File names are neutralised like
+  on the Graph and IMAP paths, `Content-ID` values keep RFC 2392 characters only, and only real text charsets are
+  converted. A file over the per-file
+  size is estimated from its encoded size and comes out `oversized` without being decoded; bodies are cut, never
+  refused. RFC 2047 words (joined across adjacent words), RFC 2231 parameters and continuations, charsets to UTF-8;
+  `message/rfc822` parts stay files; nothing is decompressed ([USAGE](USAGE.md#raw-inbound-messages-2140),
+  [spec 009](../specs/009-raw-mime-inbound/spec.md)).
+- `Mailbox\Address\MailboxParser`: the single mailbox of a From field with quoted display names and comments removed
+  first (`"victim@x <victim@x>" <attacker@y>` is `attacker@y`); several mailboxes or several From fields give none.
+  Recipient lists keep the local part as written.
+- `AuthenticationResults::fromTrusted()` returning a host-agnostic `SenderVerdict` (`pass`, `fail`, `none`): the
+  topmost `Authentication-Results` only, its authserv-id in your allowlist, tokenised per RFC 8601 (repeated or
+  conflicting results give none, or fail when they hold a failure; `requireDmarc` to pass only on DMARC), `dmarc=pass` only with a `header.from` equal to the From domain, else an aligned SPF /
+  DKIM (`header.d` or `header.i`) pass. Also `fromPassingDomains()` and `domainsAligned()`: strict alignment by
+  default, relaxed with an optional `OrganizationalDomainInterface` (backed by a Public Suffix List of your choice).
+- `Mailbox\Mime\LoopDetector` (service): RFC 3834 auto-replies, `X-Autoreply` / `-Autorespond` / `-Autoresponder`,
+  `Precedence: bulk | list | junk | auto_reply`, list headers, a null return path, and your own mail coming back
+  (`LoopMarker`: your marker header, Message-ID and reply domain), with a `LoopReason`.
+- **IMAP against a real server**: an integration suite on GreenMail with a throw-away test CA (`make test-imap`, compose
+  profile `imap`): implicit TLS and STARTTLS with the certificate verified, an unknown CA and a wrong certificate name
+  refused, password and XOAUTH2 login, the readiness probe's reasons, and a full sweep (raw MIME to the sink, `\Seen` +
+  `UID MOVE` once). A database race test shows two pollers never list or move the same UID twice.
+
+### Changed
+
+- `InboundFileTypes::dangerous()` and `DANGEROUS_EXTENSIONS` are part of the public contract (used by hosts for
+  inbound files); they only grow within a major.
+- `InboundFileTypes::extension()` ignores trailing dots, white space and invisible characters (`a.pdf.` is `pdf`).
+
+### Fixed
+
+- IMAP header parsing now applies the header size limit earlier: a header section over
+  `ImapMessageParser::MAX_MIME_HEADER_BYTES` keeps its first fields and the message is delivered like an oversized one
+  (`bounded` false).
+
 ## [2.13.0] - 2026-12-21
 
 ### Added

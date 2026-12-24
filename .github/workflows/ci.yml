@@ -400,6 +400,48 @@ jobs:
       - name: Igor worker-state audit (REQ-CS-008)
         run: composer igor
 
+  # 2.14.0: the IMAP gateway against a real server (GreenMail 2.1.18 with a throw-away test CA generated in the job):
+  # TLS verified, STARTTLS, XOAUTH2, probe reasons, a full sweep with the move. Optional until its first green run on a
+  # pull request (continue-on-error); the same suite runs locally with `make test-imap`.
+  imap:
+    name: IMAP on GreenMail (optional)
+    runs-on: ubuntu-latest
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.mode != 'light' }}
+    continue-on-error: true
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: json, pdo_sqlite, sodium, openssl
+          coverage: none
+          tools: composer:v2
+
+      - name: Install dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Throw-away TLS material and GreenMail
+        run: |
+          php tests/Support/Imap/greenmail/make-tls.php var/imap-tls
+          echo "127.0.0.1 imap.test wrong-name.test" | sudo tee -a /etc/hosts
+          docker run -d --name greenmail -p 3025:3025 -p 3143:3143 -p 3993:3993 -p 8080:8080 \
+            -v "$PWD/var/imap-tls:/tls:ro" \
+            -e GREENMAIL_OPTS="-Dgreenmail.setup.test.all -Dgreenmail.hostname=0.0.0.0 -Dgreenmail.users=inbox:not-a-real-password@imap.test -Dgreenmail.users.login=email -Dgreenmail.tls.keystore.file=/tls/server.p12 -Dgreenmail.tls.keystore.password=mailkit-test" \
+            greenmail/standalone:2.1.18
+          for i in $(seq 1 60); do php -r 'exit(@fsockopen("imap.test", 3993) ? 0 : 1);' && exit 0; sleep 1; done
+          docker logs greenmail
+          exit 1
+
+      - name: IMAP integration tests
+        env:
+          MAIL_KIT_TEST_IMAP_HOST: imap.test
+        run: php -d openssl.cafile="$PWD/var/imap-tls/ca.pem" vendor/bin/phpunit --no-coverage --fail-on-skipped --group imap
+
   coverage:
     name: Code Coverage
     runs-on: ubuntu-latest

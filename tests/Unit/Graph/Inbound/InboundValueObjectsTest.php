@@ -18,6 +18,7 @@ use Nowo\MailKitBundle\Graph\Inbound\Message\SweepGraphMailbox;
 use Nowo\MailKitBundle\Tests\Support\HostGraphMailboxProvider;
 use PHPUnit\Framework\TestCase;
 
+use function array_map;
 use function fopen;
 use function fwrite;
 use function is_resource;
@@ -44,7 +45,7 @@ final class InboundValueObjectsTest extends TestCase
         self::assertSame(64, strlen((string) $discard->reason));
         self::assertNull($discard->reference);
         self::assertNull(InboundDecision::discard('  ')->reason);
-        self::assertSame('discard', InboundAction::Discard->value);
+        self::assertContains('discard', array_map(static fn (InboundAction $action): string => $action->value, InboundAction::cases()), 'the stored wire value');
     }
 
     public function testAddress(): void

@@ -67,6 +67,13 @@
   - [How a sweep works](#how-a-sweep-works)
   - [Test connection](#test-connection)
   - [Errors](#errors-1)
+  - [Two pollers and worker mode (2.14.0)](#two-pollers-and-worker-mode-2140)
+  - [Testing against a real IMAP server (2.14.0)](#testing-against-a-real-imap-server-2140)
+- [Raw inbound messages (2.14.0)](#raw-inbound-messages-2140)
+  - [Reading a raw message](#reading-a-raw-message)
+  - [The sender: From and its verdict](#the-sender-from-and-its-verdict)
+  - [Mail no person wrote](#mail-no-person-wrote)
+  - [Files](#files)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Open and click tracking](#open-and-click-tracking)
   - [What happens to a tracked e-mail](#what-happens-to-a-tracked-e-mail)
@@ -1865,6 +1872,148 @@ reachable server from a refused login).
 | Timeout, reset, `BYE`, or `NO` / `BAD` with a response code that is not about the credentials (`[UNAVAILABLE]`, `[INUSE]`, `[LIMIT]`, `[SERVERBUG]`…) during login | `MailboxProviderFailure` transient: retried, the mailbox is not paused |
 | Server unreachable, timeout, protocol error | `MailboxProviderFailure` transient: retried by the engine |
 | Server name on a private / reserved address, not resolvable, folder missing | `MailboxProviderFailure` refused (`providerCode` = the reason) |
+
+### Two pollers and worker mode (2.14.0)
+
+Run the sweep from as many workers as you like (a scheduler every minute plus Messenger consumers): one folder is
+swept by one worker at a time. The sweep takes a lease on the folder's cursor row with a conditional `UPDATE` (random
+owner, expiry); a second worker that finds it leased lists nothing and sets the row's `rerun` flag, so the holder sweeps
+once more when it finishes. The cursor (`imap1:<UIDVALIDITY>:<last UID>`) only moves by compare-and-set on its version
+and the lease owner, so two runs never page the same UID range. A fetch delivered twice (a Messenger retry, two
+consumers) finds the message already moved and asks your sink nothing; a retry after a failure between your sink and
+the move hands it to your sink again (answer `Duplicate`: deduplicate on the provider id or the Message-ID), and the
+move then runs once. No connection outlives an operation, so
+nothing needs resetting between requests in FrankenPHP worker mode.
+
+### Testing against a real IMAP server (2.14.0)
+
+The bundle's own suite runs the gateway against GreenMail with a throw-away test CA:
+
+```bash
+make test-imap        # imap-tls (CA + server certificate in var/imap-tls), compose profile imap, phpunit --group imap
+```
+
+It checks implicit TLS (993) and STARTTLS (143) with the certificate verified, a refusal for an unknown CA and for a
+wrong server name, password and XOAUTH2 login, the probe's reasons, and a full sweep with the move to a processed
+folder created on the fly. In your own application, test against your fake gateway or the in-memory approach above;
+point a staging instance at a real mailbox before production.
+
+## Raw inbound messages (2.14.0)
+
+Raw RFC 5322 messages reach a host from many places: an inbound webhook (SendGrid raw, Mailgun `/mime`, Amazon SES,
+Cloudflare Email Workers) or `SyncedMessage::$rawMime` of an IMAP mailbox. MailKit gives you the pieces to read them
+safely, all pure PHP and stateless (FrankenPHP worker-safe):
+
+| Piece | What it does |
+| --- | --- |
+| `Mailbox\Mime\RawMimeReaderInterface` (public service; `RawMimeReader`) | Headers, text / HTML bodies and files, within `inbound_mime.limits` |
+| `Mailbox\Address\MailboxParser` | The real mailbox of a From field; recipients with the local part as written |
+| `Graph\Inbound\AuthenticationResults::fromTrusted()` | `SenderVerdict` from your receiver's topmost `Authentication-Results` |
+| `Mailbox\Mime\LoopDetector` (service) | Auto-replies, bulk and list mail, bounces and your own mail coming back |
+| `Graph\Inbound\InboundFileTypes::dangerous()` | Extensions refused whatever the bytes (stable contract) |
+
+### Reading a raw message
+
+```php
+use Nowo\MailKitBundle\Mailbox\Mime\RawMimeReaderInterface;
+use Nowo\MailKitBundle\Mailbox\Mime\RawMimeRejected;
+
+try {
+    $message = $this->reader->read($raw);
+} catch (RawMimeRejected $rejected) {
+    // $rejected->reason: unparsable, too_large, too_many_parts, too_deep, headers_too_large, too_many_headers
+    $this->logger->info('Inbound mail dropped', ['reason' => $rejected->reason->value]);
+
+    return;
+}
+
+$subject = $message->decoded('Subject');   // RFC 2047 decoded, control characters removed: display text only
+$from    = $message->header('From');        // every value, as written, topmost first
+$text    = $message->text;                  // UTF-8, '' when none
+$html    = $message->html;                  // raw HTML or null: sanitise before display (MailHtmlSanitizer)
+```
+
+- Every limit is enforced **while** reading: the raw size first, then parts and nesting as they are found (offsets
+  into the one message string: a message with a million boundaries stops at the limit without building anything),
+  each header block in bytes and fields.
+- Header values are kept **as written**: decoding RFC 2047 words before an address is parsed could turn an encoded `<`
+  into a real one. Use `decoded()` for display text only.
+- Several `text/plain` (or `text/html`) parts outside attachments are joined with a new line, up to `max_text_bytes`
+  in all; a longer body is cut, never refused. A part without a valid `Content-Type` is `text/plain`.
+- Charsets go to UTF-8; unknown charsets and invalid bytes are scrubbed. Nothing is decompressed and a
+  `message/rfc822` part is a file, never parsed.
+
+### The sender: From and its verdict
+
+```php
+use Nowo\MailKitBundle\Graph\Inbound\AuthenticationResults;
+use Nowo\MailKitBundle\Graph\Inbound\SenderVerdict;
+use Nowo\MailKitBundle\Mailbox\Address\MailboxParser;
+
+$from    = MailboxParser::fromHeaders($message->header('From'));   // '' unless one From field with one mailbox
+$verdict = AuthenticationResults::fromTrusted(
+    $message->header('Authentication-Results'),
+    ['mx.your-provider.example'],                                   // authserv-ids you checked your receiver writes
+    MailboxParser::domainOf($from),
+);
+if ($from === '' || $verdict === SenderVerdict::Fail) {
+    return; // no account matches; or the sender is forged
+}
+```
+
+- `MailboxParser` removes quoted display names and comments before it looks for the angle-addr, so
+  `"victim@example.com <victim@example.com>" <attacker@evil.test>` is `attacker@evil.test`. Several mailboxes, several
+  From fields, unbalanced quotes or comments give `''`. `recipients()` / `recipient()` keep the local part as written
+  (a `reply+<token>` address may carry a case-sensitive token) and lower-case the domain.
+- `fromTrusted()` reads the **topmost** header only (the receiving server prepends its own) and only when its
+  authserv-id is in your list. There is no built-in trusted id: an empty list gives `None`. The value is tokenised per
+  RFC 8601 (a `;` inside a quoted string or a comment splits nothing); a second `dmarc` or `spf` result, or two
+  different `dkim` results for one domain, gives `None`. `dmarc=pass` counts only with a `header.from` equal to the
+  From domain; without DMARC, an SPF (`smtp.mailfrom` / `smtp.helo`) or DKIM (`header.d`, else the domain of
+  `header.i`, as Gmail writes it) pass for an aligned domain passes and a pass for other domains only fails. Provider
+  verdict fields (SES `dmarcVerdict`, Mailgun, SendGrid) go through `fromPassingDomains()`. An ambiguous value (a
+  repeated result, properties that cannot be read) is `None`, but `Fail` when it holds a failure: ambiguity never
+  hides a `fail`. Pass `requireDmarc: true` to accept only a DMARC pass (an SPF / DKIM pass alone is then `None`).
+- Alignment is **strict** by default (the same domain): MailKit ships no Public Suffix List, and "one a subdomain of
+  the other" would align `attacker.eu.org` with `eu.org`. For relaxed alignment (`bounce.example.com` for
+  `example.com`), pass an `OrganizationalDomainInterface` (last argument of `fromTrusted()`, `fromPassingDomains()`
+  and `domainsAligned()`) backed by a maintained list, for example `jeremykendall/php-domain-parser`.
+- A verdict is a spam / spoofing signal for a policy decision: never a user authentication.
+- IMAP mailboxes: the gateway drops `Authentication-Results` from the **normalised** message (`SyncedMessage::$authentication`
+  is always empty), but `$rawMime` keeps every header. Trust an authserv-id there only if your mail server writes it
+  and strips any copy that arrives from outside.
+
+### Mail no person wrote
+
+```php
+use Nowo\MailKitBundle\Mailbox\Mime\LoopDetector;
+use Nowo\MailKitBundle\Mailbox\Mime\LoopMarker;
+
+$reason = $this->loops->detect(
+    $message->headers,
+    $envelopeSender,                                   // null when unknown; '' or '<>' = bounce
+    $from,
+    new LoopMarker('X-App-Loop', 'reply.app.example'), // your notifications' header and Message-ID / reply domain
+);
+if ($reason !== null) {
+    $this->logger->info('Automated inbound mail ignored', ['reason' => $reason->value]);
+}
+```
+
+Reasons: `auto_submitted` (RFC 3834), `auto_reply_header`, `bulk_precedence`, `list_header`, `null_return_path`,
+`own_marker`, `own_message_id`, `own_domain_sender`. A person's reply names your notification in `In-Reply-To` /
+`References`, never in its own Message-ID, so replies keep working.
+
+### Files
+
+`RawMimeMessage::$files` lists every non-body leaf: `name` (decoded, then `AttachmentFilename::neutralise()`d: no
+directory part, no control or bidi characters, no leading dots, no trailing dots or spaces, at most 200 characters,
+`attachment` when none), `declaredType`, `bytes`, `inline` (`Content-Disposition: inline` or a valid `Content-ID`),
+`contentId` (without angle brackets; null unless it has RFC 2392 characters only) and `oversized` (over
+`max_file_bytes`: not decoded, no bytes; refuse it by size). Everything is sender data: refuse
+`InboundFileTypes::dangerous(InboundFileTypes::extension($file->name))`, sniff the bytes before trusting the type, and
+serve stored files as attachments with `X-Content-Type-Options: nosniff`. The name is a display label and a download
+name, **never a path**: store a file under your own id.
 
 ## Stored e-mail templates (2.7.0)
 

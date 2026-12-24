@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.14.0](#to-2140)
 - [To 2.13.0](#to-2130)
 - [To 2.12.0](#to-2120)
 - [To 2.11.1](#to-2111)
@@ -91,6 +92,46 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.14.0
+
+From **2.13.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No schema change, no new dependency and nothing to configure: everything is additive.
+
+- **Raw inbound messages**: a bounded raw-MIME reader (`Mailbox\Mime\RawMimeReaderInterface`, public service), a From
+  parser (`Mailbox\Address\MailboxParser`), a host-agnostic sender verdict (`AuthenticationResults::fromTrusted()` →
+  `SenderVerdict`) and a loop detector (`Mailbox\Mime\LoopDetector`). See
+  [USAGE — Raw inbound messages](USAGE.md#raw-inbound-messages-2140). If you ship your own reader or policies (Beacon:
+  `NativeMimeMessageReader`, `MailAddressParser`, `InboundAuthenticationPolicy`, `InboundLoopPolicy`), make them
+  adapters over these and keep your tests as the contract; then delete the copies. Mapping of the differences:
+
+  | Your copy (Beacon) | MailKit 2.14.0 |
+  |---|---|
+  | `InboundDropReason::Unparsable` for a header block too large / too many fields | `RawMimeRejection::HeadersTooLarge` / `TooManyHeaders` (map both to your `unparsable` if you keep one reason) |
+  | A file over the limit: empty `bytes` | Empty `bytes` **and** `RawMimeFile::$oversized = true` |
+  | `Content-ID` with its angle brackets | `RawMimeFile::$contentId` without them |
+  | An invalid `Content-Type` → a file | `text/plain` (RFC 2045 §5.2) |
+  | Bodies joined without an overall cap | Joined, `max_text_bytes` in all |
+  | `InboundAuthVerdict` | `SenderVerdict` (same three cases) |
+  | `InboundAuthenticationPolicy::aligned()` / `domainOf()` / `fromSpfDkim()` | `AuthenticationResults::domainsAligned()` / `MailboxParser::domainOf()` / `AuthenticationResults::fromPassingDomains()` |
+  | `InboundLoopPolicy::isAutomated($headers, $returnPath, $from, $ownDomain)` with a fixed loop header | `LoopDetector::isAutomated($headers, $returnPath, $from, new LoopMarker($header, $ownDomain))`; `detect()` also returns the reason |
+
+- **New config key** `nowo_mail_kit.inbound_mime.limits` (defaults as above: 30 MB raw, 100 parts, depth 10, 256 KB
+  and 500 fields per header block, 15 MB per file, 1 MB of text). Unknown keys are still refused.
+- **IMAP mailboxes** behave as in 2.13.0, except that the header size limit applies earlier: a message whose header
+  section is over `ImapMessageParser::MAX_MIME_HEADER_BYTES` (256 KB) keeps its first fields and is delivered like an
+  oversized one (`bounded` false, no raw source). 2.14.0 adds a test suite against a real server (GreenMail) and
+  documents the two-poller guarantee ([USAGE](USAGE.md#two-pollers-and-worker-mode-2140)).
+- `InboundFileTypes::dangerous()` and `DANGEROUS_EXTENSIONS` are now a stable public contract; `extension()` ignores
+  trailing dots, white space and invisible characters.
+- `AuthenticationResults::fromTrusted()` / `fromPassingDomains()` / `domainsAligned()` (new in 2.14.0) align strictly
+  unless you pass an `OrganizationalDomainInterface`; Beacon's `InboundAuthenticationPolicy::aligned()` was relaxed
+  (subdomains): give the port if you relied on that.
 
 ## To 2.13.0
 

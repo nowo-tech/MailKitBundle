@@ -14,18 +14,28 @@ use Nowo\MailKitBundle\Mailbox\Imap\Mime\ImapMimeUnavailable;
 use Nowo\MailKitBundle\Mailbox\Imap\Mime\InProcessMimeRunner;
 use Nowo\MailKitBundle\Tests\Support\ImapMessages;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 
 use function array_fill;
 use function bin2hex;
+use function dirname;
+use function function_exists;
 use function implode;
+use function json_decode;
 use function mb_check_encoding;
+use function proc_close;
+use function proc_open;
 use function str_repeat;
 use function str_replace;
+use function stream_get_contents;
 use function strlen;
 use function trim;
+
+use const JSON_THROW_ON_ERROR;
+use const PHP_BINARY;
 
 /**
  * 2.12.0 MIME parsing of IMAP messages: bounded unfolded headers, address lists (groups, quotes, comments, encoded
@@ -48,6 +58,57 @@ final class ImapMessageParserTest extends TestCase
         self::assertSame("%PDF-1.4\n% fake\n", $parsed->attachments[1]->content);
         self::assertFalse($parsed->attachments[1]->inline);
         self::assertNull($parsed->attachments[1]->contentId);
+    }
+
+    /**
+     * A header section over MAX_MIME_HEADER_BYTES is cut before it is read: the first fields are kept and the message
+     * is handled like an oversized one, under a 128 MB memory_limit.
+     *
+     * @return iterable<string, array{0: string, 1: int}>
+     */
+    public static function hugeHeaderSections(): iterable
+    {
+        yield 'no blank line' => ['no-blank-line', 0];
+        yield 'valid fields, then a blank line and a body' => ['fields-then-body', ImapMessageParser::MAX_HEADERS - 1];
+    }
+
+    #[DataProvider('hugeHeaderSections')]
+    public function testAHugeHeaderSectionIsCutBeforeItIsRead(string $shape, int $fields): void
+    {
+        if (!function_exists('proc_open')) {
+            self::markTestSkipped('proc_open() is disabled.');
+        }
+        // @phpstan-ignore frankenphp.classic.noUnlimitedIoTimeout (a test child that ends by itself)
+        $process = proc_open(
+            [PHP_BINARY, '-d', 'memory_limit=128M', dirname(__DIR__, 3) . '/Support/Imap/children/huge-header.php', $shape],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $out = (string) stream_get_contents($pipes[1]);
+        $err = (string) stream_get_contents($pipes[2]);
+        self::assertSame(0, proc_close($process), $err . $out);
+        $result = json_decode($out, true, 4, JSON_THROW_ON_ERROR);
+        self::assertIsArray($result);
+        self::assertFalse($result['bounded'], 'delivered like an oversized message');
+        self::assertFalse($result['headersOnly']);
+        self::assertSame('first', $result['subject']);
+        self::assertNull($result['text']);
+        self::assertSame($fields, $result['fields']);
+    }
+
+    public function testHeaderSectionsAreReadWithinTheirBound(): void
+    {
+        $parser = new ImapMessageParser();
+        $over   = "Subject: kept\r\nX-Pad: " . str_repeat('p', ImapMessageParser::MAX_MIME_HEADER_BYTES) . "\r\n\r\nbody";
+        $parsed = $parser->parse($over);
+        self::assertFalse($parsed->bounded);
+        self::assertSame('kept', $parsed->header('subject'));
+        self::assertNull($parsed->header('x-pad'), 'a field cut by the bound is dropped whole');
+        self::assertNull($parsed->text);
+        self::assertSame([], ImapMessageParser::headers(str_repeat('x', ImapMessageParser::MAX_MIME_HEADER_BYTES + 1)));
+        self::assertTrue($parser->parse("Subject: small\r\n\r\nbody")->bounded);
+        self::assertTrue($parser->parse("Subject: small\r\n", false)->bounded);
     }
 
     public function testHeadersOnlyAndBrokenInput(): void

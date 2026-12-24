@@ -19,6 +19,7 @@
   - [mailboxes.imap (2.12.0, read-only)](#mailboxesimap-2120-read-only)
 - [templates](#templates)
 - [tracking](#tracking)
+- [inbound_mime (2.14.0)](#inbound_mime-2140)
 - [doctrine](#doctrine)
 - [web_ui](#web_ui)
   - [Layout and CSS stack (UiKit)](#layout-and-css-stack-uikit)
@@ -175,6 +176,15 @@ nowo_mail_kit:
         machine_opens:
             user_agents: [bot, crawler, spider, preview, 'curl/', wget, python-requests, go-http-client, barracuda, mimecast, proofpoint, messagelabs, symantec, trendmicro, linkscanner, safelinks]
             ip_ranges: [17.0.0.0/8]    # Apple (Mail Privacy Protection)
+    inbound_mime:                      # 2.14.0 — bounded raw-MIME reader (RawMimeReaderInterface); always registered
+        limits:
+            max_raw_bytes: 31457280    # larger raw messages are refused (too_large)
+            max_parts: 100             # MIME entities, multiparts included (too_many_parts)
+            max_depth: 10              # multipart nesting (too_deep)
+            max_header_bytes: 262144   # one header block (headers_too_large)
+            max_headers: 500           # fields in one header block (too_many_headers)
+            max_file_bytes: 15728640   # larger files come out oversized, not decoded
+            max_text_bytes: 1048576    # text and HTML bodies are cut here
     doctrine:
         table_prefix: ''               # 'app_' => app_mail_kit_sent_mail
         entity_manager: null           # ORM entity manager name (null = default)
@@ -578,6 +588,23 @@ handler is added and every e-mail goes out exactly as in 1.9. Needs doctrine/doc
 | `links.essential_patterns` | `unsubscribe`, `preferences`, `privacy`, `legal`, `terms` | URL / label substrings flagged `TrackedLink::$essential`: tracked, but the rewriter must never block, expire or rate-limit them. |
 | `links.max_links` | `100` | Links rewritten per e-mail at most. |
 | `machine_opens.user_agents` / `ip_ranges` | scanners and proxies / `17.0.0.0/8` | Opens counted apart as machine opens (an empty user agent always is). Ranges are validated at compile time; behind a reverse proxy set `framework.trusted_proxies` to your proxies only. |
+
+## inbound_mime (2.14.0)
+
+Bounds of the raw-MIME reader (`Mailbox\Mime\RawMimeReaderInterface`, public service, always registered, pure PHP,
+stateless). Usage: [USAGE — Raw inbound messages](USAGE.md#raw-inbound-messages-2140).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `limits.max_raw_bytes` | `31457280` (30 MB) | Largest raw message, checked before anything is read (`too_large`). 1 KB … 200 MB. |
+| `limits.max_parts` | `100` | MIME entities, multiparts included, counted while the parts are found (`too_many_parts`). |
+| `limits.max_depth` | `10` | Multipart nesting; the top level is 1 (`too_deep`). |
+| `limits.max_header_bytes` | `262144` | Bytes of one header block, top level or of a part (`headers_too_large`). |
+| `limits.max_headers` | `500` | Fields of one header block after unfolding (`too_many_headers`). |
+| `limits.max_file_bytes` | `15728640` (15 MB) | Largest decoded file; a larger one is estimated from its encoded size, not decoded, and comes out `oversized` with no bytes. |
+| `limits.max_text_bytes` | `1048576` | Text body and HTML body kept, each in all (several parts joined); longer bodies are cut, never refused. |
+
+Peak memory is about three times the raw message (the input, its line-ending-normalised copy and the decoded parts).
 
 ## doctrine
 

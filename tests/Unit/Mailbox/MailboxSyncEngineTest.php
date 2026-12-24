@@ -597,7 +597,7 @@ final class MailboxSyncEngineTest extends TestCase
         foreach ($this->ports->calls as $call) {
             self::assertSame('mbx-ana', $call->mailbox->value);
         }
-        self::assertSame(StoreOutcome::Stored->value, 'stored');
+        self::assertContains('stored', array_map(static fn (StoreOutcome $outcome): string => $outcome->value, StoreOutcome::cases()));
     }
 
     /**

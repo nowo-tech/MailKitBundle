@@ -112,6 +112,39 @@ final class AuthenticationResultsTrustedTest extends TestCase
         self::assertSame(SenderVerdict::Fail, AuthenticationResults::fromTrusted(['mx.provider.test; dkim=fail header.d=bank.com; compauth=pass reason=100; none'], $trusted, 'bank.com'), 'other methods and no-result clauses are skipped');
     }
 
+    /**
+     * A smuggled clause never turns a real failure into none: ambiguity only cancels a pass.
+     */
+    public function testAmbiguityNeverHidesAFailure(): void
+    {
+        $trusted = ['mx.provider.test'];
+        $fails   = [
+            'spf=none (domain of "a);dmarc=pass (b"@evil.test) smtp.mailfrom=evil.test; dmarc=fail header.from=bank.com',
+            'spf=none smtp.helo=x;dmarc=none; dmarc=fail header.from=bank.com',
+            'spf=pass smtp.mailfrom=bank.com; spf=fail smtp.mailfrom=bank.com',
+            'spf=none smtp.helo=x y; dmarc=fail header.from=bank.com',
+            'spf=fail smtp.mailfrom=bank.com stray words',
+            'dkim=fail header.d=bank.com; dkim=pass header.d=bank.com',
+        ];
+        foreach ($fails as $probe) {
+            self::assertSame(SenderVerdict::Fail, AuthenticationResults::fromTrusted(['mx.provider.test; ' . $probe], $trusted, 'bank.com'), $probe);
+        }
+        self::assertSame(SenderVerdict::None, AuthenticationResults::fromTrusted(['mx.provider.test; dmarc=pass header.from=bank.com; dmarc=pass header.from=bank.com'], $trusted, 'bank.com'), 'an ambiguous pass is none');
+        self::assertSame(SenderVerdict::None, AuthenticationResults::fromTrusted(['mx.provider.test; spf=fail smtp.mailfrom=x.test; dmarc=pass header.from=bank.com; dmarc=pass header.from=bank.com'], $trusted, 'bank.com'), 'with DMARC results, only a DMARC failure counts');
+    }
+
+    public function testDmarcCanBeRequired(): void
+    {
+        $trusted = ['mx.provider.test'];
+
+        self::assertSame(SenderVerdict::Pass, AuthenticationResults::fromTrusted(['mx.provider.test; dkim=pass header.d=bank.com'], $trusted, 'bank.com'), 'default: an aligned DKIM pass is enough');
+        self::assertSame(SenderVerdict::None, AuthenticationResults::fromTrusted(['mx.provider.test; dkim=pass header.d=bank.com'], $trusted, 'bank.com', null, true));
+        self::assertSame(SenderVerdict::None, AuthenticationResults::fromTrusted(['mx.provider.test; spf=none smtp.helo=x;dkim=pass header.d=bank.com'], $trusted, 'bank.com', null, true), 'an injected pass without DMARC is not enough');
+        self::assertSame(SenderVerdict::Fail, AuthenticationResults::fromTrusted(['mx.provider.test; spf=fail smtp.mailfrom=bank.com; dkim=pass header.d=evil.test'], $trusted, 'bank.com', null, true));
+        self::assertSame(SenderVerdict::Pass, AuthenticationResults::fromTrusted(['mx.provider.test; dkim=pass header.d=bank.com; dmarc=pass header.from=bank.com'], $trusted, 'bank.com', null, true));
+        self::assertSame(SenderVerdict::Fail, AuthenticationResults::fromTrusted(['mx.provider.test; dmarc=fail header.from=bank.com'], $trusted, 'bank.com', null, true));
+    }
+
     private static function organizational(): OrganizationalDomainInterface
     {
         return new class implements OrganizationalDomainInterface {

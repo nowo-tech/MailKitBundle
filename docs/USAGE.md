@@ -1971,7 +1971,9 @@ if ($from === '' || $verdict === SenderVerdict::Fail) {
   different `dkim` results for one domain, gives `None`. `dmarc=pass` counts only with a `header.from` equal to the
   From domain; without DMARC, an SPF (`smtp.mailfrom` / `smtp.helo`) or DKIM (`header.d`, else the domain of
   `header.i`, as Gmail writes it) pass for an aligned domain passes and a pass for other domains only fails. Provider
-  verdict fields (SES `dmarcVerdict`, Mailgun, SendGrid) go through `fromPassingDomains()`.
+  verdict fields (SES `dmarcVerdict`, Mailgun, SendGrid) go through `fromPassingDomains()`. An ambiguous value (a
+  repeated result, properties that cannot be read) is `None`, but `Fail` when it holds a failure: ambiguity never
+  hides a `fail`. Pass `requireDmarc: true` to accept only a DMARC pass (an SPF / DKIM pass alone is then `None`).
 - Alignment is **strict** by default (the same domain): MailKit ships no Public Suffix List, and "one a subdomain of
   the other" would align `attacker.eu.org` with `eu.org`. For relaxed alignment (`bounce.example.com` for
   `example.com`), pass an `OrganizationalDomainInterface` (last argument of `fromTrusted()`, `fromPassingDomains()`

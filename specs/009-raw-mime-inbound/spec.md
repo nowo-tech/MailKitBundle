@@ -90,7 +90,8 @@ once; two workers polling at once never list or move a UID twice.
   and comments split nothing), a repeated `dmarc` / `spf` result or conflicting `dkim` results for one domain give
   none, `dmarc=pass` only with a `header.from` equal to the From domain, else an aligned SPF / DKIM (`header.d` or
   `header.i`) pass; `fromPassingDomains()`, `domainsAligned()`; alignment strict unless an
-  `OrganizationalDomainInterface` is given.
+  `OrganizationalDomainInterface` is given. Ambiguity only cancels a pass (a failure in an ambiguous value fails);
+  `requireDmarc` passes only on a DMARC pass.
 - **FR-009** `Mailbox\Mime\LoopDetector::detect(headers, returnPath, from, ?LoopMarker): ?LoopReason` and
   `isAutomated()`.
 - **FR-010** `InboundFileTypes::dangerous()` / `DANGEROUS_EXTENSIONS` are a stable public contract.

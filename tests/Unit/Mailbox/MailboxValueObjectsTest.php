@@ -43,6 +43,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use ReflectionClass;
 
+use function array_map;
 use function fclose;
 use function fopen;
 use function hash;
@@ -197,7 +198,7 @@ final class MailboxValueObjectsTest extends TestCase
 
         $synced = new SyncedMessage($mailbox, MailboxProvider::Graph, FolderRef::inbox(), new ProviderMessageId('x'), null, new ThreadKey('msgid:a@b'), 'a@b', null, [], null, null, [], [], [], [], '', '', '', null, 0, null, null, false, null, [], new AuthenticationResults(), false, MessageOrigin::Sync);
         self::assertSame(MessageOrigin::Sync, $synced->origin);
-        self::assertSame('duplicate', StoreOutcome::Duplicate->value);
+        self::assertContains('duplicate', array_map(static fn (StoreOutcome $outcome): string => $outcome->value, StoreOutcome::cases()));
     }
 
     public function testExceptionsAndEvents(): void

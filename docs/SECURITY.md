@@ -447,8 +447,12 @@ A send is a non-idempotent POST: an HTTP client that retries by itself (Symfony 
   values are never read as results), and a second `dmarc` or `spf` result, or two different `dkim` results for one
   domain, gives none. Alignment is strict (the same domain) unless you pass an `OrganizationalDomainInterface` backed
   by a Public Suffix List; MailKit ships none, and "a subdomain of the other" would align `attacker.eu.org` with
-  `eu.org`. Make sure your receiving server strips incoming `Authentication-Results` with its own authserv-id;
-  otherwise list nothing.
+  `eu.org`. A second result can only cancel a pass, never hide a `fail`. Make sure your receiving server strips
+  incoming `Authentication-Results` with its own authserv-id; otherwise list nothing. Trust only receivers that
+  escape the text they echo (comments such as `domain of <sender>`, the HELO name, quoted local parts): a receiver
+  that writes that text unescaped lets a sender add a clause. To pass only on the receiver's DMARC result (never on an
+  SPF / DKIM pass alone, which is all a domain without a DMARC record gets), call `fromTrusted()` with
+  `requireDmarc: true`.
 - **Mail loops**: `LoopDetector` recognises auto-replies, bulk / list mail, bounces and your own notifications (marker
   header, Message-ID and reply domain): never answer them. `Auto-Submitted` and `Precedence` are compared on their
   first token, comments and parameters removed (`no (by hand)` is a person's mail).

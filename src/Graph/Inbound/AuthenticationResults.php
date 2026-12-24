@@ -85,20 +85,24 @@ final class AuthenticationResults
      * - The value is read per RFC 8601: results are split on `;` only outside quoted strings and RFC 5322 comments
      *   (comments are dropped, a quote inside a comment is plain text); a result is `method[/version]=result` at the
      *   start of its clause, then `ptype.property=value` pairs whose values are never read as results.
-     * - More than one `dmarc` or `spf` result, or two different `dkim` results for one domain, is none (a receiver
-     *   writes one of each per check; a second one was smuggled into a value).
+     * - More than one `dmarc` or `spf` result, two different `dkim` results for one domain, or a result whose
+     *   properties cannot be read, is ambiguous (a receiver writes one of each per check; a second one was smuggled
+     *   into a value). Ambiguity only ever cancels a pass: an ambiguous value with a `dmarc=fail` (or, without any
+     *   DMARC result, an SPF / DKIM `fail`) fails; otherwise it is none.
      * - `dmarc=pass` passes only with a `header.from` equal to the From domain; `dmarc=fail` fails; another DMARC result
      *   is none.
      * - Without a DMARC result, an SPF (`smtp.mailfrom` / `smtp.helo`) or DKIM (`header.d`, else the domain of
      *   `header.i`) pass whose domain is aligned with the From domain ({@see self::domainsAligned()}) passes; passes for
-     *   other domains only, or a failed check, fail.
+     *   other domains only, or a failed check, fail. With `$requireDmarc`, only a DMARC pass passes: without a DMARC
+     *   result the verdict is fail (a failed check) or none.
      *
      * @param list<string> $headers every `Authentication-Results` value, topmost first
      * @param list<string> $trustedAuthservIds authserv-ids of your receiving servers
      * @param string $fromDomain domain of the single From mailbox ({@see MailboxParser::domainOf()}; '' when none)
      * @param OrganizationalDomainInterface|null $organizationalDomains relaxed alignment (null: strict, the same domain)
+     * @param bool $requireDmarc pass only on a DMARC pass, never on an SPF / DKIM pass alone (default false)
      */
-    public static function fromTrusted(array $headers, array $trustedAuthservIds, string $fromDomain, ?OrganizationalDomainInterface $organizationalDomains = null): SenderVerdict
+    public static function fromTrusted(array $headers, array $trustedAuthservIds, string $fromDomain, ?OrganizationalDomainInterface $organizationalDomains = null, bool $requireDmarc = false): SenderVerdict
     {
         $trusted = array_values(array_filter(
             array_map(static fn (string $id): string => strtolower(trim($id)), $trustedAuthservIds),
@@ -116,7 +120,7 @@ final class AuthenticationResults
         $authservId = (string) preg_replace('/\s.*$/sD', '', $authservId);
 
         return in_array($authservId, $trusted, true)
-            ? self::verdictOf(array_slice($clauses, 1), strtolower(trim($fromDomain, " \t.@")), $organizationalDomains)
+            ? self::verdictOf(array_slice($clauses, 1), strtolower(trim($fromDomain, " \t.@")), $organizationalDomains, $requireDmarc)
             : SenderVerdict::None;
     }
 
@@ -262,21 +266,33 @@ final class AuthenticationResults
     /**
      * @param list<string> $clauses the result clauses (after the authserv-id)
      */
-    private static function verdictOf(array $clauses, string $fromDomain, ?OrganizationalDomainInterface $organizationalDomains): SenderVerdict
+    private static function verdictOf(array $clauses, string $fromDomain, ?OrganizationalDomainInterface $organizationalDomains, bool $requireDmarc): SenderVerdict
     {
-        $results = ['dmarc' => [], 'spf' => [], 'dkim' => []];
+        $results   = ['dmarc' => [], 'spf' => [], 'dkim' => []];
+        $ambiguous = false;
         foreach ($clauses as $clause) {
             if (preg_match('/^\s*(dmarc|spf|dkim)(?:\s*\/\s*\d+)?\s*=\s*([a-z]+)(.*)$/isD', $clause, $match) !== 1) {
                 continue; // another method, `none`, or no result at all
             }
-            $properties = self::properties($match[3]);
-            if ($properties === null) {
-                return SenderVerdict::None;
-            }
-            $results[strtolower($match[1])][] = [strtolower($match[2]), $properties];
+            $properties                       = self::properties($match[3]);
+            $ambiguous                        = $ambiguous || $properties === null;
+            $results[strtolower($match[1])][] = [strtolower($match[2]), $properties ?? []];
         }
-        if (count($results['dmarc']) > 1 || count($results['spf']) > 1) {
-            return SenderVerdict::None;
+        $dkim = [];
+        foreach ($results['dkim'] as [$result, $properties]) {
+            $domain = self::domainOf($properties['header.d'] ?? null) ?? self::domainOf($properties['header.i'] ?? null);
+            if ($domain !== null) {
+                $ambiguous     = $ambiguous || (isset($dkim[$domain]) && $dkim[$domain] !== $result); // two results, one signer
+                $dkim[$domain] = $result;
+            }
+        }
+        $ambiguous = $ambiguous || count($results['dmarc']) > 1 || count($results['spf']) > 1;
+        // A failed check is believed even when the value is ambiguous: ambiguity only ever cancels a pass.
+        $failed = $results['dmarc'] !== []
+            ? self::anyFailed($results['dmarc'])
+            : self::anyFailed($results['spf']) || self::anyFailed($results['dkim']);
+        if ($ambiguous) {
+            return $failed ? SenderVerdict::Fail : SenderVerdict::None;
         }
         if ($results['dmarc'] !== []) {
             [$result, $properties] = $results['dmarc'][0];
@@ -290,16 +306,7 @@ final class AuthenticationResults
             };
         }
         $passing = [];
-        $dkim    = [];
-        foreach ($results['dkim'] as [$result, $properties]) {
-            $domain = self::domainOf($properties['header.d'] ?? null) ?? self::domainOf($properties['header.i'] ?? null);
-            if ($domain === null) {
-                continue;
-            }
-            if (isset($dkim[$domain]) && $dkim[$domain] !== $result) {
-                return SenderVerdict::None; // two different results for one signing domain
-            }
-            $dkim[$domain] = $result;
+        foreach ($dkim as $domain => $result) {
             if ($result === 'pass') {
                 $passing[] = $domain;
             }
@@ -310,16 +317,25 @@ final class AuthenticationResults
                 $passing[] = $domain;
             }
         }
-        if ($passing !== []) {
+        if ($passing !== [] && !$requireDmarc) {
             return self::fromPassingDomains($passing, $fromDomain, $organizationalDomains);
         }
-        foreach ([...$results['spf'], ...$results['dkim']] as [$result]) {
+
+        return $failed ? SenderVerdict::Fail : SenderVerdict::None;
+    }
+
+    /**
+     * @param list<array{0: string, 1: array<string, string>}> $results
+     */
+    private static function anyFailed(array $results): bool
+    {
+        foreach ($results as [$result]) {
             if ($result === 'fail') {
-                return SenderVerdict::Fail;
+                return true;
             }
         }
 
-        return SenderVerdict::None;
+        return false;
     }
 
     private static function verdict(string $value, string $method): ?string

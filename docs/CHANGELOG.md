@@ -71,7 +71,7 @@ All notable changes to this project are documented here. The format follows
   Recipient lists keep the local part as written.
 - `AuthenticationResults::fromTrusted()` returning a host-agnostic `SenderVerdict` (`pass`, `fail`, `none`): the
   topmost `Authentication-Results` only, its authserv-id in your allowlist, tokenised per RFC 8601 (repeated or
-  conflicting results give none), `dmarc=pass` only with a `header.from` equal to the From domain, else an aligned SPF /
+  conflicting results give none, or fail when they hold a failure; `requireDmarc` to pass only on DMARC), `dmarc=pass` only with a `header.from` equal to the From domain, else an aligned SPF /
   DKIM (`header.d` or `header.i`) pass. Also `fromPassingDomains()` and `domainsAligned()`: strict alignment by
   default, relaxed with an optional `OrganizationalDomainInterface` (backed by a Public Suffix List of your choice).
 - `Mailbox\Mime\LoopDetector` (service): RFC 3834 auto-replies, `X-Autoreply` / `-Autorespond` / `-Autoresponder`,

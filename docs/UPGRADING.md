@@ -114,13 +114,21 @@ call, no extra permission).
   3. accept the internal route explicitly where you require DMARC:
      `InboundSenderPolicy::accepts($dmarcVerdict, $message->internalSender, acceptInternal: true)`. `requireDmarc`
      keeps its 2.14 meaning; internal mail carries `dmarc=none` and is never a DMARC pass — count it as `internal`.
+- **Trust boundary**: anyone who can write to the mailbox (delegates, apps with `Mail.ReadWrite` — MailKit's own
+  credential included —, users importing `.eml` files) can create an item that comes out `internal`; the delivery check
+  (`not_delivered`) stops drafts and naive created items only. Before enabling: remove delegates and third-party write
+  apps from the monitored mailbox, keep the application access policy, and give a profile used only for inbound mail
+  `Mail.Read` instead of `Mail.ReadWrite` ([SECURITY](SECURITY.md#internal-sender-verdict-2150), exclusion (e)). With
+  Send on Behalf (Sender ≠ From, both accepted) credit the Sender.
 - `GraphInboundMessage` gets one optional trailing constructor argument (`internalSender`, default
   `none` / `not_evaluated`) and `withInternalSender()`. `SenderVerdict` and `AuthenticationResults` are unchanged (no new
   case for your exhaustive `match`).
 - `GraphInboundProcessor` gets one optional trailing constructor argument (the private evaluator); `null` = off.
 - **`SyncedMessage::$boundReason`** (IMAP sync): `?BoundReason`, a trailing optional argument; null when the message was
   read whole. Map it to your own drop / quarantine reason instead of a generic `oversized`
-  ([USAGE](USAGE.md#read-only-imap-mailboxes-2120)).
+  ([USAGE](USAGE.md#read-only-imap-mailboxes-2120)). A message with more than `ImapMessageParser::MAX_HEADERS` (1000)
+  header fields is **not** bounded: the fields after the 1000th are dropped silently, the body is still read, and
+  `boundReason` stays null (agreed with Beacon: no reason for that truncation).
 - **Residual risk (probe P-3 waived by the owner).** No live probe was run for `X-MS-Exchange-Organization-*` headers
   forged by an external sender: the verdict relies on Exchange Online's header firewall, which strips and re-stamps
   them on inbound mail (Microsoft's documentation; the P-2 and P-4 headers show `Anonymous` / `Incoming`). Remaining

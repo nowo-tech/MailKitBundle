@@ -1213,12 +1213,19 @@ nowo_mail_kit:
 
 ```php
 use Nowo\MailKitBundle\Graph\Inbound\InboundSenderPolicy;
+use Nowo\MailKitBundle\Graph\Inbound\SenderVerdict;
 
-$dmarc  = $this->dmarcVerdict($message);   // your 2.14 rule: SenderVerdict from fromExchange / fromTrusted
+// $message->authentication is the AuthenticationResults of fromExchange() (spf / dkim / dmarc strings, or null):
+$dmarc = match ($message->authentication->dmarc) {
+    'pass'  => SenderVerdict::Pass,
+    'fail'  => SenderVerdict::Fail,
+    default => SenderVerdict::None,   // none, null (internal mail, AuthAs other than Anonymous), anything else
+};
 if (!InboundSenderPolicy::accepts($dmarc, $message->internalSender, acceptInternal: true)) {
     return InboundDecision::quarantine('sender');
 }
 // Count it as `internal` when $message->internalSender->isInternal(), never as `dmarc_pass`.
+// Author: the Sender when it differs from the From (Send on Behalf), see below.
 ```
 
 `accepts()`: DMARC `Pass` → true; `Fail` → false (internal never rescues a fail); `None` → `$acceptInternal` and the
@@ -1231,30 +1238,52 @@ from Graph with the profile's app token. Decision table, first matching row wins
 | --- | --- | --- |
 | 1 | `internal_sender.enabled: false` | none / `disabled` |
 | 2 | Oversized (no headers read) | none / `oversized` |
-| 3 | No `X-MS-Exchange-Organization-AuthAs` | none / `stamp_missing` |
-| 4 | `AuthAs`, `AuthSource` or `MessageDirectionality` more than once | none / `stamp_ambiguous` |
-| 5 | `AuthAs` is not `Internal` | none / `stamp_not_internal` |
-| 6 | `require_originating` and `MessageDirectionality` not `Originating` | none / `not_originating` |
-| 7 | `AuthSource` missing, not a host name, or not under `auth_source_suffixes` (a sanity check only) | none / `auth_source_untrusted` |
-| 8 | `auth_mechanisms` set and `AuthMechanism` missing, repeated or not listed | none / `auth_mechanism_refused` |
-| 9 | From missing, not exactly one `@`, or its domain not ASCII LDH | none / `from_invalid` |
-| 10 | Accepted domains unavailable (Graph error, 403, backoff) | none / `domains_unavailable` |
-| 11 | From domain not exactly one of the tenant's domains | none / `from_domain_not_accepted` |
-| 12 | Sender different from From and its domain not one of them | none / `sender_domain_not_accepted` |
-| 13 | Otherwise | **internal** |
+| 3 | No delivery evidence: `isDraft` not `false`, `sentDateTime` or `receivedDateTime` missing / not a UTC date-time, sent more than 5 minutes after received, `internetMessageId` not `<local@domain>` | none / `not_delivered` |
+| 4 | No `X-MS-Exchange-Organization-AuthAs` | none / `stamp_missing` |
+| 5 | `AuthAs`, `AuthSource` or `MessageDirectionality` more than once | none / `stamp_ambiguous` |
+| 6 | `AuthAs` is not `Internal` | none / `stamp_not_internal` |
+| 7 | `require_originating` and `MessageDirectionality` not `Originating` | none / `not_originating` |
+| 8 | `AuthSource` missing, not a host name, or not under `auth_source_suffixes` (a sanity check only) | none / `auth_source_untrusted` |
+| 9 | `auth_mechanisms` set and `AuthMechanism` missing, repeated or not listed | none / `auth_mechanism_refused` |
+| 10 | `X-MS-Exchange-Inbox-Rules-Loop`, `X-MS-Exchange-Generated-Message-Source`, `Resent-From` or `X-MS-Exchange-Organization-AutoForwarded` present, or an `Authentication-Results` with `dmarc=fail` / `compauth=fail` | none / `resubmitted` |
+| 11 | From missing, not exactly one `@`, or its domain not ASCII LDH | none / `from_invalid` |
+| 12 | Accepted domains unavailable (Graph error, 403, backoff) | none / `domains_unavailable` |
+| 13 | From domain not exactly one of the tenant's domains | none / `from_domain_not_accepted` |
+| 14 | Sender different from From and its domain not one of them | none / `sender_domain_not_accepted` |
+| 15 | Otherwise | **internal** |
+
+From and Sender are the addresses of the normalised message (`$message->from->address`, `$message->sender->address`),
+so the verdict is about the exact address you read.
 
 - The decision rests on `AuthAs: Internal` + `Originating` and the exact From / Sender domains. The AuthSource suffix is
   **not** proof: external and cross-tenant mail also carries a `.prod.outlook.com` AuthSource (live probes P-2, P-4).
   `AuthMechanism` is an optional pin: `04` was seen on Beacon's tenant (P-1); pin it only if your tenant has
   OnPremises / relay connectors.
+- **Mailbox writers are inside the trust boundary** (exclusion (e)): `internetMessageHeaders` is a stored property of
+  the item, not proof of delivery. A delegate of the mailbox, any app with `Mail.ReadWrite` on it (MailKit's own
+  credential included) or a user who drags an `.eml` into it can create an item with any From and these stamps. Row 3
+  stops drafts and naive client-created items only: no Graph property attests transport delivery (every one, including
+  `PR_MESSAGE_FLAGS` and the delivery time, can be set when an item is created). Enable the feature only on mailboxes
+  with no delegates and no third-party apps that can write to them, restricted by an application access policy; a
+  profile used only for inbound mail needs just `Mail.Read` (the inbound pipeline never writes to the mailbox).
+- Row 3 reads only properties that a move (`POST /messages/{id}/move`) or a mark-read leaves unchanged; it never reads
+  `parentFolderId`, `createdDateTime`, `lastModifiedDateTime`, `isRead` or `changeKey`. A delivered message moved to
+  another folder or marked read stays internal; a created item stays `not_delivered` wherever it is moved.
+- **Send on Behalf**: when the Sender differs from the From and both are accepted, the verdict is `internal` and the
+  Sender wrote the message (the From is the mailbox it was sent on behalf of): credit the Sender, or show it as "Sender
+  on behalf of From".
 - Exact domains only: a listed `contoso.com` does not make `mail.contoso.com` internal, nor the other way round;
   look-alikes (`contoso.com.evil.test`, Cyrillic letters, IDN in Unicode) never match.
 - Never read: `X-MS-Exchange-CrossTenant-*`, `Authentication-Results-Original` (the sender tenant's own `dmarc=none`),
-  `X-EOPTenantAttributedMessage` (it names the receiving tenant).
+  `X-EOPTenantAttributedMessage` (it names the receiving tenant). Header names are compared case-insensitively with
+  surrounding white space ignored, never by prefix (a copy of a stamp with a trailing space in its name is
+  `stamp_ambiguous` next to the real one).
 - Accepted domains: `GET /domains` with the profile's own app token (`isVerified` true, `Email` service), cached per
   tenant in `cache_pool` for `cache_ttl` (checked against the clock: never served stale, no stale-if-error); a failed
-  refresh fails closed for `failure_backoff` without calling Graph again. Graph is called only after rows 1 – 9 pass,
-  so external mail never triggers it. `CachedAcceptedDomainsProvider::invalidate($mailbox)` (public service) drops a
+  refresh fails closed for `failure_backoff` without calling Graph again. An entry fetched "in the future" or older than
+  `cache_ttl` (a TTL lowered since) is a miss. Graph is called only after rows 1 – 11 pass, so external mail never
+  triggers it. Refreshes are not single-flight: when an entry expires, the pods that see an internal message at that
+  moment may each refresh once (bounded by the internal mail rate, at most 10 Graph pages each; accepted). `CachedAcceptedDomainsProvider::invalidate($mailbox)` (public service) drops a
   tenant's entry for every pod. Your own `AcceptedDomainsProviderInterface` (`accepted_domains_provider`) is always
   wrapped by the cache.
 - `domains_unavailable` never throws into the pipeline: the message is handed over with `none` (apply your DMARC rule).

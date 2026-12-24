@@ -14,6 +14,10 @@ code change is needed.
     "mailbox": "shared@contoso.example",
     "accepted_domains": ["contoso.example"],
     "message": {
+        "isDraft": false,
+        "internetMessageId": "<p1-probe-20261224@contoso.example>",
+        "sentDateTime": "2026-12-24T09:12:03Z",
+        "receivedDateTime": "2026-12-24T09:12:05Z",
         "from": {"emailAddress": {"address": "alice@contoso.example"}},
         "sender": {"emailAddress": {"address": "alice@contoso.example"}},
         "internetMessageHeaders": [{"name": "X-MS-Exchange-Organization-AuthAs", "value": "Internal"}]
@@ -22,8 +26,9 @@ code change is needed.
 }
 ```
 
-- `message` is the Graph message resource as `GET /users/{mailbox}/messages/{id}?$select=from,sender,internetMessageHeaders`
-  returns it (keep every header, in Graph's order).
+- `message` is the Graph message resource as `GET /users/{mailbox}/messages/{id}?$select=from,sender,isDraft,internetMessageId,sentDateTime,receivedDateTime,internetMessageHeaders`
+  returns it (keep every header, in Graph's order). The delivery properties of P-1, P-2 and P-4 were added after the
+  capture (audit ZPQ-1); capture them with new probes.
 - `accepted_domains`: the receiving tenant's verified e-mail domains (what `GET /domains` keeps).
 - `expected.verdict` / `expected.reason`: the `InternalSenderResult`; `expected.dmarc`: the DMARC verdict MailKit reads
   (`fromExchange()`: topmost `Authentication-Results`, `Anonymous` mail only).
@@ -54,7 +59,7 @@ Hosts that want certainty can run it on their own tenant:
    mailboxes through the normal MX path (replace `p3-probe@fabrikam.example` / `shared@contoso.example` with your
    test addresses), for example with `swaks --to shared@contoso.example --from p3-probe@fabrikam.example --data P-3-forged-org-headers.eml --server <your MX>`.
 2. Read the received message's `internetMessageHeaders` through Graph.
-3. Sanitise them into `P-3.json` (format above) with `"expected": {"verdict": "none", "reason": "stamp_not_internal"}`
+3. Sanitise them (and the delivery properties) into `P-3.json` (format above) with `"expected": {"verdict": "none", "reason": "stamp_not_internal"}`
    (or `stamp_ambiguous` if a forged copy survives next to Exchange's own stamp). The test then asserts it.
 
 `LiveProbeFixturesTest::testP3ForgedHeadersIfTheFirewallFailed` shows what is at stake: with the forged stamps intact

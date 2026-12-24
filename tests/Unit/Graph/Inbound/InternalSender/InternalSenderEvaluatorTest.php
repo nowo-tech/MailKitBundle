@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Tests\Unit\Graph\Inbound\InternalSender;
 
+use Nowo\MailKitBundle\Graph\GraphMailbox;
 use Nowo\MailKitBundle\Graph\Inbound\Domain\AcceptedDomainsUnavailable;
+use Nowo\MailKitBundle\Graph\Inbound\GraphInboundMessage;
+use Nowo\MailKitBundle\Graph\Inbound\GraphMessageNormalizer;
+use Nowo\MailKitBundle\Graph\Inbound\InboundHtmlSanitizer;
 use Nowo\MailKitBundle\Graph\Inbound\InternalSenderEvaluator;
 use Nowo\MailKitBundle\Graph\Inbound\InternalSenderOptions;
 use Nowo\MailKitBundle\Graph\Inbound\InternalSenderReason;
@@ -27,12 +31,20 @@ use function strtolower;
 
 /**
  * 2.15.0 spec 010: the internal-sender decision table (one case per row, in order) and the spoofing probes S1 – S12 of
- * the contract, against an in-memory accepted-domain list. The domain list is asked only after rows 1 – 9 pass.
+ * the contract, against an in-memory accepted-domain list. The domain list is asked only after rows 1 – 11 pass.
  */
 final class InternalSenderEvaluatorTest extends TestCase
 {
     /** Tenant A's accepted domains. */
     private const DOMAINS = ['example.com', 'acmecorp.onmicrosoft.com', 'mail.sub.example.net'];
+
+    /** Delivery properties of a transport-delivered item (row 3), as Graph returns them. */
+    public const DELIVERY = [
+        'isDraft'           => false,
+        'internetMessageId' => '<AM0PR01MB1234A1B2C3D4E5F6@AM0PR01MB1234.eurprd01.prod.outlook.com>',
+        'sentDateTime'      => '2026-12-24T09:59:58Z',
+        'receivedDateTime'  => '2026-12-24T10:00:00Z',
+    ];
 
     private MemoryAcceptedDomains $domains;
 
@@ -59,7 +71,20 @@ final class InternalSenderEvaluatorTest extends TestCase
             'from'                   => ['emailAddress' => ['name' => 'Alice', 'address' => 'Alice@Example.com']],
             'sender'                 => ['emailAddress' => ['name' => 'Alice', 'address' => 'alice@example.com']],
             'internetMessageHeaders' => $headers ?? self::stamps(),
-        ];
+        ] + self::DELIVERY;
+    }
+
+    /**
+     * The arguments of {@see InternalSenderEvaluator::evaluate()} for a raw Graph message: the mailbox, the message
+     * normalised as the processor does, and the raw resource.
+     *
+     * @param array<mixed> $raw
+     *
+     * @return array{0: GraphMailbox, 1: GraphInboundMessage, 2: array<mixed>}
+     */
+    public static function args(GraphMailbox $mailbox, array $raw, bool $oversized = false): array
+    {
+        return [$mailbox, (new GraphMessageNormalizer(new InboundHtmlSanitizer()))->normalize($mailbox->profile, $mailbox->address, $raw, [], false, $oversized), $raw];
     }
 
     /**
@@ -99,12 +124,12 @@ final class InternalSenderEvaluatorTest extends TestCase
      */
     private function reason(array $message, ?InternalSenderOptions $options = null, bool $oversized = false): ?InternalSenderReason
     {
-        return $this->evaluator($options)->evaluate(GraphApiMock::mailboxA(), $message, $oversized)->reason;
+        return $this->evaluator($options)->evaluate(...self::args(GraphApiMock::mailboxA(), $message, $oversized))->reason;
     }
 
-    public function testRow13AnIntraTenantReplyIsInternal(): void
+    public function testRow15AnIntraTenantReplyIsInternal(): void
     {
-        $result = $this->evaluator()->evaluate(GraphApiMock::mailboxA(), self::internalMessage(), false);
+        $result = $this->evaluator()->evaluate(...self::args(GraphApiMock::mailboxA(), self::internalMessage(), false));
         self::assertTrue($result->isInternal());
         self::assertSame(InternalSenderVerdict::Internal, $result->verdict);
         self::assertNull($result->reason);
@@ -130,26 +155,56 @@ final class InternalSenderEvaluatorTest extends TestCase
         $internal = self::internalMessage();
         yield 'row 1 disabled' => [InternalSenderReason::Disabled, $internal, new InternalSenderOptions(false)];
         yield 'row 2 oversized' => [InternalSenderReason::Oversized, $internal, new InternalSenderOptions(true), true];
-        yield 'row 3 no AuthAs' => [InternalSenderReason::StampMissing, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => null]))];
-        yield 'row 3 no headers at all' => [InternalSenderReason::StampMissing, self::internalMessage(['internetMessageHeaders' => null])];
-        yield 'row 3 garbage headers' => [InternalSenderReason::StampMissing, self::internalMessage(['internetMessageHeaders' => ['x', ['name' => 5, 'value' => 'Internal'], ['value' => 'Internal']]])];
-        yield 'row 4 AuthAs twice' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthAs', 'value' => 'Internal']]))];
-        yield 'row 4 AuthSource twice' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthSource', 'value' => 'AM0PR01MB1234.eurprd01.prod.outlook.com']]))];
-        yield 'row 4 Directionality twice' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'x-ms-exchange-organization-messagedirectionality', 'value' => 'Originating']]))];
-        yield 'row 4 a repeated name without a string value' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthAs', 'value' => null]]))];
-        foreach (['Anonymous', 'Partner', 'External', '', 'Internal, Anonymous', 'NotInternal', 'Internalx'] as $value) {
-            yield 'row 5 AuthAs ' . ($value === '' ? 'empty' : $value) => [InternalSenderReason::StampNotInternal, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => $value]))];
+        foreach ([
+            'draft'                         => ['isDraft' => true],
+            'isDraft missing'               => ['isDraft' => null],
+            'isDraft not a boolean'         => ['isDraft' => 'false'],
+            'never sent'                    => ['sentDateTime' => null],
+            'never received'                => ['receivedDateTime' => null],
+            'sent unreadable'               => ['sentDateTime' => '24/12/2026 09:59'],
+            'received not UTC'              => ['receivedDateTime' => '2026-12-24T10:00:00+01:00'],
+            'received impossible date'      => ['receivedDateTime' => '2026-13-45T10:00:00Z'],
+            'sent after received'           => ['sentDateTime' => '2026-12-24T10:05:01Z'],
+            'no internetMessageId'          => ['internetMessageId' => null],
+            'internetMessageId bare'        => ['internetMessageId' => 'abc@example.com'],
+            'internetMessageId without at'  => ['internetMessageId' => '<abc>'],
+            'internetMessageId with spaces' => ['internetMessageId' => '<a b@example.com>'],
+            'internetMessageId two at'      => ['internetMessageId' => '<a@b@example.com>'],
+        ] as $name => $delivery) {
+            yield 'row 3 ' . $name => [InternalSenderReason::NotDelivered, self::internalMessage($delivery + self::DELIVERY)];
         }
-        yield 'row 6 Incoming' => [InternalSenderReason::NotOriginating, self::internalMessage([], self::stamps(['x-ms-exchange-organization-messagedirectionality' => 'Incoming']))];
-        yield 'row 6 missing' => [InternalSenderReason::NotOriginating, self::internalMessage([], self::stamps(['x-ms-exchange-organization-messagedirectionality' => null]))];
-        yield 'row 7 missing' => [InternalSenderReason::AuthSourceUntrusted, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authsource' => null]))];
+        yield 'row 4 no AuthAs' => [InternalSenderReason::StampMissing, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => null]))];
+        yield 'row 4 no headers at all' => [InternalSenderReason::StampMissing, self::internalMessage(['internetMessageHeaders' => null])];
+        yield 'row 4 garbage headers' => [InternalSenderReason::StampMissing, self::internalMessage(['internetMessageHeaders' => ['x', ['name' => 5, 'value' => 'Internal'], ['value' => 'Internal']]])];
+        yield 'row 5 AuthAs twice' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthAs', 'value' => 'Internal']]))];
+        yield 'row 5 AuthSource twice' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthSource', 'value' => 'AM0PR01MB1234.eurprd01.prod.outlook.com']]))];
+        yield 'row 5 Directionality twice' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'x-ms-exchange-organization-messagedirectionality', 'value' => 'Originating']]))];
+        yield 'row 5 a repeated name without a string value' => [InternalSenderReason::StampAmbiguous, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthAs', 'value' => null]]))];
+        foreach (['Anonymous', 'Partner', 'External', '', 'Internal, Anonymous', 'NotInternal', 'Internalx'] as $value) {
+            yield 'row 6 AuthAs ' . ($value === '' ? 'empty' : $value) => [InternalSenderReason::StampNotInternal, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => $value]))];
+        }
+        yield 'row 7 Incoming' => [InternalSenderReason::NotOriginating, self::internalMessage([], self::stamps(['x-ms-exchange-organization-messagedirectionality' => 'Incoming']))];
+        yield 'row 7 missing' => [InternalSenderReason::NotOriginating, self::internalMessage([], self::stamps(['x-ms-exchange-organization-messagedirectionality' => null]))];
+        yield 'row 8 missing' => [InternalSenderReason::AuthSourceUntrusted, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authsource' => null]))];
         foreach (['x.prod.outlook.com.evil.test', 'evilprod.outlook.com', 'prod.outlook.com', 'exch01.corp.contoso.local', 'exch01.corp.example.com', 'not a host', '1.2.3.4', 'host_name.prod.outlook.com', 'ümlaut.prod.outlook.com'] as $source) {
-            yield 'row 7 ' . $source => [InternalSenderReason::AuthSourceUntrusted, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authsource' => $source]))];
+            yield 'row 8 ' . $source => [InternalSenderReason::AuthSourceUntrusted, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authsource' => $source]))];
         }
         $pinned = new InternalSenderOptions(true, true, ['.prod.outlook.com'], ['04']);
-        yield 'row 8 not listed' => [InternalSenderReason::AuthMechanismRefused, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authmechanism' => '06'])), $pinned];
-        yield 'row 8 missing' => [InternalSenderReason::AuthMechanismRefused, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authmechanism' => null])), $pinned];
-        yield 'row 8 repeated' => [InternalSenderReason::AuthMechanismRefused, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthMechanism', 'value' => '04']])), $pinned];
+        yield 'row 9 not listed' => [InternalSenderReason::AuthMechanismRefused, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authmechanism' => '06'])), $pinned];
+        yield 'row 9 missing' => [InternalSenderReason::AuthMechanismRefused, self::internalMessage([], self::stamps(['x-ms-exchange-organization-authmechanism' => null])), $pinned];
+        yield 'row 9 repeated' => [InternalSenderReason::AuthMechanismRefused, self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-AuthMechanism', 'value' => '04']])), $pinned];
+        foreach ([
+            'inbox rules loop'      => ['name' => 'X-MS-Exchange-Inbox-Rules-Loop', 'value' => 'bob@example.com'],
+            'generated message'     => ['name' => 'X-MS-Exchange-Generated-Message-Source', 'value' => 'Mailbox Rules Agent'],
+            'resent from'           => ['name' => 'Resent-From', 'value' => '<bob@example.com>'],
+            'auto forwarded'        => ['name' => 'X-MS-Exchange-Organization-AutoForwarded', 'value' => 'true'],
+            'rules loop lower case' => ['name' => ' x-ms-exchange-inbox-rules-loop ', 'value' => ''],
+            'dmarc fail'            => ['name' => 'Authentication-Results', 'value' => 'spf=fail smtp.mailfrom=example.com; dkim=none; dmarc=fail action=none header.from=example.com;'],
+            'compauth fail'         => ['name' => 'Authentication-Results', 'value' => 'spf=none; dmarc=none action=none header.from=example.com;compauth=fail reason=601'],
+            'DMARC = FAIL spaced'   => ['name' => 'authentication-results', 'value' => 'mx.example.com; DMARC = FAIL header.from=example.com'],
+        ] as $name => $header) {
+            yield 'row 10 ' . $name => [InternalSenderReason::Resubmitted, self::internalMessage([], self::stamps([], [$header]))];
+        }
         foreach ([
             'no from'              => null,
             'from without address' => ['emailAddress' => ['name' => 'Alice']],
@@ -166,7 +221,7 @@ final class InternalSenderEvaluatorTest extends TestCase
             'two trailing dots'    => ['emailAddress' => ['address' => 'alice@example.com..']],
             'underscore'           => ['emailAddress' => ['address' => 'alice@ex_ample.com']],
         ] as $name => $from) {
-            yield 'row 9 ' . $name => [InternalSenderReason::FromInvalid, self::internalMessage(['from' => $from])];
+            yield 'row 11 ' . $name => [InternalSenderReason::FromInvalid, self::internalMessage(['from' => $from])];
         }
         foreach ([
             'look-alike suffix'   => 'alice@example.com.evil.test',
@@ -178,12 +233,12 @@ final class InternalSenderEvaluatorTest extends TestCase
             'parent of listed'    => 'alice@sub.example.net',
             'other tenant domain' => 'bob@example.org',
         ] as $name => $address) {
-            yield 'row 11 ' . $name => [InternalSenderReason::FromDomainNotAccepted, self::internalMessage(['from' => ['emailAddress' => ['address' => $address]], 'sender' => null])];
+            yield 'row 13 ' . $name => [InternalSenderReason::FromDomainNotAccepted, self::internalMessage(['from' => ['emailAddress' => ['address' => $address]], 'sender' => null])];
         }
-        yield 'row 12 sender outside' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => ['address' => 'mallory@evil.test']]])];
-        yield 'row 12 sender subdomain' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => ['address' => 'alice@mail.example.com']]])];
-        yield 'row 12 sender invalid' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => ['address' => "alice@ex\u{0430}mple.com"]]])];
-        yield 'row 12 sender unreadable' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => []]])];
+        yield 'row 14 sender outside' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => ['address' => 'mallory@evil.test']]])];
+        yield 'row 14 sender subdomain' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => ['address' => 'alice@mail.example.com']]])];
+        yield 'row 14 sender invalid' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => ['address' => "alice@ex\u{0430}mple.com"]]])];
+        yield 'row 14 sender unreadable' => [InternalSenderReason::SenderDomainNotAccepted, self::internalMessage(['sender' => ['emailAddress' => []]])];
     }
 
     /**
@@ -192,15 +247,85 @@ final class InternalSenderEvaluatorTest extends TestCase
     #[DataProvider('rows')]
     public function testDecisionTable(InternalSenderReason $expected, array $message, ?InternalSenderOptions $options = null, bool $oversized = false): void
     {
-        $result = $this->evaluator($options)->evaluate(GraphApiMock::mailboxA(), $message, $oversized);
+        $result = $this->evaluator($options)->evaluate(...self::args(GraphApiMock::mailboxA(), $message, $oversized));
         self::assertSame(InternalSenderVerdict::None, $result->verdict);
         self::assertSame($expected, $result->reason);
         self::assertFalse($result->isInternal());
-        // Rows 1 – 9 never ask for the domains (no Graph call for external mail).
-        $asked = !in_array($expected, [InternalSenderReason::Disabled, InternalSenderReason::Oversized, InternalSenderReason::StampMissing, InternalSenderReason::StampAmbiguous, InternalSenderReason::StampNotInternal, InternalSenderReason::NotOriginating, InternalSenderReason::AuthSourceUntrusted, InternalSenderReason::AuthMechanismRefused, InternalSenderReason::FromInvalid], true);
+        // Rows 1 – 11 never ask for the domains (no Graph call for external mail).
+        $asked = !in_array($expected, [InternalSenderReason::Disabled, InternalSenderReason::Oversized, InternalSenderReason::NotDelivered, InternalSenderReason::StampMissing, InternalSenderReason::StampAmbiguous, InternalSenderReason::StampNotInternal, InternalSenderReason::NotOriginating, InternalSenderReason::AuthSourceUntrusted, InternalSenderReason::AuthMechanismRefused, InternalSenderReason::Resubmitted, InternalSenderReason::FromInvalid], true);
         self::assertSame($asked ? [GraphApiMock::TENANT_A] : [], $this->domains->calls);
         // Disabled is never logged; every other verdict is logged with the profile and the reason code only.
         self::assertSame($expected === InternalSenderReason::Disabled ? [] : [['bundle' => 'NowoMailKitBundle', 'profile' => 'acme', 'verdict' => 'none', 'reason' => $expected->value]], array_values(array_map(static fn (array $record): array => $record['context'], array_filter($this->logger->records, static fn (array $record): bool => $record['level'] === 'info'))));
+    }
+
+    public function testRow10KeepsOtherResultsAndNearMisses(): void
+    {
+        // Results that are not a failure, look-alike names and -Original never count as resubmitted.
+        foreach ([
+            ['name' => 'Authentication-Results', 'value' => 'dkim=none; dmarc=none action=none header.from=example.com; compauth=softfail reason=201'],
+            ['name' => 'Authentication-Results', 'value' => 'dmarc=pass; compauth=pass reason=100; comment (dmarc=failure-like text)'],
+            ['name' => 'Authentication-Results-Original', 'value' => 'dmarc=fail; compauth=fail'],
+            ['name' => 'X-Resent-From', 'value' => 'bob@example.com'],
+            ['name' => 'X-MS-Exchange-Inbox-Rules-Loop-Original', 'value' => 'bob@example.com'],
+        ] as $header) {
+            self::assertNull($this->reason(self::internalMessage([], self::stamps([], [$header]))), $header['name'] . ': ' . $header['value']);
+        }
+    }
+
+    public function testRow3DeliveryEvidenceSurvivesMovesAndMarkRead(): void
+    {
+        // A delivered message after POST /messages/{id}/move and PATCH isRead (Beacon's delegated token): only
+        // parentFolderId, id, changeKey, isRead, lastModifiedDateTime (and possibly createdDateTime) change. None is read.
+        $moved = self::internalMessage([
+            'id'                   => 'AAMkMovedId',
+            'parentFolderId'       => 'AAMkArchiveFolder',
+            'changeKey'            => 'CQAAABYAAAB2',
+            'isRead'               => true,
+            'createdDateTime'      => '2026-12-27T08:00:00Z',
+            'lastModifiedDateTime' => '2026-12-27T08:00:01Z',
+        ]);
+        self::assertNull($this->reason($moved), 'a moved, read delivered message stays internal');
+        self::assertNull($this->reason(['parentFolderId' => 'AAMkInbox', 'isRead' => false] + $moved), 'whatever the folder');
+        // A created item (Graph POST /messages, isDraft false forced but never sent) gains nothing from a move.
+        $created = self::internalMessage(['sentDateTime' => null, 'parentFolderId' => 'AAMkInbox', 'createdDateTime' => '2026-12-24T10:00:00Z']);
+        self::assertSame(InternalSenderReason::NotDelivered, $this->reason($created));
+        self::assertSame(InternalSenderReason::NotDelivered, $this->reason(['id' => 'AAMkMovedId', 'parentFolderId' => 'AAMkArchiveFolder', 'isRead' => true, 'lastModifiedDateTime' => '2026-12-27T08:00:01Z'] + $created));
+        // A draft moved into the folder stays a draft.
+        self::assertSame(InternalSenderReason::NotDelivered, $this->reason(self::internalMessage(['isDraft' => true, 'parentFolderId' => 'AAMkInbox'])));
+        self::assertSame([GraphApiMock::TENANT_A, GraphApiMock::TENANT_A], $this->domains->calls, 'not_delivered never reads the domains');
+    }
+
+    public function testRow3ShapesOfClientCreatedItems(): void
+    {
+        // Draft as Graph creates it by default (POST /users/{id}/messages): isDraft true, no sentDateTime.
+        self::assertSame(InternalSenderReason::NotDelivered, $this->reason(self::internalMessage(['isDraft' => true, 'sentDateTime' => null])));
+        // Created and marked non-draft through PR_MESSAGE_FLAGS, never sent or received.
+        self::assertSame(InternalSenderReason::NotDelivered, $this->reason(self::internalMessage(['sentDateTime' => null, 'receivedDateTime' => null])));
+        // An imported .eml without a Message-ID line.
+        self::assertSame(InternalSenderReason::NotDelivered, $this->reason(self::internalMessage(['internetMessageId' => null])));
+        // An imported .eml (or a crafted item) carrying complete delivery evidence and the stamps: internal. Mailbox
+        // writers are inside the trust boundary (SECURITY exclusion (e)); the check is a filter, not proof.
+        $imported = self::internalMessage(['internetMessageId' => '<CAF0imported@mail.example.com>', 'sentDateTime' => '2025-01-02T03:04:05Z', 'receivedDateTime' => '2026-12-24T10:00:00Z', 'createdDateTime' => '2026-12-24T10:00:00Z']);
+        self::assertNull($this->reason($imported));
+    }
+
+    public function testFromAndSenderAreTheNormalisedAddresses(): void
+    {
+        // ZPQ-4: the verdict is computed on the address the host reads (InboundAddress: lower case, no spaces, quotes or brackets).
+        [$mailbox, $message, $raw] = self::args(GraphApiMock::mailboxA(), self::internalMessage(['from' => ['emailAddress' => ['address' => ' <Alice@Example.COM> ']], 'sender' => ['emailAddress' => ['address' => '"alice"@example.com']]]));
+        self::assertSame('alice@example.com', $message->from?->address);
+        self::assertSame('alice@example.com', $message->sender?->address);
+        self::assertTrue($this->evaluator()->evaluate($mailbox, $message, $raw)->isInternal());
+        // A quoted local part holding an @ becomes two @ once normalised: invalid, as the host would see it.
+        self::assertSame(InternalSenderReason::FromInvalid, $this->reason(self::internalMessage(['from' => ['emailAddress' => ['address' => '"ceo@example.com"@evil.test']]])));
+    }
+
+    public function testSendOnBehalfIsInternalAndTheSenderIsTheAuthor(): void
+    {
+        // ZPQ-3: Sender ≠ From, both accepted (Send on Behalf). Internal; the host credits the Sender (documented).
+        [$mailbox, $message, $raw] = self::args(GraphApiMock::mailboxA(), self::internalMessage(['from' => ['emailAddress' => ['address' => 'ceo@example.com']], 'sender' => ['emailAddress' => ['address' => 'bob@acmecorp.onmicrosoft.com']]]));
+        self::assertTrue($this->evaluator()->evaluate($mailbox, $message, $raw)->isInternal());
+        self::assertNotSame($message->from?->address, $message->sender?->address);
     }
 
     public function testRowsApplyInOrder(): void
@@ -209,25 +334,27 @@ final class InternalSenderEvaluatorTest extends TestCase
         $everythingWrong = self::internalMessage(['from' => null], self::stamps(['x-ms-exchange-organization-authas' => 'Anonymous', 'x-ms-exchange-organization-messagedirectionality' => 'Incoming', 'x-ms-exchange-organization-authsource' => 'evil.test']));
         self::assertSame(InternalSenderReason::Disabled, $this->reason($everythingWrong, new InternalSenderOptions(false), true));
         self::assertSame(InternalSenderReason::Oversized, $this->reason($everythingWrong, null, true));
+        self::assertSame(InternalSenderReason::NotDelivered, $this->reason(['isDraft' => true] + $everythingWrong), 'row 3 before row 4');
         self::assertSame(InternalSenderReason::StampNotInternal, $this->reason($everythingWrong));
-        self::assertSame(InternalSenderReason::StampMissing, $this->reason(self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => null], [['name' => 'X-MS-Exchange-Organization-AuthSource', 'value' => 'x.prod.outlook.com']]))), 'row 3 before row 4');
-        self::assertSame(InternalSenderReason::StampAmbiguous, $this->reason(self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => 'Anonymous'], [['name' => 'X-MS-Exchange-Organization-AuthAs', 'value' => 'Internal']]))), 'row 4 before row 5');
+        self::assertSame(InternalSenderReason::StampMissing, $this->reason(self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => null], [['name' => 'X-MS-Exchange-Organization-AuthSource', 'value' => 'x.prod.outlook.com']]))), 'row 4 before row 4');
+        self::assertSame(InternalSenderReason::StampAmbiguous, $this->reason(self::internalMessage([], self::stamps(['x-ms-exchange-organization-authas' => 'Anonymous'], [['name' => 'X-MS-Exchange-Organization-AuthAs', 'value' => 'Internal']]))), 'row 5 before row 5');
         self::assertSame(InternalSenderReason::NotOriginating, $this->reason(self::internalMessage(['from' => null], self::stamps(['x-ms-exchange-organization-messagedirectionality' => 'Incoming', 'x-ms-exchange-organization-authsource' => 'evil.test']))));
         self::assertSame(InternalSenderReason::AuthSourceUntrusted, $this->reason(self::internalMessage(['from' => null], self::stamps(['x-ms-exchange-organization-authsource' => 'evil.test']))));
+        self::assertSame(InternalSenderReason::Resubmitted, $this->reason(self::internalMessage(['from' => null], self::stamps([], [['name' => 'Resent-From', 'value' => 'x']]))), 'row 10 before row 11');
         self::assertSame(InternalSenderReason::FromInvalid, $this->reason(self::internalMessage(['from' => null])));
         $this->domains->failure = new AcceptedDomainsUnavailable(AcceptedDomainsUnavailable::GRAPH_ERROR);
-        self::assertSame(InternalSenderReason::DomainsUnavailable, $this->reason(self::internalMessage(['from' => ['emailAddress' => ['address' => 'a@evil.test']]])), 'row 10 before row 11');
+        self::assertSame(InternalSenderReason::DomainsUnavailable, $this->reason(self::internalMessage(['from' => ['emailAddress' => ['address' => 'a@evil.test']]])), 'row 12 before row 11');
         $this->domains->failure = null;
-        self::assertSame(InternalSenderReason::FromDomainNotAccepted, $this->reason(self::internalMessage(['from' => ['emailAddress' => ['address' => 'a@evil.test']], 'sender' => ['emailAddress' => ['address' => 'b@evil.test']]])), 'row 11 before row 12');
+        self::assertSame(InternalSenderReason::FromDomainNotAccepted, $this->reason(self::internalMessage(['from' => ['emailAddress' => ['address' => 'a@evil.test']], 'sender' => ['emailAddress' => ['address' => 'b@evil.test']]])), 'row 13 before row 12');
     }
 
     public function testOptionalChecksCanBeRelaxed(): void
     {
-        // require_originating off: a missing / Incoming directionality passes row 6.
+        // require_originating off: a missing / Incoming directionality passes row 7.
         $relaxed = new InternalSenderOptions(true, false);
         self::assertNull($this->reason(self::internalMessage([], self::stamps(['x-ms-exchange-organization-messagedirectionality' => null])), $relaxed));
         self::assertNull($this->reason(self::internalMessage([], self::stamps(['x-ms-exchange-organization-messagedirectionality' => 'Incoming'])), $relaxed));
-        // A repeated directionality is still ambiguous (row 4 does not depend on row 6).
+        // A repeated directionality is still ambiguous (row 5 does not depend on row 6).
         self::assertSame(InternalSenderReason::StampAmbiguous, $this->reason(self::internalMessage([], self::stamps([], [['name' => 'X-MS-Exchange-Organization-MessageDirectionality', 'value' => 'Incoming']])), $relaxed));
         // auth_mechanisms empty: any or no mechanism; pinned: the listed value, case-insensitively.
         self::assertNull($this->reason(self::internalMessage([], self::stamps(['x-ms-exchange-organization-authmechanism' => null]))));
@@ -263,9 +390,9 @@ final class InternalSenderEvaluatorTest extends TestCase
         self::assertSame(InternalSenderReason::StampMissing, $this->reason(self::internalMessage([], $crossTenant)));
         // A valid internal message is not affected by CrossTenant headers in any shape (repeated, contradicting).
         self::assertNull($this->reason(self::internalMessage([], self::stamps([], [...$crossTenant, ['name' => 'X-MS-Exchange-CrossTenant-AuthAs', 'value' => 'Anonymous']]))));
-        // Tenant B's domains are not internal for tenant A (rows 10 – 12 use the mailbox's own tenant).
+        // Tenant B's domains are not internal for tenant A (rows 12 – 14 use the mailbox's own tenant).
         self::assertSame(InternalSenderReason::FromDomainNotAccepted, $this->reason(self::internalMessage(['from' => ['emailAddress' => ['address' => 'bob@example.org']], 'sender' => null])));
-        $result = $this->evaluator()->evaluate(GraphApiMock::mailboxB(), self::internalMessage(['from' => ['emailAddress' => ['address' => 'bob@example.org']], 'sender' => null]), false);
+        $result = $this->evaluator()->evaluate(...self::args(GraphApiMock::mailboxB(), self::internalMessage(['from' => ['emailAddress' => ['address' => 'bob@example.org']], 'sender' => null]), false));
         self::assertTrue($result->isInternal());
         self::assertSame(GraphApiMock::TENANT_B, $this->domains->calls[2]);
     }
@@ -302,7 +429,7 @@ final class InternalSenderEvaluatorTest extends TestCase
         self::assertNull($this->reason(self::internalMessage(['sender' => ['emailAddress' => ['address' => 'shared@acmecorp.onmicrosoft.com']]])));
     }
 
-    public function testRow10EveryProviderFailureFailsClosedWithoutThrowing(): void
+    public function testRow12EveryProviderFailureFailsClosedWithoutThrowing(): void
     {
         foreach ([new AcceptedDomainsUnavailable(AcceptedDomainsUnavailable::FORBIDDEN), new RuntimeException('host provider bug with alice@example.com')] as $failure) {
             $this->logger->records  = [];
@@ -335,8 +462,8 @@ final class InternalSenderEvaluatorTest extends TestCase
 
     public function testNoMessageDataInTheLogs(): void
     {
-        $this->evaluator()->evaluate(GraphApiMock::mailboxA(), self::internalMessage(['sender' => ['emailAddress' => ['address' => 'relay@evil.test']]]), false);
-        $this->evaluator()->evaluate(GraphApiMock::mailboxA(), self::internalMessage(), false);
+        $this->evaluator()->evaluate(...self::args(GraphApiMock::mailboxA(), self::internalMessage(['sender' => ['emailAddress' => ['address' => 'relay@evil.test']]]), false));
+        $this->evaluator()->evaluate(...self::args(GraphApiMock::mailboxA(), self::internalMessage(), false));
         $logs = print_r($this->logger->records, true);
         foreach (['alice', 'Alice', 'example.com', 'evil.test', 'outlook.com', 'Internal', 'Originating'] as $needle) {
             self::assertStringNotContainsString($needle, $logs);
@@ -352,8 +479,8 @@ final class InternalSenderEvaluatorTest extends TestCase
         }
         self::assertSame([], $reflection->getStaticProperties());
         $evaluator = $this->evaluator();
-        $first     = $evaluator->evaluate(GraphApiMock::mailboxA(), self::internalMessage(), false);
-        $evaluator->evaluate(GraphApiMock::mailboxA(), self::internalMessage(['sender' => ['emailAddress' => ['address' => 'x@evil.test']]]), false);
-        self::assertEquals($first, $evaluator->evaluate(GraphApiMock::mailboxA(), self::internalMessage(), false));
+        $first     = $evaluator->evaluate(...self::args(GraphApiMock::mailboxA(), self::internalMessage(), false));
+        $evaluator->evaluate(...self::args(GraphApiMock::mailboxA(), self::internalMessage(['sender' => ['emailAddress' => ['address' => 'x@evil.test']]]), false));
+        self::assertEquals($first, $evaluator->evaluate(...self::args(GraphApiMock::mailboxA(), self::internalMessage(), false)));
     }
 }

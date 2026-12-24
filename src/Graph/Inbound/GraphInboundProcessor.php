@@ -52,7 +52,7 @@ final class GraphInboundProcessor
     public const ID_PATTERN = '/^[A-Za-z0-9+\/=_-]{1,512}\z/';
 
     /** Fields read from Graph. */
-    public const SELECT = 'id,internetMessageId,conversationId,subject,from,sender,replyTo,toRecipients,ccRecipients,receivedDateTime,body,hasAttachments,internetMessageHeaders';
+    public const SELECT = 'id,internetMessageId,conversationId,subject,from,sender,replyTo,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isDraft,body,hasAttachments,internetMessageHeaders';
 
     /** Fields read from an oversized message (no body, no headers). */
     public const SELECT_OVERSIZED = 'id,internetMessageId,conversationId,subject,from,sender,replyTo,toRecipients,ccRecipients,receivedDateTime,hasAttachments';
@@ -149,8 +149,8 @@ final class GraphInboundProcessor
             if (!$oversized && ($data['hasAttachments'] ?? false) === true) {
                 [$attachments, $attachedMessage] = $this->attachments($mailbox, $path);
             }
-            $message = $this->normalizer->normalize($profile, $mailbox->address, $data, $attachments, $attachedMessage, $oversized)
-                ->withInternalSender($this->internalSender?->evaluate($mailbox, $data, $oversized) ?? InternalSenderResult::none(InternalSenderReason::Disabled));
+            $message  = $this->normalizer->normalize($profile, $mailbox->address, $data, $attachments, $attachedMessage, $oversized);
+            $message  = $message->withInternalSender($this->internalSender?->evaluate($mailbox, $message, $data) ?? InternalSenderResult::none(InternalSenderReason::Disabled));
             $decision = $this->handler->handle($message);
         } catch (Throwable $exception) {
             $this->releaseClaim($profile, $key);

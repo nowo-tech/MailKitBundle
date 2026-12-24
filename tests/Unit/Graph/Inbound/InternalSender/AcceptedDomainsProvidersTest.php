@@ -241,9 +241,9 @@ final class AcceptedDomainsProvidersTest extends TestCase
         $this->clock->sleep(300);
         $inner->failure = new RuntimeException('Graph down');
         $evaluator      = new InternalSenderEvaluator($cached, new InternalSenderOptions(true), $this->logger);
-        self::assertSame(InternalSenderReason::DomainsUnavailable, $evaluator->evaluate(GraphApiMock::mailboxA(), InternalSenderEvaluatorTest::internalMessage(), false)->reason);
+        self::assertSame(InternalSenderReason::DomainsUnavailable, $evaluator->evaluate(...InternalSenderEvaluatorTest::args(GraphApiMock::mailboxA(), InternalSenderEvaluatorTest::internalMessage(), false))->reason);
         self::assertSame(['v' => 1, 'failed_until' => 1_798_107_121], $pool->getItem(CachedAcceptedDomainsProvider::key(GraphApiMock::mailboxA()))->get(), 'a non-domain failure also backs off');
-        self::assertSame(InternalSenderReason::DomainsUnavailable, $evaluator->evaluate(GraphApiMock::mailboxA(), InternalSenderEvaluatorTest::internalMessage(), false)->reason);
+        self::assertSame(InternalSenderReason::DomainsUnavailable, $evaluator->evaluate(...InternalSenderEvaluatorTest::args(GraphApiMock::mailboxA(), InternalSenderEvaluatorTest::internalMessage(), false))->reason);
         self::assertCount(4, $inner->calls);
         self::assertStringNotContainsString('example.com', print_r($this->logger->records, true));
     }
@@ -264,6 +264,9 @@ final class AcceptedDomainsProvidersTest extends TestCase
             'string expiry'    => ['v' => 1, 'domains' => ['evil.test'], 'fetched_at' => $now, 'expires_at' => (string) ($now + 600)],
             'marker string'    => ['v' => 1, 'failed_until' => (string) ($now + 600)],
             'old marker'       => ['v' => 1, 'failed_until' => $now],
+            // ZPQ-6: fetched in the future (clock rollback, foreign writer), or living longer than cache_ttl.
+            'fetched in future' => ['v' => 1, 'domains' => ['evil.test'], 'fetched_at' => $now + 1, 'expires_at' => $now + 600],
+            'over the ttl'      => ['v' => 1, 'domains' => ['evil.test'], 'fetched_at' => $now - 10, 'expires_at' => $now + 3591],
         ];
         foreach ($bad as $name => $value) {
             $inner = new MemoryAcceptedDomains([GraphApiMock::TENANT_A => ['example.com']], $this->clock);
@@ -276,6 +279,15 @@ final class AcceptedDomainsProvidersTest extends TestCase
             $inner->failure = new AcceptedDomainsUnavailable(AcceptedDomainsUnavailable::FORBIDDEN);
             self::assertSame(AcceptedDomainsUnavailable::FORBIDDEN, $this->unavailable($this->cached($inner, $pool)), $name);
         }
+
+        // ZPQ-6: an entry written under a longer TTL is a miss once cache_ttl is lowered; at the cap it is a hit.
+        $inner = new MemoryAcceptedDomains([GraphApiMock::TENANT_A => ['example.com']], $this->clock);
+        $pool  = new ArrayAdapter();
+        $pool->save($pool->getItem($key)->set(['v' => 1, 'domains' => ['evil.test'], 'fetched_at' => $now - 100, 'expires_at' => $now + 3500]));
+        self::assertSame(['example.com'], $this->cached($inner, $pool, 600)->acceptedDomains(GraphApiMock::mailboxA())->domains, 'ttl lowered since');
+        $pool->save($pool->getItem($key)->set(['v' => 1, 'domains' => ['example.org'], 'fetched_at' => $now - 100, 'expires_at' => $now + 500]));
+        self::assertSame(['example.org'], $this->cached($inner, $pool, 600)->acceptedDomains(GraphApiMock::mailboxA())->domains, 'expires_at = fetched_at + ttl is fresh');
+        self::assertCount(1, $inner->calls);
 
         // A provider answering a list that has already expired: never used, backs off.
         $inner      = new MemoryAcceptedDomains([GraphApiMock::TENANT_A => ['example.com']], $this->clock);
@@ -346,9 +358,9 @@ final class AcceptedDomainsProvidersTest extends TestCase
         $this->mock->tenantDomains = [GraphApiMock::TENANT_A => [self::domain('example.com')], GraphApiMock::TENANT_B => [self::domain('example.org')]];
         $evaluator                 = new InternalSenderEvaluator($this->cached($this->graph(), new ArrayAdapter()), new InternalSenderOptions(true));
         $fromB                     = InternalSenderEvaluatorTest::internalMessage(['from' => ['emailAddress' => ['address' => 'bob@example.org']], 'sender' => null]);
-        self::assertSame(InternalSenderReason::FromDomainNotAccepted, $evaluator->evaluate(GraphApiMock::mailboxA(), $fromB, false)->reason);
-        self::assertTrue($evaluator->evaluate(GraphApiMock::mailboxB(), $fromB, false)->isInternal());
-        self::assertTrue($evaluator->evaluate(GraphApiMock::mailboxA(), InternalSenderEvaluatorTest::internalMessage(), false)->isInternal());
+        self::assertSame(InternalSenderReason::FromDomainNotAccepted, $evaluator->evaluate(...InternalSenderEvaluatorTest::args(GraphApiMock::mailboxA(), $fromB, false))->reason);
+        self::assertTrue($evaluator->evaluate(...InternalSenderEvaluatorTest::args(GraphApiMock::mailboxB(), $fromB, false))->isInternal());
+        self::assertTrue($evaluator->evaluate(...InternalSenderEvaluatorTest::args(GraphApiMock::mailboxA(), InternalSenderEvaluatorTest::internalMessage(), false))->isInternal());
         self::assertCount(2, $this->mock->matching('/v1.0/domains', 'GET'), 'one /domains read per tenant');
     }
 

@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Graph\Inbound;
 
+use DateTimeImmutable;
+use Exception;
 use Nowo\MailKitBundle\Graph\GraphMailbox;
 use Nowo\MailKitBundle\Graph\Inbound\Domain\AcceptedDomains;
 use Nowo\MailKitBundle\Graph\Inbound\Domain\AcceptedDomainsProviderInterface;
@@ -15,6 +17,7 @@ use function count;
 use function in_array;
 use function is_array;
 use function is_string;
+use function preg_match;
 use function str_ends_with;
 use function strrpos;
 use function strtolower;
@@ -30,18 +33,31 @@ use function trim;
  * Decision table, top to bottom, first matching row wins:
  *
  * 1. feature off: `disabled`; 2. oversized (no headers read): `oversized`;
- * 3. no `X-MS-Exchange-Organization-AuthAs`: `stamp_missing`;
- * 4. more than one `AuthAs`, `AuthSource` or `MessageDirectionality`: `stamp_ambiguous`;
- * 5. `AuthAs` other than `Internal`: `stamp_not_internal`;
- * 6. with `require_originating`, `MessageDirectionality` missing or not `Originating`: `not_originating`;
- * 7. `AuthSource` missing, not an LDH host name, or not under a configured suffix: `auth_source_untrusted`;
- * 8. with `auth_mechanisms`, `AuthMechanism` missing, repeated or not listed: `auth_mechanism_refused`;
- * 9. From missing, not exactly one `@`, or its domain not ASCII LDH: `from_invalid`;
- * 10. accepted domains unavailable: `domains_unavailable` (fail closed);
- * 11. From domain not in the list (exact match): `from_domain_not_accepted`;
- * 12. Sender present, different from the From, and its domain (row 9 applied) not in the list:
+ * 3. no delivery evidence (`isDraft` not false, `sentDateTime` / `receivedDateTime` missing or unreadable, sent more
+ *    than 5 minutes after received, `internetMessageId` not `<local@domain>`): `not_delivered`;
+ * 4. no `X-MS-Exchange-Organization-AuthAs`: `stamp_missing`;
+ * 5. more than one `AuthAs`, `AuthSource` or `MessageDirectionality`: `stamp_ambiguous`;
+ * 6. `AuthAs` other than `Internal`: `stamp_not_internal`;
+ * 7. with `require_originating`, `MessageDirectionality` missing or not `Originating`: `not_originating`;
+ * 8. `AuthSource` missing, not an LDH host name, or not under a configured suffix: `auth_source_untrusted`;
+ * 9. with `auth_mechanisms`, `AuthMechanism` missing, repeated or not listed: `auth_mechanism_refused`;
+ * 10. `X-MS-Exchange-Inbox-Rules-Loop`, `X-MS-Exchange-Generated-Message-Source`, `Resent-From` or
+ *     `X-MS-Exchange-Organization-AutoForwarded` present, or an `Authentication-Results` with `dmarc=fail` or
+ *     `compauth=fail`: `resubmitted`;
+ * 11. From missing, not exactly one `@`, or its domain not ASCII LDH: `from_invalid`;
+ * 12. accepted domains unavailable: `domains_unavailable` (fail closed);
+ * 13. From domain not in the list (exact match): `from_domain_not_accepted`;
+ * 14. Sender present, different from the From, and its domain (row 11 applied) not in the list:
  *     `sender_domain_not_accepted`;
- * 13. otherwise: internal.
+ * 15. otherwise: internal.
+ *
+ * From and Sender are the addresses already normalised into the {@see GraphInboundMessage} (`InboundAddress`), so
+ * the checked address is the one the host reads (audit ZPQ-4). The delivery evidence (row 3) uses only properties a
+ * move or a mark-read keeps (`isDraft`, `sentDateTime`, `receivedDateTime`, `internetMessageId`), never
+ * `parentFolderId`, `lastModifiedDateTime`, `createdDateTime`, `isRead` or `changeKey`: a moved delivered message
+ * stays internal, a moved created item stays `not_delivered`. It filters drafts and naive client-created items; it is
+ * not proof, since whoever can write to the mailbox can set these properties (audit ZPQ-1: mailbox writers are inside
+ * the trust boundary).
  *
  * The decision rests on `AuthAs: Internal` + `MessageDirectionality: Originating` and the exact accepted From / Sender
  * domains. The AuthSource suffix (row 7) is a sanity check only — external and cross-tenant mail carries a
@@ -49,9 +65,11 @@ use function trim;
  * Beacon's tenant, probe P-1). Internal mail carries `dmarc=none`: this verdict never depends on, nor yields, a DMARC
  * pass.
  *
- * Header names are compared case-insensitively and exactly (never by prefix); values are trimmed and compared case-insensitively as whole tokens.
+ * Header names are compared case-insensitively with surrounding white space ignored, never by prefix (a copy with a
+ * trailing space next to the real stamp is `stamp_ambiguous`); values are trimmed and compared case-insensitively as
+ * whole tokens.
  * `X-MS-Exchange-CrossTenant-*`, `Authentication-Results-Original` (the sender tenant's own results, `dmarc=none`
- * like internal mail) and `X-EOPTenantAttributedMessage` (it names the receiving tenant) are never read. The accepted domains are fetched only after rows 1 – 9 pass,
+ * like internal mail) and `X-EOPTenantAttributedMessage` (it names the receiving tenant) are never read. The accepted domains are fetched only after rows 1 – 11 pass,
  * so external mail never triggers a Graph call. Never throws: a failure of the provider is `domains_unavailable`.
  *
  * Stateless (FrankenPHP worker mode); logs carry the profile and the reason code only.
@@ -72,8 +90,26 @@ final class InternalSenderEvaluator
     /** `X-MS-Exchange-Organization-MessageDirectionality`, lower-cased. */
     public const DIRECTIONALITY = 'x-ms-exchange-organization-messagedirectionality';
 
+    /** Headers whose presence marks a resubmitted (redirected, forwarded, resent, generated) message, lower-cased. */
+    public const RESUBMISSION_HEADERS = ['x-ms-exchange-inbox-rules-loop', 'x-ms-exchange-generated-message-source', 'resent-from', 'x-ms-exchange-organization-autoforwarded'];
+
+    /** `Authentication-Results`, lower-cased (every one is read, only for a `dmarc=fail` / `compauth=fail`). */
+    public const AUTHENTICATION_RESULTS = 'authentication-results';
+
+    /** Most seconds `sentDateTime` may follow `receivedDateTime` (clock skew between transport servers). */
+    public const SENT_AFTER_RECEIVED_SKEW = 300;
+
     /** The only headers read. */
-    private const READ = [self::AUTH_AS, self::AUTH_SOURCE, self::AUTH_MECHANISM, self::DIRECTIONALITY];
+    private const READ = [self::AUTH_AS, self::AUTH_SOURCE, self::AUTH_MECHANISM, self::DIRECTIONALITY, self::AUTHENTICATION_RESULTS, ...self::RESUBMISSION_HEADERS];
+
+    /** A Graph UTC date-time (`2026-12-24T10:00:00Z`, optional fraction). */
+    private const DATE_TIME = '/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?Z\z/';
+
+    /** An `internetMessageId` as transport writes it: `<local@domain>`, no white space or nested brackets. */
+    private const MESSAGE_ID = '/^<[^<>@\s]{1,900}@[^<>@\s]{1,255}>\z/';
+
+    /** A failing DMARC or composite-authentication result inside an `Authentication-Results` value. */
+    private const AUTH_FAIL = '/(?:^|[\s;])(?:dmarc|compauth)\s*=\s*fail(?![a-z0-9-])/i';
 
     /**
      * @param AcceptedDomainsProviderInterface $domains the tenant's accepted domains (cached)
@@ -88,12 +124,12 @@ final class InternalSenderEvaluator
     /**
      * The verdict of one message.
      *
-     * @param array<mixed> $graphMessage the Graph message resource as fetched by the processor
-     * @param bool $oversized the message was over the size limit (no headers were read)
+     * @param GraphInboundMessage $message the message normalised from `$graphMessage` (its From, Sender and oversized flag are used)
+     * @param array<mixed> $graphMessage the Graph message resource as fetched by the processor (headers and delivery properties)
      */
-    public function evaluate(GraphMailbox $mailbox, array $graphMessage, bool $oversized): InternalSenderResult
+    public function evaluate(GraphMailbox $mailbox, GraphInboundMessage $message, array $graphMessage): InternalSenderResult
     {
-        $result = $this->decide($mailbox, $graphMessage, $oversized);
+        $result = $this->decide($mailbox, $message, $graphMessage);
         if ($result->reason !== InternalSenderReason::Disabled) {
             $this->logger?->info('Microsoft Graph inbound internal-sender verdict.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'verdict' => $result->verdict->value, 'reason' => $result->reason?->value]);
         }
@@ -102,17 +138,20 @@ final class InternalSenderEvaluator
     }
 
     /**
-     * @param array<mixed> $message
+     * @param array<mixed> $data
      */
-    private function decide(GraphMailbox $mailbox, array $message, bool $oversized): InternalSenderResult
+    private function decide(GraphMailbox $mailbox, GraphInboundMessage $message, array $data): InternalSenderResult
     {
         if (!$this->options->enabled) {
             return InternalSenderResult::none(InternalSenderReason::Disabled);
         }
-        if ($oversized) {
+        if ($message->oversized) {
             return InternalSenderResult::none(InternalSenderReason::Oversized);
         }
-        $headers = self::stamps($message['internetMessageHeaders'] ?? null);
+        if (!self::delivered($data)) {
+            return InternalSenderResult::none(InternalSenderReason::NotDelivered);
+        }
+        $headers = self::stamps($data['internetMessageHeaders'] ?? null);
         if (!isset($headers[self::AUTH_AS])) {
             return InternalSenderResult::none(InternalSenderReason::StampMissing);
         }
@@ -134,7 +173,10 @@ final class InternalSenderEvaluator
         if ($this->options->authMechanisms !== [] && (count($mechanisms) !== 1 || !in_array(strtolower($mechanisms[0]), $this->options->authMechanisms, true))) {
             return InternalSenderResult::none(InternalSenderReason::AuthMechanismRefused);
         }
-        $from       = self::address($message['from'] ?? null);
+        if (self::resubmitted($headers)) {
+            return InternalSenderResult::none(InternalSenderReason::Resubmitted);
+        }
+        $from       = $message->from?->address;
         $fromDomain = $from === null ? null : self::domainOf($from);
         if ($fromDomain === null) {
             return InternalSenderResult::none(InternalSenderReason::FromInvalid);
@@ -150,9 +192,9 @@ final class InternalSenderEvaluator
         if (!$accepted->contains($fromDomain)) {
             return InternalSenderResult::none(InternalSenderReason::FromDomainNotAccepted);
         }
-        if (($message['sender'] ?? null) !== null) {
-            $sender = self::address($message['sender']);
-            if ($sender === null || (strtolower($sender) !== strtolower($from) && !$accepted->contains(self::domainOf($sender) ?? ''))) {
+        if (($data['sender'] ?? null) !== null) {
+            $sender = $message->sender?->address;
+            if ($sender === null || ($sender !== $from && !$accepted->contains(self::domainOf($sender) ?? ''))) {
                 return InternalSenderResult::none(InternalSenderReason::SenderDomainNotAccepted);
             }
         }
@@ -161,7 +203,64 @@ final class InternalSenderEvaluator
     }
 
     /**
-     * Trimmed values of the four stamp headers by lower-cased name, in Graph's order. Any other header (the
+     * True when the item carries the delivery evidence of row 3. Only properties that a move or a mark-read leaves
+     * unchanged are read.
+     *
+     * @param array<mixed> $data
+     */
+    private static function delivered(array $data): bool
+    {
+        if (($data['isDraft'] ?? null) !== false) {
+            return false;
+        }
+        $id = $data['internetMessageId'] ?? null;
+        if (!is_string($id) || preg_match(self::MESSAGE_ID, $id) !== 1) {
+            return false;
+        }
+        $sent     = self::dateTime($data['sentDateTime'] ?? null);
+        $received = self::dateTime($data['receivedDateTime'] ?? null);
+
+        return $sent !== null && $received !== null && $sent <= $received + self::SENT_AFTER_RECEIVED_SKEW;
+    }
+
+    /**
+     * The Unix time of a Graph UTC date-time, or null.
+     */
+    private static function dateTime(mixed $value): ?int
+    {
+        if (!is_string($value) || preg_match(self::DATE_TIME, $value) !== 1) {
+            return null;
+        }
+        try {
+            return (new DateTimeImmutable($value))->getTimestamp();
+        } catch (Exception) {
+            return null;
+        }
+    }
+
+    /**
+     * True when a resubmission header is present or an `Authentication-Results` holds a DMARC / compauth failure.
+     *
+     * @param array<string, list<string>> $headers
+     */
+    private static function resubmitted(array $headers): bool
+    {
+        foreach (self::RESUBMISSION_HEADERS as $name) {
+            if (isset($headers[$name])) {
+                return true;
+            }
+        }
+        foreach ($headers[self::AUTHENTICATION_RESULTS] ?? [] as $value) {
+            if (preg_match(self::AUTH_FAIL, $value) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Trimmed values of the read headers by lower-cased name, in Graph's order. Any other header (the
      * `X-MS-Exchange-CrossTenant-*` ones included) is skipped unread; an entry without a string value counts as an
      * empty value (so a repeated name is still ambiguous).
      *
@@ -197,17 +296,6 @@ final class InternalSenderEvaluator
         }
 
         return false;
-    }
-
-    /**
-     * The address of a Graph recipient (`{emailAddress: {address}}`), trimmed, or null.
-     */
-    private static function address(mixed $recipient): ?string
-    {
-        $email = is_array($recipient) && is_array($recipient['emailAddress'] ?? null) ? $recipient['emailAddress'] : null;
-        $value = is_string($email['address'] ?? null) ? trim($email['address']) : '';
-
-        return $value !== '' ? $value : null;
     }
 
     /**

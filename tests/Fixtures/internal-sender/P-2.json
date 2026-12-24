@@ -1,10 +1,14 @@
 {
     "probe": "P-2",
     "description": "External Gmail message: every check passes, Exchange stamps Anonymous / Incoming; AuthSource is also under .prod.outlook.com (not an internal signal); CrossTenant-Id is the receiving tenant.",
-    "source": "Beacon tenant live probe, 2026-12-24; sanitised (addresses, tenant domain and tenant id replaced; server names and header shapes kept)",
+    "source": "Beacon tenant live probe, 2026-12-24; sanitised (addresses, tenant domain and tenant id replaced; server names and header shapes kept). Delivery properties (isDraft, internetMessageId, sentDateTime, receivedDateTime) added for the 2.15 delivery check (audit ZPQ-1); not part of the live capture",
     "mailbox": "shared@contoso.example",
     "accepted_domains": ["contoso.example"],
     "message": {
+        "isDraft": false,
+        "internetMessageId": "<p-2-probe-20261224@mail.gmail.example>",
+        "sentDateTime": "2026-12-24T09:20:11Z",
+        "receivedDateTime": "2026-12-24T09:20:14Z",
         "from": {"emailAddress": {"name": "User", "address": "user@gmail.example"}},
         "sender": {"emailAddress": {"name": "User", "address": "user@gmail.example"}},
         "toRecipients": [{"emailAddress": {"name": "Alice", "address": "alice@contoso.example"}}],

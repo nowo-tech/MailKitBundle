@@ -56,7 +56,7 @@ App → **API permissions** → **Add a permission** → **Microsoft Graph** →
 | Permission | Why |
 | --- | --- |
 | `Mail.Send` | Send the draft. |
-| `Mail.ReadWrite` | Create the draft (MIME with the threading headers), add attachments and upload sessions, delete a draft after a failed send. The inbound pipeline (1.9) also reads the mailbox with it. |
+| `Mail.ReadWrite` | Create the draft (MIME with the threading headers), add attachments and upload sessions, delete a draft after a failed send. The inbound pipeline (1.9) also reads the mailbox with it; it only reads, so a profile used **only** for inbound mail can have `Mail.Read` instead (recommended with `internal_sender`: fewer identities that can create items in the mailbox). |
 | `Domain.Read.All` | Only with `graph.inbound.internal_sender.enabled` (2.15.0): reads the tenant's verified domains (`GET /domains`, least privileged; do not use `Directory.Read.All`). Domain names and flags only; application access policies do not scope it (directory API). Without it the internal-sender verdict fails closed (`domains_unavailable`). |
 
 Then **Grant admin consent for <tenant>**. Remove any delegated permission the wizard added (e.g. `User.Read`); the

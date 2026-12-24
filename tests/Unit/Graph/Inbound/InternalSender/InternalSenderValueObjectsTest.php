@@ -37,8 +37,8 @@ final class InternalSenderValueObjectsTest extends TestCase
     {
         self::assertSame(['internal', 'none'], array_map(static fn (InternalSenderVerdict $case): string => $case->value, InternalSenderVerdict::cases()));
         self::assertSame([
-            'not_evaluated', 'disabled', 'oversized', 'stamp_missing', 'stamp_ambiguous', 'stamp_not_internal', 'not_originating',
-            'auth_source_untrusted', 'auth_mechanism_refused', 'from_invalid', 'from_domain_not_accepted', 'sender_domain_not_accepted',
+            'not_evaluated', 'disabled', 'oversized', 'not_delivered', 'stamp_missing', 'stamp_ambiguous', 'stamp_not_internal', 'not_originating',
+            'auth_source_untrusted', 'auth_mechanism_refused', 'resubmitted', 'from_invalid', 'from_domain_not_accepted', 'sender_domain_not_accepted',
             'domains_unavailable',
         ], array_map(static fn (InternalSenderReason $case): string => $case->value, InternalSenderReason::cases()));
         // SenderVerdict keeps its three cases: no Internal case was added (hosts' exhaustive match).
@@ -93,7 +93,7 @@ final class InternalSenderValueObjectsTest extends TestCase
         $headers = InternalSenderEvaluatorTest::stamps(['x-ms-exchange-organization-authas' => 'Anonymous', 'x-ms-exchange-organization-messagedirectionality' => 'Incoming', 'authentication-results' => 'spf=fail (sender IP is 198.51.100.9) smtp.mailfrom=example.com; dkim=none (message not signed) header.d=none;dmarc=fail action=none header.from=example.com;compauth=fail reason=000']);
         $raw     = InternalSenderEvaluatorTest::internalMessage([], $headers);
         $domains = new MemoryAcceptedDomains([GraphApiMock::TENANT_A => ['example.com']]);
-        $result  = (new InternalSenderEvaluator($domains, new InternalSenderOptions(true)))->evaluate(GraphApiMock::mailboxA(), $raw, false);
+        $result  = (new InternalSenderEvaluator($domains, new InternalSenderOptions(true)))->evaluate(...InternalSenderEvaluatorTest::args(GraphApiMock::mailboxA(), $raw, false));
         self::assertSame(InternalSenderReason::StampNotInternal, $result->reason);
         self::assertSame([], $domains->calls);
         $message = (new GraphMessageNormalizer(new InboundHtmlSanitizer()))->normalize('acme', 'projects@example.com', GraphInboundFixtures::message('m1', ['internetMessageHeaders' => $headers]), [], false);

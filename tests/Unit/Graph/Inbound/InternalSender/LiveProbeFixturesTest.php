@@ -75,7 +75,7 @@ final class LiveProbeFixturesTest extends TestCase
         $accepted  = $probe['accepted_domains'];
         $domains   = new MemoryAcceptedDomains([self::TENANT => $accepted]);
         $evaluator = new InternalSenderEvaluator($domains, new InternalSenderOptions(true));
-        $result    = $evaluator->evaluate($mailbox, $probe['message'], false);
+        $result    = $evaluator->evaluate(...InternalSenderEvaluatorTest::args($mailbox, $probe['message'], false));
         self::assertSame($probe['expected']['verdict'], $result->verdict->value);
         self::assertSame($probe['expected']['reason'], $result->reason?->value);
 
@@ -143,17 +143,17 @@ final class LiveProbeFixturesTest extends TestCase
         $evaluator = new InternalSenderEvaluator(new MemoryAcceptedDomains([self::TENANT => ['contoso.example']]), new InternalSenderOptions(true));
 
         // The probe as sent: an outside From domain is never accepted, whatever the stamps say.
-        $message = ['from' => ['emailAddress' => ['address' => $from]], 'internetMessageHeaders' => $headers];
-        self::assertSame(InternalSenderReason::FromDomainNotAccepted, $evaluator->evaluate($mailbox, $message, false)->reason);
+        $message = ['from' => ['emailAddress' => ['address' => $from]], 'internetMessageHeaders' => $headers] + InternalSenderEvaluatorTest::DELIVERY;
+        self::assertSame(InternalSenderReason::FromDomainNotAccepted, $evaluator->evaluate(...InternalSenderEvaluatorTest::args($mailbox, $message, false))->reason);
 
         // Residual risk: forged stamps that survived with a spoofed accepted-domain From would be internal. Only
         // Exchange's header firewall (it strips and re-stamps them: P-2 and P-4 show Anonymous / Incoming on mail
         // from outside) stands between them; such a From from outside normally fails DMARC and is quarantined.
-        $spoofed = ['from' => ['emailAddress' => ['address' => 'alice@contoso.example']], 'internetMessageHeaders' => $headers];
-        self::assertTrue($evaluator->evaluate($mailbox, $spoofed, false)->isInternal());
+        $spoofed = ['from' => ['emailAddress' => ['address' => 'alice@contoso.example']], 'internetMessageHeaders' => $headers] + InternalSenderEvaluatorTest::DELIVERY;
+        self::assertTrue($evaluator->evaluate(...InternalSenderEvaluatorTest::args($mailbox, $spoofed, false))->isInternal());
 
         // What Exchange delivers instead (the firewall re-stamps): never internal.
-        $restamped = ['from' => ['emailAddress' => ['address' => 'alice@contoso.example']], 'internetMessageHeaders' => InternalSenderEvaluatorTest::stamps(['x-ms-exchange-organization-authas' => 'Anonymous', 'x-ms-exchange-organization-messagedirectionality' => 'Incoming'])];
-        self::assertSame(InternalSenderReason::StampNotInternal, $evaluator->evaluate($mailbox, $restamped, false)->reason);
+        $restamped = ['from' => ['emailAddress' => ['address' => 'alice@contoso.example']], 'internetMessageHeaders' => InternalSenderEvaluatorTest::stamps(['x-ms-exchange-organization-authas' => 'Anonymous', 'x-ms-exchange-organization-messagedirectionality' => 'Incoming'])] + InternalSenderEvaluatorTest::DELIVERY;
+        self::assertSame(InternalSenderReason::StampNotInternal, $evaluator->evaluate(...InternalSenderEvaluatorTest::args($mailbox, $restamped, false))->reason);
     }
 }

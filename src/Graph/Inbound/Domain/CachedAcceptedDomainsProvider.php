@@ -117,7 +117,9 @@ final class CachedAcceptedDomainsProvider implements AcceptedDomainsProviderInte
     }
 
     /**
-     * The stored list when its shape is valid and it has not expired, else null.
+     * The stored list when its shape is valid and it has not expired, else null. An entry fetched in the future (clock
+     * rollback, foreign writer) or living longer than `cache_ttl` after its fetch (a TTL lowered since, a foreign
+     * writer) is a miss (audit ZPQ-6).
      */
     private function fresh(mixed $value, DateTimeImmutable $now): ?AcceptedDomains
     {
@@ -125,6 +127,8 @@ final class CachedAcceptedDomainsProvider implements AcceptedDomainsProviderInte
             || !is_int($value['fetched_at'] ?? null) || !is_int($value['expires_at'] ?? null)
             || !is_array($value['domains'] ?? null) || !array_is_list($value['domains']) || $value['domains'] === []
             || $now->getTimestamp() >= $value['expires_at']
+            || $value['fetched_at'] > $now->getTimestamp()
+            || $value['expires_at'] > $value['fetched_at'] + $this->ttlSeconds
         ) {
             return null;
         }

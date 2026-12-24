@@ -19,6 +19,14 @@ enum InternalSenderReason: string
     /** The message was over the size limit: no headers were read. */
     case Oversized = 'oversized';
 
+    /**
+     * The item shows no evidence of transport delivery (2.15.0, audit ZPQ-1): `isDraft` not false, `sentDateTime` or
+     * `receivedDateTime` missing or unreadable, sent more than 5 minutes after it was received, or an
+     * `internetMessageId` that is not `<local@domain>`. A filter against drafts and client-created items, not proof:
+     * anyone who can write to the mailbox can set these properties.
+     */
+    case NotDelivered = 'not_delivered';
+
     /** No `X-MS-Exchange-Organization-AuthAs` header. */
     case StampMissing = 'stamp_missing';
 
@@ -39,6 +47,13 @@ enum InternalSenderReason: string
 
     /** `AuthMechanism` is missing or not in `auth_mechanisms` (only when that list is set). */
     case AuthMechanismRefused = 'auth_mechanism_refused';
+
+    /**
+     * The message was resubmitted or flagged on the way (audit ZPQ-2): `X-MS-Exchange-Inbox-Rules-Loop`,
+     * `X-MS-Exchange-Generated-Message-Source`, `Resent-From` or `X-MS-Exchange-Organization-AutoForwarded` is present,
+     * or an `Authentication-Results` header holds `dmarc=fail` or `compauth=fail`.
+     */
+    case Resubmitted = 'resubmitted';
 
     /** No From address, not exactly one `@`, or its domain is not an ASCII LDH name. */
     case FromInvalid = 'from_invalid';

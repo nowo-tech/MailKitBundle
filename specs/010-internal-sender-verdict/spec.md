@@ -21,11 +21,11 @@ host that requires DMARC drops it. 2.15.0 adds a separate, opt-in signal on `Gra
 
 ## Requirements
 
-- **FR-001** `InternalSenderVerdict` (`internal`, `none`), `InternalSenderReason` (13 stable codes) and
+- **FR-001** `InternalSenderVerdict` (`internal`, `none`), `InternalSenderReason` (15 stable codes) and
   `InternalSenderResult` (reason null iff internal). `SenderVerdict` / `AuthenticationResults` unchanged.
 - **FR-002** Only `GraphInboundProcessor` computes it, through the private `InternalSenderEvaluator`, from the message
   resource it fetched itself with the profile's app token; every other path is `not_evaluated`; off = `disabled`.
-- **FR-003** Decision table (USAGE), first matching row wins; the accepted domains are read only after rows 1 – 9.
+- **FR-003** Decision table (USAGE), first matching row wins; the accepted domains are read only after rows 1 – 11.
 - **FR-004** Exact domain match (lower case, one trailing dot removed, ASCII LDH, labels ≤ 63): no subdomain, parent
   or look-alike; never `OrganizationalDomainInterface`.
 - **FR-005** Never read: `X-MS-Exchange-CrossTenant-*`, `Authentication-Results-Original`,
@@ -45,6 +45,16 @@ host that requires DMARC drops it. 2.15.0 adds a separate, opt-in signal on `Gra
   behaviour (no Graph call, no permission).
 - **FR-012** Stateless (FrankenPHP worker mode): readonly properties only, no static state, no memo.
 - **FR-013** Logs carry the profile and the reason code only.
+- **FR-015** (audit ZPQ-1) Delivery evidence, row 3 `not_delivered`: `isDraft === false`, `sentDateTime` and
+  `receivedDateTime` UTC date-times with sent ≤ received + 300 s, `internetMessageId` shaped `<local@domain>`. Only
+  properties a move or a mark-read keeps; never `parentFolderId`, `createdDateTime`, `lastModifiedDateTime`, `isRead`,
+  `changeKey`. A filter, not proof: mailbox writers are inside the trust boundary (SECURITY exclusion (e)).
+- **FR-016** (audit ZPQ-2) Row 10 `resubmitted`: `X-MS-Exchange-Inbox-Rules-Loop`,
+  `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `X-MS-Exchange-Organization-AutoForwarded`, or an
+  `Authentication-Results` with `dmarc=fail` / `compauth=fail`.
+- **FR-017** (audit ZPQ-4) From / Sender are the normalised `GraphInboundMessage` addresses (`InboundAddress`).
+- **FR-018** (audit ZPQ-6) A cache entry is fresh only while `fetched_at <= now < expires_at <= fetched_at + cache_ttl`.
+  Refresh is not single-flight (ZPQ-8, accepted).
 - **FR-014** `SyncedMessage::$boundReason` (`BoundReason`, IMAP): why a message arrived bounded, one case per limit the
   IMAP sync enforces; null when read whole. Cases in the contract addendum and USAGE.
 

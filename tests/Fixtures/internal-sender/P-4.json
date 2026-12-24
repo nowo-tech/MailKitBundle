@@ -1,10 +1,14 @@
 {
     "probe": "P-4",
     "description": "Message from another Microsoft 365 tenant: the top Authentication-Results passes for the sender domain; Authentication-Results-Original carries the sender tenant's dmarc=none (it looks like P-1 and is never read); Anonymous / Incoming; X-EOPTenantAttributedMessage names the receiving tenant (never read).",
-    "source": "Beacon tenant live probe, 2026-12-24; sanitised (addresses, tenant domains and tenant id replaced; server names and header shapes kept)",
+    "source": "Beacon tenant live probe, 2026-12-24; sanitised (addresses, tenant domains and tenant id replaced; server names and header shapes kept). Delivery properties (isDraft, internetMessageId, sentDateTime, receivedDateTime) added for the 2.15 delivery check (audit ZPQ-1); not part of the live capture",
     "mailbox": "shared@contoso.example",
     "accepted_domains": ["contoso.example"],
     "message": {
+        "isDraft": false,
+        "internetMessageId": "<p-4-probe-20261224@fabrikam.example>",
+        "sentDateTime": "2026-12-24T09:41:30Z",
+        "receivedDateTime": "2026-12-24T09:41:36Z",
         "from": {"emailAddress": {"name": "Carol", "address": "carol@fabrikam.example"}},
         "sender": {"emailAddress": {"name": "Carol", "address": "carol@fabrikam.example"}},
         "toRecipients": [{"emailAddress": {"name": "Bob", "address": "bob@contoso.example"}}],

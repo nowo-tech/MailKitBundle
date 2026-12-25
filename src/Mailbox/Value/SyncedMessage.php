@@ -54,9 +54,10 @@ final readonly class SyncedMessage
      *                             (parse it yourself if you need more than the normalised fields); null for the other
      *                             providers and for an oversized message. Untrusted, like every other field
      * @param BoundReason|null $boundReason 2.15.0: why an IMAP message arrived bounded (`$oversized` true: no body,
-     *                                      attachments or raw source), from the limits the IMAP sync enforces; null
-     *                                      when the message was read whole, and for the other providers. A fixed
-     *                                      code, never message data
+     *                                      attachments or raw source), from the limits the IMAP sync enforces; since
+     *                                      2.15.1 also set on a Graph message over `limits.max_message_bytes`
+     *                                      (always {@see BoundReason::SizeTooLarge}). Null when the message was read
+     *                                      whole, and for the other providers. A fixed code, never message data
      */
     public function __construct(
         public MailboxId $mailbox,

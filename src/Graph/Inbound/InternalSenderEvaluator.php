@@ -33,17 +33,18 @@ use function trim;
  * Decision table, top to bottom, first matching row wins:
  *
  * 1. feature off: `disabled`; 2. oversized (no headers read): `oversized`;
- * 3. no delivery evidence (`isDraft` not false, `sentDateTime` / `receivedDateTime` missing or unreadable, sent more
- *    than 5 minutes after received, `internetMessageId` not `<local@domain>`): `not_delivered`;
+ * 3. no delivery evidence (`isDraft` not false, `sentDateTime` / `receivedDateTime` missing, unreadable or not a real
+ *    calendar date-time, sent more than 5 minutes after received, `internetMessageId` not `<local@domain>`):
+ *    `not_delivered`;
  * 4. no `X-MS-Exchange-Organization-AuthAs`: `stamp_missing`;
  * 5. more than one `AuthAs`, `AuthSource` or `MessageDirectionality`: `stamp_ambiguous`;
  * 6. `AuthAs` other than `Internal`: `stamp_not_internal`;
  * 7. with `require_originating`, `MessageDirectionality` missing or not `Originating`: `not_originating`;
  * 8. `AuthSource` missing, not an LDH host name, or not under a configured suffix: `auth_source_untrusted`;
  * 9. with `auth_mechanisms`, `AuthMechanism` missing, repeated or not listed: `auth_mechanism_refused`;
- * 10. `X-MS-Exchange-Inbox-Rules-Loop`, `X-MS-Exchange-Generated-Message-Source`, `Resent-From` or
- *     `X-MS-Exchange-Organization-AutoForwarded` present, or an `Authentication-Results` with `dmarc=fail` or
- *     `compauth=fail`: `resubmitted`;
+ * 10. `X-MS-Exchange-Inbox-Rules-Loop`, `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `Resent-Sender`,
+ *     `Resent-Date` or `X-MS-Exchange-Organization-AutoForwarded` present, or an `Authentication-Results` with
+ *     `dmarc=fail` or `compauth=fail`: `resubmitted`;
  * 11. From missing, not exactly one `@`, or its domain not ASCII LDH: `from_invalid`;
  * 12. accepted domains unavailable: `domains_unavailable` (fail closed);
  * 13. From domain not in the list (exact match): `from_domain_not_accepted`;
@@ -91,7 +92,7 @@ final class InternalSenderEvaluator
     public const DIRECTIONALITY = 'x-ms-exchange-organization-messagedirectionality';
 
     /** Headers whose presence marks a resubmitted (redirected, forwarded, resent, generated) message, lower-cased. */
-    public const RESUBMISSION_HEADERS = ['x-ms-exchange-inbox-rules-loop', 'x-ms-exchange-generated-message-source', 'resent-from', 'x-ms-exchange-organization-autoforwarded'];
+    public const RESUBMISSION_HEADERS = ['x-ms-exchange-inbox-rules-loop', 'x-ms-exchange-generated-message-source', 'resent-from', 'resent-sender', 'resent-date', 'x-ms-exchange-organization-autoforwarded'];
 
     /** `Authentication-Results`, lower-cased (every one is read, only for a `dmarc=fail` / `compauth=fail`). */
     public const AUTHENTICATION_RESULTS = 'authentication-results';
@@ -108,7 +109,11 @@ final class InternalSenderEvaluator
     /** An `internetMessageId` as transport writes it: `<local@domain>`, no white space or nested brackets. */
     private const MESSAGE_ID = '/^<[^<>@\s]{1,900}@[^<>@\s]{1,255}>\z/';
 
-    /** A failing DMARC or composite-authentication result inside an `Authentication-Results` value. */
+    /**
+     * A failing DMARC or composite-authentication result inside an `Authentication-Results` value. RFC 8601 comment
+     * forms such as `dmarc=(x)fail` are deliberately not matched: Exchange Online never writes them, and a miss only
+     * leaves a message that already passed rows 4 – 9 as `internal` (audit ZPQ-v2).
+     */
     private const AUTH_FAIL = '/(?:^|[\s;])(?:dmarc|compauth)\s*=\s*fail(?![a-z0-9-])/i';
 
     /**
@@ -224,7 +229,9 @@ final class InternalSenderEvaluator
     }
 
     /**
-     * The Unix time of a Graph UTC date-time, or null.
+     * The Unix time of a Graph UTC date-time, or null. Strict: a date or time that does not exist (`2026-02-30`,
+     * `24:00:00`, a leap second) is null rather than rolled over, since the parsed value must format back to the
+     * same calendar date and time (audit ZPQ-v1).
      */
     private static function dateTime(mixed $value): ?int
     {
@@ -232,10 +239,12 @@ final class InternalSenderEvaluator
             return null;
         }
         try {
-            return (new DateTimeImmutable($value))->getTimestamp();
+            $parsed = new DateTimeImmutable($value);
         } catch (Exception) {
             return null;
         }
+
+        return $parsed->format('Y-m-d\TH:i:s') === substr($value, 0, 19) ? $parsed->getTimestamp() : null;
     }
 
     /**

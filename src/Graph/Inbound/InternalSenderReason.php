@@ -21,9 +21,11 @@ enum InternalSenderReason: string
 
     /**
      * The item shows no evidence of transport delivery (2.15.0, audit ZPQ-1): `isDraft` not false, `sentDateTime` or
-     * `receivedDateTime` missing or unreadable, sent more than 5 minutes after it was received, or an
-     * `internetMessageId` that is not `<local@domain>`. A filter against drafts and client-created items, not proof:
-     * anyone who can write to the mailbox can set these properties.
+     * `receivedDateTime` missing, unreadable or not a real calendar date-time (2.15.1), sent more than 5 minutes after
+     * it was received, or an `internetMessageId` that is not `<local@domain>`. A filter against drafts and
+     * client-created items, not proof: anyone who can write to the mailbox can set these properties. It fails closed,
+     * so real internal mail can land here too: a submitting client whose clock is more than 5 minutes fast, or a
+     * device (an SMTP AUTH scanner, a printer) that writes a Message-ID without `<>` or with white space.
      */
     case NotDelivered = 'not_delivered';
 
@@ -50,8 +52,9 @@ enum InternalSenderReason: string
 
     /**
      * The message was resubmitted or flagged on the way (audit ZPQ-2): `X-MS-Exchange-Inbox-Rules-Loop`,
-     * `X-MS-Exchange-Generated-Message-Source`, `Resent-From` or `X-MS-Exchange-Organization-AutoForwarded` is present,
-     * or an `Authentication-Results` header holds `dmarc=fail` or `compauth=fail`.
+     * `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `Resent-Sender`, `Resent-Date` (2.15.1) or
+     * `X-MS-Exchange-Organization-AutoForwarded` is present, or an `Authentication-Results` header holds `dmarc=fail`
+     * or `compauth=fail`.
      */
     case Resubmitted = 'resubmitted';
 

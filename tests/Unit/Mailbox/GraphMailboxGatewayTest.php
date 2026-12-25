@@ -21,6 +21,7 @@ use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentKind;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
+use Nowo\MailKitBundle\Mailbox\Value\BoundReason;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
@@ -379,6 +380,9 @@ final class GraphMailboxGatewayTest extends TestCase
         self::assertSame('2026-11-20T09:59:00+00:00', $message->sentAt?->format('c'));
         self::assertSame(MessageOrigin::Resync, $message->origin);
         self::assertSame('news.example.org', $message->listId);
+        // Read whole: no bound reason.
+        self::assertFalse($message->oversized);
+        self::assertNull($message->boundReason);
 
         // A message the mailbox sent exposes Bcc; a text body has no HTML.
         $this->graph->messages['m2'] = MailboxGraphFake::message('m2', [
@@ -410,6 +414,8 @@ final class GraphMailboxGatewayTest extends TestCase
         $message = $this->gateway->normalize($this->session(), $fetched, [], MessageOrigin::Sync);
         self::assertTrue($message->oversized);
         self::assertSame('', $message->text);
+        // 2.15.1: the only Graph bound is limits.max_message_bytes, reported like the IMAP sync.
+        self::assertSame(BoundReason::SizeTooLarge, $message->boundReason);
 
         // Even the envelope is too large: the minimal select.
         $calls                 = 0;
@@ -418,7 +424,9 @@ final class GraphMailboxGatewayTest extends TestCase
 
             return $calls < 3 ? MailboxGraphFake::json(['id' => 'big', 'pad' => str_repeat('x', 300_000)]) : null;
         };
-        self::assertTrue($this->fetch('big')->oversized);
+        $minimal = $this->fetch('big');
+        self::assertTrue($minimal->oversized);
+        self::assertSame(BoundReason::SizeTooLarge, $this->gateway->normalize($this->session(), $minimal, [], MessageOrigin::Sync)->boundReason);
         $last = $this->graph->requests[count($this->graph->requests) - 1] ?? null;
         self::assertStringContainsString('$select=id,internetMessageId,conversationId,subject,from,sender,receivedDateTime', $last['url'] ?? '');
 

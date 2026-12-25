@@ -5,13 +5,17 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Value;
 
 /**
- * Why an IMAP message reached the sink bounded — without its body, attachments or raw source (2.15.0,
- * {@see SyncedMessage::$boundReason}). One case per limit the IMAP sync really enforces; stable string values, and no
- * message data ever goes in here. Null on {@see SyncedMessage} when the message was read whole.
+ * Why a synced message reached the sink bounded — without its body, attachments or raw source (2.15.0,
+ * {@see SyncedMessage::$boundReason}). One case per limit the IMAP sync really enforces; the Microsoft Graph sync
+ * (2.15.1) only ever sets {@see self::SizeTooLarge}. Stable string values, and no message data ever goes in here.
+ * Null on {@see SyncedMessage} when the message was read whole.
  */
 enum BoundReason: string
 {
-    /** Over `limits.max_message_bytes` (the server's `RFC822.SIZE`, or the partial fetch went past the cap). */
+    /**
+     * Over `limits.max_message_bytes`: IMAP (the server's `RFC822.SIZE`, or the partial fetch went past the cap) or,
+     * since 2.15.1, Microsoft Graph (the message read went past the cap; only the envelope was read).
+     */
     case SizeTooLarge = 'size_too_large';
 
     /** The top-level header section is over 256 KiB (`ImapMessageParser::MAX_MIME_HEADER_BYTES`). */

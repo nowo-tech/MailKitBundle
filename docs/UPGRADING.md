@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.15.1](#to-2151)
 - [To 2.15.0](#to-2150)
 - [To 2.14.0](#to-2140)
 - [To 2.13.0](#to-2130)
@@ -93,6 +94,25 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.15.1
+
+From **2.15.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No schema change, no new dependency, no configuration change.
+
+- **`SyncedMessage::$boundReason` on Microsoft Graph**: a Graph message over `limits.max_message_bytes` (`oversized`
+  true) now carries `BoundReason::SizeTooLarge` instead of null. If you mapped "null reason on an oversized message" to
+  a generic drop / quarantine reason, it now gets the same `size_too_large` as IMAP. Graph never sets another case.
+- **Internal-sender verdict** (opt-in): a message carrying `Resent-Sender` or `Resent-Date` (without `Resent-From`) is
+  now `none` / `resubmitted` instead of possibly `internal`; a `sentDateTime` / `receivedDateTime` with an impossible
+  calendar date or time is now `none` / `not_delivered`. Graph does not write such dates, so delivered mail is not
+  affected. Real internal mail can still be `not_delivered` when the submitting client's clock is more than 300 seconds
+  fast or a device writes an odd Message-ID ([USAGE](USAGE.md#internal-senders-2150)); this fails closed.
 
 ## To 2.15.0
 

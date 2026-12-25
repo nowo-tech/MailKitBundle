@@ -156,15 +156,23 @@ final class InternalSenderEvaluatorTest extends TestCase
         yield 'row 1 disabled' => [InternalSenderReason::Disabled, $internal, new InternalSenderOptions(false)];
         yield 'row 2 oversized' => [InternalSenderReason::Oversized, $internal, new InternalSenderOptions(true), true];
         foreach ([
-            'draft'                         => ['isDraft' => true],
-            'isDraft missing'               => ['isDraft' => null],
-            'isDraft not a boolean'         => ['isDraft' => 'false'],
-            'never sent'                    => ['sentDateTime' => null],
-            'never received'                => ['receivedDateTime' => null],
-            'sent unreadable'               => ['sentDateTime' => '24/12/2026 09:59'],
-            'received not UTC'              => ['receivedDateTime' => '2026-12-24T10:00:00+01:00'],
-            'received impossible date'      => ['receivedDateTime' => '2026-13-45T10:00:00Z'],
-            'sent after received'           => ['sentDateTime' => '2026-12-24T10:05:01Z'],
+            'draft'                    => ['isDraft' => true],
+            'isDraft missing'          => ['isDraft' => null],
+            'isDraft not a boolean'    => ['isDraft' => 'false'],
+            'never sent'               => ['sentDateTime' => null],
+            'never received'           => ['receivedDateTime' => null],
+            'sent unreadable'          => ['sentDateTime' => '24/12/2026 09:59'],
+            'received not UTC'         => ['receivedDateTime' => '2026-12-24T10:00:00+01:00'],
+            'received impossible date' => ['receivedDateTime' => '2026-13-45T10:00:00Z'],
+            'sent after received'      => ['sentDateTime' => '2026-12-24T10:05:01Z'],
+            // 2.15.1 (audit ZPQ-v1): dates that do not exist are refused, never rolled over to a real one.
+            'sent February 30'              => ['sentDateTime' => '2026-02-30T10:00:00Z'],
+            'received February 29 no leap'  => ['sentDateTime' => '2026-02-28T23:59:00Z', 'receivedDateTime' => '2026-02-29T00:00:00Z'],
+            'received April 31'             => ['sentDateTime' => '2026-04-30T10:00:00Z', 'receivedDateTime' => '2026-04-31T10:00:00Z'],
+            'received hour 24'              => ['receivedDateTime' => '2026-12-24T24:00:00Z'],
+            'received minute 60'            => ['receivedDateTime' => '2026-12-24T10:60:00Z'],
+            'received leap second'          => ['receivedDateTime' => '2026-12-24T10:00:60Z'],
+            'received day zero'             => ['sentDateTime' => '2026-11-30T10:00:00Z', 'receivedDateTime' => '2026-12-00T10:00:00Z'],
             'no internetMessageId'          => ['internetMessageId' => null],
             'internetMessageId bare'        => ['internetMessageId' => 'abc@example.com'],
             'internetMessageId without at'  => ['internetMessageId' => '<abc>'],
@@ -197,6 +205,10 @@ final class InternalSenderEvaluatorTest extends TestCase
             'inbox rules loop'      => ['name' => 'X-MS-Exchange-Inbox-Rules-Loop', 'value' => 'bob@example.com'],
             'generated message'     => ['name' => 'X-MS-Exchange-Generated-Message-Source', 'value' => 'Mailbox Rules Agent'],
             'resent from'           => ['name' => 'Resent-From', 'value' => '<bob@example.com>'],
+            'resent sender'         => ['name' => 'Resent-Sender', 'value' => '<bob@example.com>'],
+            'resent date'           => ['name' => 'Resent-Date', 'value' => 'Thu, 24 Dec 2026 10:00:00 +0000'],
+            'resent sender spaced'  => ['name' => ' RESENT-sender ', 'value' => ''],
+            'resent date lower'     => ['name' => 'resent-date', 'value' => ''],
             'auto forwarded'        => ['name' => 'X-MS-Exchange-Organization-AutoForwarded', 'value' => 'true'],
             'rules loop lower case' => ['name' => ' x-ms-exchange-inbox-rules-loop ', 'value' => ''],
             'dmarc fail'            => ['name' => 'Authentication-Results', 'value' => 'spf=fail smtp.mailfrom=example.com; dkim=none; dmarc=fail action=none header.from=example.com;'],
@@ -266,9 +278,25 @@ final class InternalSenderEvaluatorTest extends TestCase
             ['name' => 'Authentication-Results', 'value' => 'dmarc=pass; compauth=pass reason=100; comment (dmarc=failure-like text)'],
             ['name' => 'Authentication-Results-Original', 'value' => 'dmarc=fail; compauth=fail'],
             ['name' => 'X-Resent-From', 'value' => 'bob@example.com'],
+            ['name' => 'X-Resent-Sender', 'value' => 'bob@example.com'],
+            ['name' => 'Resent-Sender-Original', 'value' => 'bob@example.com'],
+            ['name' => 'Resent-Dates', 'value' => 'Thu, 24 Dec 2026 10:00:00 +0000'],
             ['name' => 'X-MS-Exchange-Inbox-Rules-Loop-Original', 'value' => 'bob@example.com'],
         ] as $header) {
             self::assertNull($this->reason(self::internalMessage([], self::stamps([], [$header]))), $header['name'] . ': ' . $header['value']);
+        }
+    }
+
+    public function testRow3StrictDatesKeepEveryRealDate(): void
+    {
+        // 2.15.1 (audit ZPQ-v1): the strict check refuses only dates that do not exist.
+        foreach ([
+            'leap day'             => ['sentDateTime' => '2028-02-29T09:59:58Z', 'receivedDateTime' => '2028-02-29T10:00:00Z'],
+            'end of year'          => ['sentDateTime' => '2026-12-31T23:59:59Z', 'receivedDateTime' => '2027-01-01T00:00:00Z'],
+            'midnight'             => ['sentDateTime' => '2026-12-24T00:00:00Z', 'receivedDateTime' => '2026-12-24T00:00:00Z'],
+            'seven-digit fraction' => ['sentDateTime' => '2026-04-30T23:59:59.9999999Z', 'receivedDateTime' => '2026-05-01T00:00:00.1234567Z'],
+        ] as $name => $dates) {
+            self::assertNull($this->reason(self::internalMessage($dates)), $name);
         }
     }
 

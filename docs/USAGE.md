@@ -1238,14 +1238,14 @@ from Graph with the profile's app token. Decision table, first matching row wins
 | --- | --- | --- |
 | 1 | `internal_sender.enabled: false` | none / `disabled` |
 | 2 | Oversized (no headers read) | none / `oversized` |
-| 3 | No delivery evidence: `isDraft` not `false`, `sentDateTime` or `receivedDateTime` missing / not a UTC date-time, sent more than 5 minutes after received, `internetMessageId` not `<local@domain>` | none / `not_delivered` |
+| 3 | No delivery evidence: `isDraft` not `false`, `sentDateTime` or `receivedDateTime` missing / not a real UTC date-time (`2026-02-30` is refused, never rolled over), sent more than 5 minutes after received, `internetMessageId` not `<local@domain>` | none / `not_delivered` |
 | 4 | No `X-MS-Exchange-Organization-AuthAs` | none / `stamp_missing` |
 | 5 | `AuthAs`, `AuthSource` or `MessageDirectionality` more than once | none / `stamp_ambiguous` |
 | 6 | `AuthAs` is not `Internal` | none / `stamp_not_internal` |
 | 7 | `require_originating` and `MessageDirectionality` not `Originating` | none / `not_originating` |
 | 8 | `AuthSource` missing, not a host name, or not under `auth_source_suffixes` (a sanity check only) | none / `auth_source_untrusted` |
 | 9 | `auth_mechanisms` set and `AuthMechanism` missing, repeated or not listed | none / `auth_mechanism_refused` |
-| 10 | `X-MS-Exchange-Inbox-Rules-Loop`, `X-MS-Exchange-Generated-Message-Source`, `Resent-From` or `X-MS-Exchange-Organization-AutoForwarded` present, or an `Authentication-Results` with `dmarc=fail` / `compauth=fail` | none / `resubmitted` |
+| 10 | `X-MS-Exchange-Inbox-Rules-Loop`, `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `Resent-Sender`, `Resent-Date` or `X-MS-Exchange-Organization-AutoForwarded` present, or an `Authentication-Results` with `dmarc=fail` / `compauth=fail` | none / `resubmitted` |
 | 11 | From missing, not exactly one `@`, or its domain not ASCII LDH | none / `from_invalid` |
 | 12 | Accepted domains unavailable (Graph error, 403, backoff) | none / `domains_unavailable` |
 | 13 | From domain not exactly one of the tenant's domains | none / `from_domain_not_accepted` |
@@ -1269,6 +1269,12 @@ so the verdict is about the exact address you read.
 - Row 3 reads only properties that a move (`POST /messages/{id}/move`) or a mark-read leaves unchanged; it never reads
   `parentFolderId`, `createdDateTime`, `lastModifiedDateTime`, `isRead` or `changeKey`. A delivered message moved to
   another folder or marked read stays internal; a created item stays `not_delivered` wherever it is moved.
+- **`not_delivered` on real internal mail (fail closed).** Row 3 can also hold back genuine internal mail; the verdict
+  is then `none`, never a wrong `internal`. Known causes: `sentDateTime` comes from the submitting client or device
+  (its submit time or its `Date` header), so a client clock **more than 300 seconds fast** puts the sent time too far
+  after the received time; and a device that submits through SMTP AUTH (a scanner, a printer, a line-of-business
+  application) may write its own **odd `Message-ID`** — without `<>`, with white space, with more than one `@` — which
+  is not `<local@domain>`. Fix the device clock (NTP) or its Message-ID setting; MailKit does not relax the check.
 - **Send on Behalf**: when the Sender differs from the From and both are accepted, the verdict is `internal` and the
   Sender wrote the message (the From is the mailbox it was sent on behalf of): credit the Sender, or show it as "Sender
   on behalf of From".
@@ -1922,9 +1928,10 @@ The directory lists the mailbox with `MailboxProvider::Imap`, its address and th
   address fields of all header blocks) is never handed to the MIME library: it is delivered like an oversized message
   (headers only, no raw source) and acknowledged, so it is not redelivered.
 - 2.15.0: `SyncedMessage::$boundReason` (`Mailbox\Value\BoundReason`, string-backed) says why such a message arrived
-  bounded; null when it was read whole (and for the other providers). One case per enforced limit: `size_too_large`
-  (`limits.max_message_bytes`), `headers_too_large` (top-level header over 256 KB), `header_field_too_large` (a field
-  over 16 KB), `too_many_addresses` (4000 address words), `part_headers_too_large` (part header lines / bytes / total),
+  bounded; null when it was read whole. Since 2.15.1 a Microsoft Graph message over `limits.max_message_bytes` (synced
+  `oversized`, envelope only) carries `size_too_large` too; Graph has no other bound. One case per enforced limit:
+  `size_too_large` (`limits.max_message_bytes`), `headers_too_large` (top-level header over 256 KB),
+  `header_field_too_large` (a field over 16 KB), `too_many_addresses` (4000 address words), `part_headers_too_large` (part header lines / bytes / total),
   `too_many_parts`, `too_deep`, `nesting_too_large` (nested byte budget), `parse_too_large` (`imap.max_parse_bytes`),
   `parse_timeout`, `parse_memory`, `parse_crashed` (the isolated parse stopped). A fixed code, never message data.
 - The MIME parse runs in a child PHP process (`imap.parse_isolation`, on by default) limited to `imap.parse_timeout`

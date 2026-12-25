@@ -46,17 +46,20 @@ host that requires DMARC drops it. 2.15.0 adds a separate, opt-in signal on `Gra
 - **FR-012** Stateless (FrankenPHP worker mode): readonly properties only, no static state, no memo.
 - **FR-013** Logs carry the profile and the reason code only.
 - **FR-015** (audit ZPQ-1) Delivery evidence, row 3 `not_delivered`: `isDraft === false`, `sentDateTime` and
-  `receivedDateTime` UTC date-times with sent ≤ received + 300 s, `internetMessageId` shaped `<local@domain>`. Only
+  `receivedDateTime` UTC date-times (strict: an impossible date such as `2026-02-30` is refused, 2.15.1 ZPQ-v1) with
+  sent ≤ received + 300 s, `internetMessageId` shaped `<local@domain>`. Only
   properties a move or a mark-read keeps; never `parentFolderId`, `createdDateTime`, `lastModifiedDateTime`, `isRead`,
   `changeKey`. A filter, not proof: mailbox writers are inside the trust boundary (SECURITY exclusion (e)).
 - **FR-016** (audit ZPQ-2) Row 10 `resubmitted`: `X-MS-Exchange-Inbox-Rules-Loop`,
-  `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `X-MS-Exchange-Organization-AutoForwarded`, or an
-  `Authentication-Results` with `dmarc=fail` / `compauth=fail`.
+  `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `Resent-Sender`, `Resent-Date` (2.15.1 ZPQ-v3),
+  `X-MS-Exchange-Organization-AutoForwarded`, or an `Authentication-Results` with `dmarc=fail` / `compauth=fail`
+  (RFC 8601 comment forms such as `dmarc=(x)fail` are not matched, ZPQ-v2).
 - **FR-017** (audit ZPQ-4) From / Sender are the normalised `GraphInboundMessage` addresses (`InboundAddress`).
 - **FR-018** (audit ZPQ-6) A cache entry is fresh only while `fetched_at <= now < expires_at <= fetched_at + cache_ttl`.
   Refresh is not single-flight (ZPQ-8, accepted).
 - **FR-014** `SyncedMessage::$boundReason` (`BoundReason`, IMAP): why a message arrived bounded, one case per limit the
-  IMAP sync enforces; null when read whole. Cases in the contract addendum and USAGE.
+  IMAP sync enforces; null when read whole. 2.15.1: the Graph mailbox sync sets `size_too_large` on a message over
+  `limits.max_message_bytes` (its only bound). Cases in the contract addendum and USAGE.
 
 ## Tests
 

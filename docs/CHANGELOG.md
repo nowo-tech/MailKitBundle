@@ -53,6 +53,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Microsoft Graph mailbox sync: a message over `limits.max_message_bytes` (synced `oversized`, envelope only) now
+  carries `SyncedMessage::$boundReason` = `size_too_large`, like the IMAP sync; it was null before. Messages read
+  whole keep `boundReason` null.
+- Internal-sender verdict, row 3 (`not_delivered`): `sentDateTime` / `receivedDateTime` are validated strictly. A date
+  or time that does not exist (for example `2026-02-30T10:00:00Z` or `24:00:00`) is `not_delivered` instead of being
+  rolled over to a real date.
+
+### Added
+
+- Internal-sender verdict, row 10 (`resubmitted`): `Resent-Sender` and `Resent-Date` are matched too, with the same
+  exact-name, case-insensitive rules as `Resent-From`.
+
+### Documentation
+
+- USAGE and SECURITY list the fail-closed causes of `not_delivered` on real internal mail: a submitting client clock
+  more than 300 seconds fast, and devices (SMTP AUTH scanners, printers) that write an odd Message-ID.
+- SECURITY notes that RFC 8601 comment forms such as `dmarc=(x)fail` are not matched (Exchange Online never writes
+  them).
+
 ## [2.15.0] - 2026-12-24
 
 ### Added

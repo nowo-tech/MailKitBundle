@@ -489,15 +489,25 @@ never gates it) and **not** a user authentication. Decision table: [USAGE — In
   `receivedDateTime` (a move or a copy may restamp the creation time, which would flip a delivered message),
   `lastModifiedDateTime`, `isRead`, `changeKey` (a mark-read or a move changes them). No Graph property attests
   transport delivery: `PR_MESSAGE_FLAGS`, the delivery time and `PR_TRANSPORT_MESSAGE_HEADERS` can all be set through
-  `singleValueExtendedProperties` when an item is created. So row 3 is a filter, not proof.
+  `singleValueExtendedProperties` when an item is created. So row 3 is a filter, not proof. Dates are read strictly
+  (2.15.1, audit ZPQ-v1): a date or time that does not exist (`2026-02-30`, `24:00:00`) is `not_delivered`, never
+  rolled over to a real one.
+- **Fail-closed causes of `not_delivered` on real internal mail (audit ZPQ-v4)**: `sentDateTime` reflects the submit
+  time or the `Date` header of the submitting client or device, so a client clock more than 300 seconds fast gives
+  `not_delivered`; so does a device submitting through SMTP AUTH (a scanner, a printer) that writes an odd Message-ID
+  (no `<>`, white space, two `@`). Both only withhold `internal` (verdict `none`); they never produce a wrong
+  `internal`, and the check is not relaxed for them.
 - **Moves and mark-read (Beacon's delegated token marks read, moves, runs rules)**: row 3 reads only properties a move
   (`POST /messages/{id}/move`) or a mark-read leaves unchanged. A delivered message keeps its verdict in any folder; a
   created item gains no trust from a move (still `not_delivered`); the processor evaluates every item it reads, never
   only the Inbox.
 - **Resubmitted mail (row 10, audit ZPQ-2)**: inbox-rule redirects and forwards, Exchange-generated messages and resent
   mail come back `Internal` / `Originating` with someone else's From; `X-MS-Exchange-Inbox-Rules-Loop`,
-  `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `X-MS-Exchange-Organization-AutoForwarded`, or an
-  `Authentication-Results` holding `dmarc=fail` / `compauth=fail` give `resubmitted`.
+  `X-MS-Exchange-Generated-Message-Source`, `Resent-From`, `Resent-Sender`, `Resent-Date` (2.15.1, audit ZPQ-v3: a
+  resent block without `Resent-From` is still caught), `X-MS-Exchange-Organization-AutoForwarded`, or an
+  `Authentication-Results` holding `dmarc=fail` / `compauth=fail` give `resubmitted`. RFC 8601 comment forms such as
+  `dmarc=(x)fail` are not matched (audit ZPQ-v2): Exchange Online never writes them, and a miss can only leave a
+  message that already passed the stamp rows as `internal`.
 - **Domains**: exact match after lower-casing and one trailing dot; subdomains, parents, look-alikes, non-ASCII and IDN
   in Unicode never match. Read from `GET /domains` (application permission `Domain.Read.All`), per tenant; fail
   closed (`domains_unavailable`) on any error, during `failure_backoff`, or when the cached list expired (checked

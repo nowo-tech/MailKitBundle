@@ -38,6 +38,7 @@ use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentKind;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
+use Nowo\MailKitBundle\Mailbox\Value\BoundReason;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
@@ -567,6 +568,8 @@ final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListin
             authentication: $normalized->authentication,
             oversized: $message->oversized,
             origin: $origin,
+            // 2.15.1: Graph bounds a message only by limits.max_message_bytes (the full read went past it).
+            boundReason: $message->oversized ? BoundReason::SizeTooLarge : null,
         );
     }
 

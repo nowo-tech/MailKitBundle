@@ -116,12 +116,6 @@ No schema change, no new dependency, no configuration change.
 
 ## To 2.15.0
 
-From **2.14.0**:
-
-```bash
-composer update nowo-tech/mail-kit-bundle
-```
-
 From **2.14.0** (target 2.15.0):
 
 ```bash

@@ -3,6 +3,9 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.16.0](#to-2160)
+  - [Schema: one new table (required before you deploy)](#schema-one-new-table-required-before-you-deploy)
+  - [What changes at run time](#what-changes-at-run-time)
 - [To 2.15.1](#to-2151)
 - [To 2.15.0](#to-2150)
 - [To 2.14.0](#to-2140)
@@ -95,6 +98,14 @@
 
 ## Unreleased
 
+## To 2.16.0
+
+From **2.15.1**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
 Planned as **2.16.0** (minor), from **2.15.x**:
 
 ```bash
@@ -145,7 +156,6 @@ after going back to 2.15.x (nothing else reads it).
   `nowo.connection_health_reporter`) now receive MailKit's reports. A profile configured from `%env()%` reports source
   `env`, which the contract shows as a warning: move the secret to an encrypted store and implement
   `graph.mailbox_provider` (reported `db`), or set `health.graph_source` if your values come from a database.
-
 
 ## To 2.15.1
 

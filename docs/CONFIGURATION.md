@@ -661,7 +661,7 @@ when@test:
 
 Without DoctrineBundle the Graph reporter still reports the configuration state (source, no outcome) and nothing is
 recorded. The table comes from `doctrine:migrations:diff` (ORM) or `php bin/console nowo:mail-kit:health:schema
---force`; DDL in [UPGRADING](UPGRADING.md#unreleased).
+--force`; DDL in [UPGRADING](UPGRADING.md#to-2160).
 
 ## doctrine
 

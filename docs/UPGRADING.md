@@ -95,6 +95,58 @@
 
 ## Unreleased
 
+Planned as **2.16.0** (minor), from **2.15.x**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+Credential health ([USAGE](USAGE.md#credential-health-2160), [CONFIGURATION](CONFIGURATION.md#health-2160)). The
+bundle now requires `nowo-tech/credential-health-contract` `^0.1` (interfaces and value objects only). On by default
+(`health.enabled: true`).
+
+### Schema: one new table (required before you deploy)
+
+```bash
+php bin/console doctrine:migrations:diff        # ORM hosts: the table is added by the schema listener; review, then migrate
+php bin/console nowo:mail-kit:health:schema     # DBAL-only hosts: prints the DDL; --force runs it
+```
+
+```sql
+-- MySQL / MariaDB / PostgreSQL
+CREATE TABLE mail_kit_credential_health (credential_key VARCHAR(64) NOT NULL, secret_marker VARCHAR(16) DEFAULT NULL, last_success_at BIGINT DEFAULT NULL, last_failure_at BIGINT DEFAULT NULL, failure_category VARCHAR(16) DEFAULT NULL, failure_status_class VARCHAR(4) DEFAULT NULL, failure_code VARCHAR(64) DEFAULT NULL, transport_failures INT DEFAULT 0 NOT NULL, revoked_at BIGINT DEFAULT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (credential_key));
+-- SQLite
+CREATE TABLE mail_kit_credential_health (credential_key VARCHAR(64) NOT NULL, secret_marker VARCHAR(16) DEFAULT NULL, last_success_at BIGINT DEFAULT NULL, last_failure_at BIGINT DEFAULT NULL, failure_category VARCHAR(16) DEFAULT NULL, failure_status_class VARCHAR(4) DEFAULT NULL, failure_code VARCHAR(64) DEFAULT NULL, transport_failures INTEGER DEFAULT 0 NOT NULL, revoked_at BIGINT DEFAULT NULL, updated_at BIGINT NOT NULL, PRIMARY KEY (credential_key));
+```
+
+Use your table prefix (`doctrine.table_prefix`). **Create the table before you deploy 2.16.0** when Graph sending is
+on and `health.enabled` is true (the default): without it every Graph token request logs a warning (the request itself
+goes on) and the reports carry no outcome. Times are Unix seconds. Rollback: `DROP TABLE mail_kit_credential_health`
+after going back to 2.15.x (nothing else reads it).
+
+### What changes at run time
+
+- Every Graph token request (not a cached token) records its outcome: one read, at most one write per profile per
+  minute while the outcome stays the same. **The write always runs on a connection of its own** (all platforms, MySQL
+  / MariaDB included): opened from the DBAL parameters for that call, never persistent (persistence and the mysqli
+  `p:` prefix removed), auto-commit on, closed right after; it waits at most 2 seconds for a row lock. It never joins
+  or blocks a host transaction. Count **one extra short database connection per recorded token request** in
+  `max_connections` and in a pooler's limits: with PHP-FPM, at most one more connection per busy worker (`pm.max_children`)
+  for the length of one write; in FrankenPHP worker mode, one per worker thread at most, never kept.
+- A failure to record is logged at warning level (exception class only); the token request's result never changes.
+- Entra `AADSTS7000222` (secret expired) or `AADSTS7000112` (application disabled) dispatch
+  `Nowo\CredentialHealthContract\CredentialRevokedEvent` once per transition.
+- **Test suites with one static connection rolled back per test** (DAMA DoctrineTestBundle and similar): the outcome
+  write opens a second connection, which does not see the test's uncommitted rows and whose rows are not rolled back.
+  Set `health.enabled: false` in `when@test`, or create the table and assert on outcomes only in tests that commit.
+  In-memory SQLite test databases record nothing (a second session cannot be opened; debug log).
+- `GraphTokenProvider` takes an optional sixth constructor argument; a host that builds it itself records nothing.
+- Hosts with a credential health collector (tags `nowo.credential_health_reporter` and
+  `nowo.connection_health_reporter`) now receive MailKit's reports. A profile configured from `%env()%` reports source
+  `env`, which the contract shows as a warning: move the secret to an encrypted store and implement
+  `graph.mailbox_provider` (reported `db`), or set `health.graph_source` if your values come from a database.
+
+
 ## To 2.15.1
 
 From **2.15.0**:

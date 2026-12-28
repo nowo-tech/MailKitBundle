@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "6b7ca8901820f3399cc9aee65d7e9049",
+    "content-hash": "bae810f244a053ab52fb9cca826754db",
     "packages": [
         {
             "name": "doctrine/collections",
@@ -854,6 +854,89 @@
                 "source": "https://github.com/nowo-tech/ControllerKitBundle"
             },
             "time": "2026-12-13T16:10:24+00:00"
+        },
+        {
+            "name": "nowo-tech/credential-health-contract",
+            "version": "v0.1.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/nowo-tech/credential-health-contract.git",
+                "reference": "1e568c4e70cdc51fb3a8b0b45ebb4d72b18e1315"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/nowo-tech/credential-health-contract/zipball/1e568c4e70cdc51fb3a8b0b45ebb4d72b18e1315",
+                "reference": "1e568c4e70cdc51fb3a8b0b45ebb4d72b18e1315",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=8.2 <8.7"
+            },
+            "require-dev": {
+                "friendsofphp/php-cs-fixer": "^3.0",
+                "igor-php/igor-php": "^0.10.0 || ^0.11.0 || ^0.12.0 || ^0.13.0",
+                "nowo-tech/phpstan-frankenphp": "^1.4",
+                "phpstan/phpstan": "^2.0",
+                "phpstan/phpstan-phpunit": "^2.0",
+                "phpunit/phpunit": "^10.0 || ^11.0",
+                "rector/rector": "^2.0"
+            },
+            "suggest": {
+                "psr/event-dispatcher": "Dispatch CredentialRevokedEvent through a PSR-14 dispatcher (kits that dispatch already require it)"
+            },
+            "type": "library",
+            "extra": {
+                "branch-alias": {
+                    "dev-main": "0.1.x-dev"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Nowo\\CredentialHealthContract\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Héctor Franco Aceituno",
+                    "email": "hectorfranco@nowo.tech",
+                    "homepage": "https://github.com/HecFranco",
+                    "role": "Developer"
+                },
+                {
+                    "name": "Nowo.tech",
+                    "homepage": "https://nowo.tech"
+                }
+            ],
+            "description": "Framework-free credential health contract: kits report the health of the third-party credentials they use (CredentialHealthReporterInterface, CredentialHealthReport, CredentialRevokedEvent, connection counts) and hosts aggregate them. No secrets, no runtime dependencies beyond PHP.",
+            "homepage": "https://github.com/nowo-tech/credential-health-contract",
+            "keywords": [
+                "contracts",
+                "credentials",
+                "ddd",
+                "expiry",
+                "health",
+                "hexagonal",
+                "monitoring",
+                "port",
+                "revocation",
+                "secrets"
+            ],
+            "support": {
+                "issues": "https://github.com/nowo-tech/credential-health-contract/issues",
+                "source": "https://github.com/nowo-tech/credential-health-contract"
+            },
+            "funding": [
+                {
+                    "url": "https://github.com/HecFranco",
+                    "type": "github"
+                }
+            ],
+            "time": "2026-12-27T18:43:47+00:00",
+            "published-time": "2026-12-27T19:26:42+00:00"
         },
         {
             "name": "nowo-tech/form-kit-bundle",

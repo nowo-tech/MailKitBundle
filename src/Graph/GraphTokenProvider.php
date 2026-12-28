@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Graph;
 
+use Nowo\MailKitBundle\CredentialHealth\GraphCredentialHealthRecorder;
+use Nowo\MailKitBundle\CredentialHealth\TokenEndpointOutcomes;
+use Nowo\MailKitBundle\CredentialHealth\TokenOutcome;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Clock\ClockInterface;
@@ -57,6 +60,7 @@ final class GraphTokenProvider
      * @param HttpClientInterface $client HTTP client (the decorated `http_client` by default)
      * @param CacheItemPoolInterface $cache token cache
      * @param float $timeout deadline of the token request, in seconds
+     * @param GraphCredentialHealthRecorder|null $health outcome recorder of the credential health report (2.16.0)
      */
     public function __construct(
         private readonly HttpClientInterface $client,
@@ -64,6 +68,7 @@ final class GraphTokenProvider
         private readonly float $timeout = 30.0,
         private readonly ?ClockInterface $clock = null,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?GraphCredentialHealthRecorder $health = null,
     ) {
     }
 
@@ -136,6 +141,7 @@ final class GraphTokenProvider
      */
     private function request(GraphMailbox $mailbox): array
     {
+        $startedAt = $this->health?->startedAt();
         try {
             $response = $this->client->request('POST', self::AUTHORITY . '/' . rawurlencode($mailbox->tenantId) . '/oauth2/v2.0/token', [
                 'headers' => ['Accept' => 'application/json'],
@@ -154,12 +160,14 @@ final class GraphTokenProvider
             $data    = $response->toArray(false);
         } catch (HttpClientException) {
             $this->logger?->warning('Microsoft Graph token request failed.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'error' => 'transport']);
+            $this->health?->record($mailbox, TokenEndpointOutcomes::transport());
 
             throw GraphException::transport('token request');
         } catch (Throwable $exception) {
             // Any other failure of the HTTP client records the request options, and so the client secret, in its trace
             // arguments: replaced without `previous` (audit ZAT-L5).
             $this->logger?->warning('Microsoft Graph token request failed.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'error' => 'transport', 'exception' => $exception::class]);
+            $this->health?->record($mailbox, TokenEndpointOutcomes::transport());
 
             throw GraphException::transport('token request');
         }
@@ -168,6 +176,7 @@ final class GraphTokenProvider
             $code  = is_string($data['error'] ?? null) ? $data['error'] : null;
             $entra = $this->entraCode($data['error_codes'] ?? null);
             $this->logger?->warning('Microsoft Graph token request refused.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'status' => $status, 'code' => GraphException::safeToken($code), 'entra_code' => $entra]);
+            $this->health?->record($mailbox, TokenEndpointOutcomes::failure($status, $data));
 
             $retryAfter = $headers['retry-after'][0] ?? null;
 
@@ -180,6 +189,7 @@ final class GraphTokenProvider
         if (!is_string($token) || $token === '' || strlen($token) > self::MAX_TOKEN_LENGTH || !is_string($type) || strcasecmp($type, 'Bearer') !== 0 || !is_numeric($expiresIn)) {
             throw new GraphException('Microsoft Graph token request returned no usable bearer token.', GraphException::REASON_AUTHENTICATION, $status);
         }
+        $this->health?->record($mailbox, TokenOutcome::success(), $startedAt);
 
         return [$token, min(86_400, max(60, (int) $expiresIn))];
     }

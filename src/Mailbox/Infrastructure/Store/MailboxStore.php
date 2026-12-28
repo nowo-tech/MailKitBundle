@@ -28,6 +28,7 @@ use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use SensitiveParameter;
 use Symfony\Component\Clock\NativeClock;
+use Throwable;
 
 use function array_chunk;
 use function array_fill;
@@ -1130,6 +1131,42 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         }
 
         return $sql;
+    }
+
+    /**
+     * 2.16.0 (credential health): the mailbox rows per provider, status and grant-failure reason, in one grouped query
+     * (counts only, no mailbox id). Inside a host transaction the read runs in a savepoint, so a failure never aborts it.
+     *
+     * @return list<array{provider: string, status: string, reason: string|null, count: int}>
+     */
+    public function statusCounts(): array
+    {
+        $connection = $this->connection();
+        $sql        = 'SELECT provider, status, reason, COUNT(*) AS n FROM ' . $this->mailboxTable() . ' GROUP BY provider, status, reason';
+        if (!$connection->isTransactionActive()) {
+            $rows = $connection->fetchAllAssociative($sql);
+        } else {
+            $connection->createSavepoint(self::SAVEPOINT);
+            try {
+                $rows = $connection->fetchAllAssociative($sql);
+            } catch (Throwable $failure) {
+                $connection->rollbackSavepoint(self::SAVEPOINT);
+
+                throw $failure;
+            }
+            $connection->releaseSavepoint(self::SAVEPOINT);
+        }
+        $counts = [];
+        foreach ($rows as $row) {
+            $counts[] = [
+                'provider' => (string) $this->text($row['provider'] ?? null),
+                'status'   => (string) $this->text($row['status'] ?? null),
+                'reason'   => $this->text($row['reason'] ?? null),
+                'count'    => is_numeric($row['n'] ?? null) ? (int) $row['n'] : 0,
+            ];
+        }
+
+        return $counts;
     }
 
     /**

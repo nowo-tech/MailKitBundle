@@ -217,6 +217,13 @@ jobs:
           export MAIL_KIT_TEST_DATABASE_URL="${{ matrix.db.scheme }}://${{ matrix.db.user }}:${DB_CI_PASSWORD}@127.0.0.1:${{ matrix.db.port }}/mailkit?${{ matrix.db.query }}"
           vendor/bin/phpunit --no-coverage --fail-on-skipped tests/Integration/Concurrency
 
+      - name: Credential health store (2.16.0)
+        if: env.HEAVY == 'true'
+        timeout-minutes: 10
+        run: |
+          export MAIL_KIT_TEST_DATABASE_URL="${{ matrix.db.scheme }}://${{ matrix.db.user }}:${DB_CI_PASSWORD}@127.0.0.1:${{ matrix.db.port }}/mailkit?${{ matrix.db.query }}"
+          vendor/bin/phpunit --no-coverage tests/Integration/CredentialHealth/CredentialHealthStoreTest.php tests/Integration/CredentialHealth/GraphTokenRecordingTest.php
+
   # 2.0 (REQ-ARCH-001 rule 8): Instance Settings, DoctrineEncrypt and the ORM are suggested, not required. The host
   # that provides the DSN and sender ports must boot, send and refuse a log without the ORM with none of them installed.
   # auth-kit-bundle and user-kit-bundle (require-dev) require the ORM, so they go too.

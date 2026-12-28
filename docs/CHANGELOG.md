@@ -54,6 +54,42 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Credential health** (`nowo-tech/credential-health-contract` `^0.1`, new dependency; on by default with
+  `health.enabled`): `CredentialHealth\MailKitCredentialHealthReporter` (tag `nowo.credential_health_reporter`, by
+  autoconfiguration) reports each Microsoft Graph profile's app client secret as `mail-kit` /
+  `graph.app.client_secret.<profile>` (provider `microsoft`, kind `client_secret`, tenantKey null, source `env` for
+  `graph.profiles` and `db` for a host `graph.mailbox_provider`, `health.graph_source` overrides it). The Graph token
+  provider records each token request's outcome in the new table `<prefix>mail_kit_credential_health` (one row per
+  profile: last success / failure, category, status class, code, consecutive transport failures, revocation date, a
+  16-character HMAC marker of tenant, client id and secret keyed with `kernel.secret`; never the secret). Outcomes are
+  classified like AuthKit 2.16.1 (`AADSTS7000222` expired, `AADSTS7000112` revoked, `AADSTS7000215` /
+  `invalid_client` / `unauthorized_client` auth, `AADSTS700016` and a bare 401 other, 429 quota, 5xx /
+  `temporarily_unavailable` / `server_error` / no answer transport); answers about the caller's request
+  (`invalid_grant`, `invalid_request`, `invalid_scope`), cache hits and unusable 200 answers are not recorded.
+- `Nowo\CredentialHealthContract\CredentialRevokedEvent` is dispatched once per transition into expired or revoked,
+  only by the request whose conditional update moved the row, after the write committed (its own auto-commit session).
+  A listener failure is logged and never changes the token request's result.
+- `CredentialHealth\MailboxConnectionHealthReporter` (tag `nowo.connection_health_reporter`, with `mailboxes.enabled`)
+  reports the delegated mailboxes as counts per provider (`microsoft`, `google`, `imap`; kind `delegated_mailboxes`,
+  one grouped query, no per-person data): active = ok, paused by a revoked grant = revoked, other grant pauses =
+  failing, paused by the host = unknown. No per-tenant counts (the mailbox table has no tenant).
+- Configuration `health`: `enabled`, `connection`, `graph_profiles`, `graph_source`, `manage_route`,
+  `manage_route_parameters`, `manage_route_parameter` (`profile`).
+- The table is added by `doctrine:migrations:diff` / `doctrine:schema:update` (ORM schema listener) and by the new
+  command `nowo:mail-kit:health:schema [--force]`.
+- `MailboxStore::statusCounts()` (one `GROUP BY provider, status, reason` read).
+- `GraphTokenProvider` takes an optional sixth constructor argument (`?GraphCredentialHealthRecorder $health`).
+- Health writes never join a host transaction or session: each recorded token request opens its own non-persistent
+  connection from the DBAL parameters (`persistent`, `PDO::ATTR_PERSISTENT` and the mysqli `p:` host prefix removed,
+  primary / replica too), auto-commit on, checked to be another server session (second probe), closed afterwards. Lock
+  waits are bounded to 2 seconds (PostgreSQL `SET LOCAL lock_timeout`, MySQL / MariaDB session
+  `innodb_lock_wait_timeout` saved, set and restored). In-memory SQLite and a wrapped PDO cannot open a second session:
+  nothing is recorded there (debug log).
+- Development: Docker image with `pdo_pgsql`; compose services `db-mariadb` (11.4) and `db-postgres` (17); `make test-race-db` runs the
+  concurrency tests on MySQL 8.4, MariaDB 11.4 and PostgreSQL 17.
+
 ## [2.15.1] - 2026-12-25
 
 ### Fixed

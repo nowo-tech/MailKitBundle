@@ -9163,16 +9163,16 @@
         },
         {
             "name": "nowo-tech/migrations-kit-bundle",
-            "version": "v2.9.0",
+            "version": "v2.9.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/MigrationsKitBundle.git",
-                "reference": "abd122951c832febd2ab288b537bf998e2276169"
+                "reference": "fed3a875dda1ad4ffbecc5c633fae3a7da10e2bd"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/MigrationsKitBundle/zipball/abd122951c832febd2ab288b537bf998e2276169",
-                "reference": "abd122951c832febd2ab288b537bf998e2276169",
+                "url": "https://api.github.com/repos/nowo-tech/MigrationsKitBundle/zipball/fed3a875dda1ad4ffbecc5c633fae3a7da10e2bd",
+                "reference": "fed3a875dda1ad4ffbecc5c633fae3a7da10e2bd",
                 "shasum": ""
             },
             "require": {
@@ -9182,7 +9182,7 @@
                 "doctrine/persistence": "^3.1 || ^4.0",
                 "ext-tokenizer": "*",
                 "nowo-tech/migrations-kit-contracts": "^1.0",
-                "php": ">=8.2 <8.6",
+                "php": ">=8.2 <8.7",
                 "symfony/config": "^7.4 || ^8.0",
                 "symfony/console": "^7.4 || ^8.0",
                 "symfony/dependency-injection": "^7.4 || ^8.0",
@@ -9191,7 +9191,7 @@
             },
             "require-dev": {
                 "friendsofphp/php-cs-fixer": "^3.0",
-                "igor-php/igor-php": "^0.10.0",
+                "igor-php/igor-php": "^0.10.0 || ^0.11.0",
                 "nowo-tech/phpstan-frankenphp": "^1.0",
                 "phpstan/extension-installer": "^1.4",
                 "phpstan/phpstan": "^2.0",
@@ -9246,7 +9246,7 @@
                     "type": "github"
                 }
             ],
-            "time": "2026-11-22T22:14:17+00:00"
+            "time": "2026-12-13T16:41:57+00:00"
         },
         {
             "name": "nowo-tech/phpstan-frankenphp",

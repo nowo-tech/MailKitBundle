@@ -21,6 +21,7 @@
 - [templates](#templates)
 - [tracking](#tracking)
 - [inbound_mime (2.14.0)](#inbound_mime-2140)
+- [health (2.16.0)](#health-2160)
 - [doctrine](#doctrine)
 - [web_ui](#web_ui)
   - [Layout and CSS stack (UiKit)](#layout-and-css-stack-uikit)
@@ -625,6 +626,42 @@ stateless). Usage: [USAGE — Raw inbound messages](USAGE.md#raw-inbound-message
 | `limits.max_text_bytes` | `1048576` | Text body and HTML body kept, each in all (several parts joined); longer bodies are cut, never refused. |
 
 Peak memory is about three times the raw message (the input, its line-ending-normalised copy and the decoded parts).
+
+## health (2.16.0)
+
+Credential health reporters (`nowo-tech/credential-health-contract` 0.1). Usage and semantics:
+[USAGE — Credential health](USAGE.md#credential-health-2160).
+
+```yaml
+nowo_mail_kit:
+    health:
+        enabled: true                  # default
+        connection: null               # DBAL connection of the outcome table (default connection)
+        graph_profiles: null           # e.g. [acme, globex]
+        graph_source: null             # db | env
+        manage_route: admin_mail_settings
+        manage_route_parameters: { section: graph }
+        manage_route_parameter: profile
+
+when@test:
+    nowo_mail_kit:
+        health:
+            enabled: false             # with dama/doctrine-test-bundle (see UPGRADING)
+```
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `enabled` | `true` | Register the reporters (tags `nowo.credential_health_reporter`, `nowo.connection_health_reporter`, by autoconfiguration) and record Graph token request outcomes. `false`: nothing is registered or recorded. |
+| `connection` | `null` | DBAL connection name of `<prefix>mail_kit_credential_health`. Each recorded request opens its own non-persistent session from this connection's parameters. |
+| `graph_profiles` | `null` | Profiles to report. `null`: every `graph.profiles` entry, or the default profile of a host `graph.mailbox_provider` (read per report). Names as in `graph.profiles`. |
+| `graph_source` | `null` | Source reported for a profile that can be built: `null` = `env` for `graph.profiles`, `db` for a host provider. The contract shows `env` as a warning. |
+| `manage_route` | `null` | Host route name of the page where an administrator fixes the Graph credential (route name, never a path or URL). |
+| `manage_route_parameters` | `{}` | Static scalar parameters of that route (names `^[a-z0-9][a-z0-9_.:-]{0,63}$`; no secret, no person id). |
+| `manage_route_parameter` | `null` | `profile`: also pass the profile name as the route parameter `profile`. |
+
+Without DoctrineBundle the Graph reporter still reports the configuration state (source, no outcome) and nothing is
+recorded. The table comes from `doctrine:migrations:diff` (ORM) or `php bin/console nowo:mail-kit:health:schema
+--force`; DDL in [UPGRADING](UPGRADING.md#unreleased).
 
 ## doctrine
 

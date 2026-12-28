@@ -74,6 +74,7 @@
   - [The sender: From and its verdict](#the-sender-from-and-its-verdict)
   - [Mail no person wrote](#mail-no-person-wrote)
   - [Files](#files)
+- [Credential health (2.16.0)](#credential-health-2160)
 - [Stored e-mail templates (2.7.0)](#stored-e-mail-templates-270)
 - [Open and click tracking](#open-and-click-tracking)
   - [What happens to a tracked e-mail](#what-happens-to-a-tracked-e-mail)
@@ -2129,6 +2130,73 @@ directory part, no control or bidi characters, no leading dots, no trailing dots
 `InboundFileTypes::dangerous(InboundFileTypes::extension($file->name))`, sniff the bytes before trusting the type, and
 serve stored files as attachments with `X-Content-Type-Options: nosniff`. The name is a display label and a download
 name, **never a path**: store a file under your own id.
+
+## Credential health (2.16.0)
+
+MailKit implements [nowo-tech/credential-health-contract](https://github.com/nowo-tech/credential-health-contract)
+0.1 (configuration: [CONFIGURATION — health](CONFIGURATION.md#health-2160)). On by default (`health.enabled`); a
+host without a collector never calls the reporters, so nothing happens beyond the outcome writes below.
+
+**What is reported.** With `graph.enabled`, one `CredentialHealthReport` per Microsoft Graph profile
+(`health.graph_profiles`; default every `graph.profiles` entry, or the provider's default profile with a host
+`graph.mailbox_provider`):
+
+| Field | Value |
+| --- | --- |
+| kit / key | `mail-kit` / `graph.app.client_secret.<profile in lower case>` (a profile longer than 40 characters, or one that equals another in lower case, is not reported; warning) |
+| provider / kind / tenantKey | `microsoft` / `client_secret` / null (an instance credential) |
+| source | `env` for `graph.profiles` (reported as a warning, contract rule), `db` for a host provider, `none` when the profile cannot be built; `health.graph_source` overrides the first two |
+| status | revoked (Entra `AADSTS7000112`, application disabled), expired (`AADSTS7000222`), failing (auth, quota, or three transport failures in a row), warning (source env), ok (a success within seven days), else unknown |
+| expiresAt | null (Entra's secret end date needs a Graph call MailKit does not make) |
+| manageRoute | `health.manage_route`, with `health.manage_route_parameters` and, with `manage_route_parameter: profile`, `profile` |
+
+MailKit holds no Gmail or delegated Graph application secret (the host's `MailboxTokenProviderInterface` runs those
+OAuth flows), so those are not reported here. With `mailboxes.enabled`, `MailboxConnectionHealthReporter` reports the
+delegated mailboxes as `ConnectionHealthCounts` per provider (`microsoft`, `google`, `imap`; kind
+`delegated_mailboxes`): active = ok, paused by a revoked grant = revoked, other grant pauses (consent, scope, account
+mismatch, mailbox not found) = failing, paused by the host = unknown. One grouped query, no person, no per-tenant
+counts (MailKit stores no tenant on a mailbox).
+
+**How outcomes are recorded.** The Graph token provider records each token request (not cache hits) in
+`<prefix>mail_kit_credential_health`, one row per profile: last success and failure time, failure category / status
+class / allow-listed code, consecutive transport failures, revocation time and a 16-character HMAC marker of tenant,
+client id and secret (keyed with `kernel.secret`; never the secret itself). The same outcome is written at most once a
+minute; another outcome is written at once. Answers about the caller's request (`invalid_grant`, `invalid_request`,
+`invalid_scope`) and unusable 200 answers are not recorded. A new secret, tenant or client id (another marker) clears
+the recorded outcome on the next write, and the report ignores a row recorded for another marker until then. A
+revocation is cleared only by a success whose request started after it; an expired or revoked credential stays so
+until a success or a new secret.
+
+Each write runs on its **own short-lived connection** opened from the DBAL parameters, never persistent (persistence
+removed, primary / replica too), auto-commit on, checked to be another server session; it waits at most 2 seconds for a
+row lock and is closed right after. A host transaction is never joined, blocked or rolled back by it. A write that
+fails is logged at warning level (exception class only) and the token request goes on. In-memory SQLite and a wrapped
+PDO cannot open a second session: nothing is recorded there (debug log).
+
+**The event.** When Entra answers expired (`AADSTS7000222`) or application disabled (`AADSTS7000112`),
+`Nowo\CredentialHealthContract\CredentialRevokedEvent` (kit `mail-kit`, the key, provider `microsoft`, kind
+`client_secret`, tenantKey null, the category and code) is dispatched once per transition, by the one request whose
+conditional update moved the row, after that write committed. `MailboxGrantFailedEvent` is unchanged.
+
+```php
+use Nowo\CredentialHealthContract\CredentialRevokedEvent;
+use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
+
+#[AsEventListener]
+final class NotifyGraphSecretRevoked
+{
+    public function __invoke(CredentialRevokedEvent $event): void
+    {
+        if ($event->kit !== 'mail-kit') {
+            return;
+        }
+        // Alert the instance administrators: $event->key, $event->category->value, $event->code.
+    }
+}
+```
+
+**Worker mode.** The reporters, recorder and store hold no mutable state (FrankenPHP worker mode, kernel reset
+false); every report reads the table once, every recorded request opens and closes its own connection.
 
 ## Stored e-mail templates (2.7.0)
 

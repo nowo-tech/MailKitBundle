@@ -10,6 +10,9 @@ use LogicException;
 use Nowo\AuthKitBundle\Mailer\OutboundMailReadyCheckerInterface;
 use Nowo\Brand\Contract\BrandAssetReaderInterface;
 use Nowo\Brand\Contract\BrandProviderInterface;
+use Nowo\CredentialHealthContract\ConnectionHealthReporterInterface;
+use Nowo\CredentialHealthContract\CredentialHealthReporterInterface;
+use Nowo\CredentialHealthContract\CredentialSource;
 use Nowo\FormKitBundle\Form\CsrfOnlyFormFactory;
 use Nowo\InstanceSettingsBundle\Event\SettingsChangedEvent;
 use Nowo\InstanceSettingsBundle\Form\SettingsSectionType;
@@ -24,6 +27,12 @@ use Nowo\MailKitBundle\Command\PurgeLegacyResendCommand;
 use Nowo\MailKitBundle\Command\PurgeSentMailLogCommand;
 use Nowo\MailKitBundle\Command\SendTestMailCommand;
 use Nowo\MailKitBundle\Controller\MailKitController;
+use Nowo\MailKitBundle\CredentialHealth\CredentialHealthSchemaCommand;
+use Nowo\MailKitBundle\CredentialHealth\CredentialHealthSchemaListener;
+use Nowo\MailKitBundle\CredentialHealth\CredentialHealthStore;
+use Nowo\MailKitBundle\CredentialHealth\GraphCredentialHealthRecorder;
+use Nowo\MailKitBundle\CredentialHealth\MailboxConnectionHealthReporter;
+use Nowo\MailKitBundle\CredentialHealth\MailKitCredentialHealthReporter;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\MailerIntegrationPass;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\TemplatePlaceholderPass;
 use Nowo\MailKitBundle\Doctrine\MailKitExactKeyColumns;
@@ -441,7 +450,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         $config = $this->processConfiguration(new Configuration(), $configs);
         $this->assertLiteralBooleans($config);
 
-        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, fallback_counts_as_ready: bool}, dsn: array{allowed_schemes: list<string>, allowed_hosts: list<string>, allow_private_hosts: bool, allow_insecure_tls: bool, resolve_dns: bool, dns_timeout: float}, sender: array{default_from: string|null, default_from_name: string|null, require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}, bootstrap: array{mailer_dsn: string|null, resend_api_key: string|null}, test_email: array{rate_limit: int, rate_interval: string}, log: array{enabled: bool, map_entities: bool, store_bodies: bool, retention_days: int, purge_batch_size: int}, personal_data: array{enabled: bool, subject_resolver: string|null}, doctrine: array{table_prefix: string, entity_manager: string|null}, web_ui: array{enabled: bool, path_prefix: string, layout_template: string|null, templates: array<string, string>, page_size: int, export: array{enabled: bool, max_rows: int, access_roles: list<string>, include_bodies: bool, body_batch_bytes: int}}, security: array{access_roles: list<string>, access_checker: string|null, allow_unauthenticated: bool}, conflict_response: array{status: int, retry_after: int}, brand: array{mode: string, name: string|null, colors: array<string, string>, max_image_bytes: int, max_total_bytes: int, max_image_side: int}, graph: array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string, token_rate_limit: int, token_rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}}, tracking: array<string, mixed>, mailboxes: array<string, mixed>, inbound_mime: array{limits: array{max_raw_bytes: int, max_parts: int, max_depth: int, max_header_bytes: int, max_headers: int, max_file_bytes: int, max_text_bytes: int}}, templates: array{enabled: bool, permission: string|null, owner_resolver: string|null, connection: string|null, max_body_bytes: int, max_output_bytes: int, max_placeholders: int, max_per_scope: int}} $config */
+        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, fallback_counts_as_ready: bool}, dsn: array{allowed_schemes: list<string>, allowed_hosts: list<string>, allow_private_hosts: bool, allow_insecure_tls: bool, resolve_dns: bool, dns_timeout: float}, sender: array{default_from: string|null, default_from_name: string|null, require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}, bootstrap: array{mailer_dsn: string|null, resend_api_key: string|null}, test_email: array{rate_limit: int, rate_interval: string}, log: array{enabled: bool, map_entities: bool, store_bodies: bool, retention_days: int, purge_batch_size: int}, personal_data: array{enabled: bool, subject_resolver: string|null}, doctrine: array{table_prefix: string, entity_manager: string|null}, web_ui: array{enabled: bool, path_prefix: string, layout_template: string|null, templates: array<string, string>, page_size: int, export: array{enabled: bool, max_rows: int, access_roles: list<string>, include_bodies: bool, body_batch_bytes: int}}, security: array{access_roles: list<string>, access_checker: string|null, allow_unauthenticated: bool}, conflict_response: array{status: int, retry_after: int}, brand: array{mode: string, name: string|null, colors: array<string, string>, max_image_bytes: int, max_total_bytes: int, max_image_side: int}, graph: array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string, token_rate_limit: int, token_rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}}, tracking: array<string, mixed>, mailboxes: array<string, mixed>, inbound_mime: array{limits: array{max_raw_bytes: int, max_parts: int, max_depth: int, max_header_bytes: int, max_headers: int, max_file_bytes: int, max_text_bytes: int}}, health: array{enabled: bool, connection: string|null, graph_profiles: list<string>|null, graph_source: string|null, manage_route: string|null, manage_route_parameters: array<string, int|string>, manage_route_parameter: string|null}, templates: array{enabled: bool, permission: string|null, owner_resolver: string|null, connection: string|null, max_body_bytes: int, max_output_bytes: int, max_placeholders: int, max_per_scope: int}} $config */
         $webUi = $config['web_ui'];
 
         $settings = $this->hasBundle($container, 'NowoInstanceSettingsBundle') || $container->hasExtension('nowo_instance_settings');
@@ -479,6 +488,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         $this->registerInboundMime($container, $config['inbound_mime']['limits']);
         $this->registerTemplates($container, $config['templates'], $config['doctrine'], $config['personal_data']['enabled'], $hasDoctrine, $hasOrm);
         $this->registerConflictResponse($container, $config['conflict_response']);
+        $this->registerHealth($container, $config['health'], $config['graph'], $config['mailboxes'], $config['doctrine'], $hasDoctrine, $hasOrm);
         // REQ-SEC-006: the bundle's own declaration of its identity / access-key columns. Autoconfigured so that
         // MigrationsKit tags it (nowo:migrations:check-key-collations) without the host registering anything; the
         // features that are off declare their columns inactive rather than omitting them.
@@ -508,6 +518,77 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
     {
         return interface_exists(EntityManagerInterface::class)
             && (!$container->hasParameter(self::ORM_PARAMETER) || $container->getParameter(self::ORM_PARAMETER) === true);
+    }
+
+    /**
+     * 2.16.0 (nowo-tech/credential-health-contract, Q-CH-10): with `health.enabled` (default), the Graph profiles'
+     * client secret reporter (when `graph.enabled`; tag `nowo.credential_health_reporter`) and the delegated mailbox
+     * counts (when `mailboxes.enabled`; tag `nowo.connection_health_reporter`), both by autoconfiguration. With
+     * DoctrineBundle the token provider records each token request's outcome ({@see GraphCredentialHealthRecorder},
+     * also the dispatcher of CredentialRevokedEvent) in the outcome table, created by `doctrine:migrations:diff` (the
+     * ORM schema listener) or `nowo:mail-kit:health:schema`. Otherwise nothing is registered.
+     *
+     * @param array{enabled: bool, connection: string|null, graph_profiles: list<string>|null, graph_source: string|null, manage_route: string|null, manage_route_parameters: array<string, int|string>, manage_route_parameter: string|null} $health
+     * @param array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>} $graph
+     * @param array<string, mixed> $mailboxes
+     * @param array{table_prefix: string, entity_manager: string|null} $doctrine
+     */
+    private function registerHealth(ContainerBuilder $container, array $health, array $graph, array $mailboxes, array $doctrine, bool $hasDoctrine, bool $hasOrm): void
+    {
+        $counts = $mailboxes['enabled'] === true && $container->hasDefinition(MailboxStore::class);
+        if (!$health['enabled'] || (!$graph['enabled'] && !$counts)) {
+            return;
+        }
+        $logger = new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE);
+        $clock  = new Reference('clock', ContainerInterface::NULL_ON_INVALID_REFERENCE);
+        $container->registerForAutoconfiguration(CredentialHealthReporterInterface::class)->addTag(CredentialHealthReporterInterface::TAG);
+        $container->registerForAutoconfiguration(ConnectionHealthReporterInterface::class)->addTag(ConnectionHealthReporterInterface::CONNECTION_TAG);
+
+        if ($graph['enabled']) {
+            $store = null;
+            if ($hasDoctrine) {
+                $container->setDefinition(CredentialHealthStore::class, new Definition(CredentialHealthStore::class, [new Reference('doctrine'), $health['connection'], $doctrine['table_prefix'], $logger]));
+                $store = new Reference(CredentialHealthStore::class);
+                $container->setDefinition(CredentialHealthSchemaCommand::class, (new Definition(CredentialHealthSchemaCommand::class, [$store]))
+                    ->addTag('console.command', ['command' => CredentialHealthSchemaCommand::NAME]));
+                if ($hasOrm) {
+                    $container->setDefinition(CredentialHealthSchemaListener::class, (new Definition(CredentialHealthSchemaListener::class, [$store]))
+                        ->addTag('doctrine.event_listener', ['event' => 'postGenerateSchema']));
+                }
+                $container->setDefinition(GraphCredentialHealthRecorder::class, new Definition(GraphCredentialHealthRecorder::class, [
+                    $store,
+                    '%kernel.secret%',
+                    $clock,
+                    new Reference('event_dispatcher', ContainerInterface::NULL_ON_INVALID_REFERENCE),
+                    $logger,
+                ]));
+                $container->getDefinition(GraphTokenProvider::class)->setArgument(5, new Reference(GraphCredentialHealthRecorder::class));
+            }
+            $hostProvider = is_string($graph['mailbox_provider']) && $graph['mailbox_provider'] !== '';
+            $container->setDefinition(MailKitCredentialHealthReporter::class, (new Definition(MailKitCredentialHealthReporter::class, [
+                new ServiceClosureArgument(new Reference(GraphMailboxProviderInterface::class)),
+                $health['graph_profiles'] ?? ($hostProvider ? null : array_map('strval', array_keys($graph['profiles']))),
+                CredentialSource::from($health['graph_source'] ?? ($hostProvider ? CredentialSource::Db->value : CredentialSource::Env->value)),
+                '%kernel.secret%',
+                $store,
+                $clock,
+                $health['manage_route'],
+                $health['manage_route_parameters'],
+                $health['manage_route_parameter'],
+                $logger,
+            ]))->setAutoconfigured(true)->setPublic(true));
+        }
+
+        if ($counts) {
+            $providers = [];
+            foreach (['graph', 'gmail', 'imap'] as $provider) {
+                if (($mailboxes[$provider]['enabled'] ?? false) === true) {
+                    $providers[] = $provider;
+                }
+            }
+            $container->setDefinition(MailboxConnectionHealthReporter::class, (new Definition(MailboxConnectionHealthReporter::class, [new Reference(MailboxStore::class), $providers]))
+                ->setAutoconfigured(true)->setPublic(true));
+        }
     }
 
     /**

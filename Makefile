@@ -9,7 +9,7 @@ COMPOSE_BIN := $(shell $(DOCKER_BIN) compose version >/dev/null 2>&1 && echo "$(
 COMPOSE     := $(COMPOSE_BIN) -f $(COMPOSE_FILE)
 SERVICE_PHP := php
 
-.PHONY: help up down down-dev build shell install ensure-up test test-coverage test-coverage-100 coverage-check validate-phpdoc test-e2e demo-screenshots coverage-php-percent cs-check cs-fix qa clean release-check release-check-demos demo-smoke composer-sync rector rector-dry phpstan igor update validate assets setup-hooks check-no-cursor-coauthor check-open-prs check-no-raw-html-form check-twig-extra validate-translations test-with-db test-coverage-with-db db-up imap-tls imap-up test-imap strip-cursor-coauthor-from-history
+.PHONY: help up down down-dev build shell install ensure-up test test-coverage test-coverage-100 coverage-check validate-phpdoc test-e2e demo-screenshots coverage-php-percent cs-check cs-fix qa clean release-check release-check-demos demo-smoke composer-sync rector rector-dry phpstan igor update validate assets setup-hooks check-no-cursor-coauthor check-open-prs check-no-raw-html-form check-twig-extra validate-translations test-with-db test-coverage-with-db db-up test-race-db imap-tls imap-up test-imap strip-cursor-coauthor-from-history
 
 help:
 	@echo "Mail Kit Bundle - Development Commands"
@@ -42,6 +42,7 @@ help:
 	@echo "  validate-translations  YAML syntax + key parity of the 7 locales (REQ-MAKE-004 / REQ-I18N-002)"
 	@echo "  test-with-db           Integration suite on SQLite + log tests on the root-compose MySQL 8.4 (db profile; REQ-TEST-005)"
 	@echo "  test-coverage-with-db  Log tests on the root-compose MySQL 8.4 with text coverage (REQ-TEST-005)"
+	@echo "  test-race-db           Race tests (tests/Integration/Concurrency) on MySQL 8.4, MariaDB 11.4 and PostgreSQL 17 (2.16.0)"
 	@echo "  test-imap              IMAP gateway against GreenMail with a throw-away test CA (imap profile, 2.14.0)"
 	@echo "  check-open-prs Fail if unresolved open GitHub PRs remain (REQ-REL-003)"
 	@echo "  demo-smoke    REQ-TEST-011: boot demo + HTTP 200 (make -C demo demo-smoke)"
@@ -69,11 +70,11 @@ up:
 	@echo "✅ Container ready!"
 
 down:
-	$(COMPOSE) --profile db --profile imap down
+	$(COMPOSE) --profile db --profile db-mariadb --profile db-postgres --profile imap down
 
 # Stop containers without removing volumes (REQ-MAKE-007)
 down-dev:
-	$(COMPOSE) --profile db --profile imap down --remove-orphans
+	$(COMPOSE) --profile db --profile db-mariadb --profile db-postgres --profile imap down --remove-orphans
 
 shell:
 	$(COMPOSE) exec $(SERVICE_PHP) sh
@@ -193,6 +194,13 @@ test-imap: imap-up
 test-with-db: ensure-up db-up
 	$(COMPOSE) exec -T $(SERVICE_PHP) vendor/bin/phpunit --testsuite Integration
 	$(COMPOSE) exec -T -e MAIL_KIT_TEST_DATABASE_URL='$(MAIL_KIT_TEST_DATABASE_URL)' $(SERVICE_PHP) vendor/bin/phpunit --no-coverage tests/Integration/Log
+
+# 2.16.0 (REQ-RUNTIME-003): the race tests of tests/Integration/Concurrency on the three CI databases of the root compose.
+test-race-db: ensure-up
+	$(COMPOSE) --profile db --profile db-mariadb --profile db-postgres up -d --wait db db-mariadb db-postgres
+	$(COMPOSE) exec -T -e MAIL_KIT_TEST_DATABASE_URL='$(MAIL_KIT_TEST_DATABASE_URL)' $(SERVICE_PHP) vendor/bin/phpunit --no-coverage --fail-on-skipped tests/Integration/Concurrency tests/Integration/CredentialHealth/CredentialHealthStoreTest.php tests/Integration/CredentialHealth/GraphTokenRecordingTest.php
+	$(COMPOSE) exec -T -e MAIL_KIT_TEST_DATABASE_URL='mysql://root:ci-throwaway@db-mariadb:3306/mailkit?serverVersion=11.4.0-MariaDB&charset=utf8mb4' $(SERVICE_PHP) vendor/bin/phpunit --no-coverage --fail-on-skipped tests/Integration/Concurrency tests/Integration/CredentialHealth/CredentialHealthStoreTest.php tests/Integration/CredentialHealth/GraphTokenRecordingTest.php
+	$(COMPOSE) exec -T -e MAIL_KIT_TEST_DATABASE_URL='postgresql://postgres:ci-throwaway@db-postgres:5432/mailkit?serverVersion=17&charset=utf8' $(SERVICE_PHP) vendor/bin/phpunit --no-coverage --fail-on-skipped tests/Integration/Concurrency tests/Integration/CredentialHealth/CredentialHealthStoreTest.php tests/Integration/CredentialHealth/GraphTokenRecordingTest.php
 
 test-coverage-with-db: ensure-up db-up
 	$(COMPOSE) exec -T -e MAIL_KIT_TEST_DATABASE_URL='$(MAIL_KIT_TEST_DATABASE_URL)' $(SERVICE_PHP) vendor/bin/phpunit tests/Integration/Log --coverage-text

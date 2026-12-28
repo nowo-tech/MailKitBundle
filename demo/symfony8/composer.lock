@@ -1200,20 +1200,20 @@
         },
         {
             "name": "nowo-tech/controller-kit-bundle",
-            "version": "v2.4.1",
+            "version": "v2.4.2",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/ControllerKitBundle.git",
-                "reference": "10729cf7e814eb87d86906a730476007b8343ce0"
+                "reference": "ad07d54421f5ed54957445b7d140e60d7a3e251e"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/ControllerKitBundle/zipball/10729cf7e814eb87d86906a730476007b8343ce0",
-                "reference": "10729cf7e814eb87d86906a730476007b8343ce0",
+                "url": "https://api.github.com/repos/nowo-tech/ControllerKitBundle/zipball/ad07d54421f5ed54957445b7d140e60d7a3e251e",
+                "reference": "ad07d54421f5ed54957445b7d140e60d7a3e251e",
                 "shasum": ""
             },
             "require": {
-                "php": ">=8.2 <8.6",
+                "php": ">=8.2 <8.7",
                 "symfony/config": "^7.0 || ^8.0",
                 "symfony/dependency-injection": "^7.0 || ^8.0",
                 "symfony/http-foundation": "^7.0 || ^8.0",
@@ -1224,7 +1224,7 @@
                 "doctrine/doctrine-bundle": "^2.13 || ^3.0",
                 "doctrine/orm": "^3.4",
                 "friendsofphp/php-cs-fixer": "^3.0",
-                "igor-php/igor-php": "^0.10.1",
+                "igor-php/igor-php": "^0.10.1 || ^0.11.0",
                 "nowo-tech/phpstan-frankenphp": "^1.0",
                 "phpstan/extension-installer": "^1.4",
                 "phpstan/phpstan": "^2.0",
@@ -1298,8 +1298,91 @@
                 "issues": "https://github.com/nowo-tech/ControllerKitBundle/issues",
                 "source": "https://github.com/nowo-tech/ControllerKitBundle"
             },
-            "time": "2026-11-13T10:19:37+00:00",
-            "published-time": "2026-11-13T10:20:51+00:00"
+            "time": "2026-12-13T16:10:24+00:00",
+            "published-time": "2026-12-13T16:14:41+00:00"
+        },
+        {
+            "name": "nowo-tech/credential-health-contract",
+            "version": "v0.1.0",
+            "source": {
+                "type": "git",
+                "url": "https://github.com/nowo-tech/credential-health-contract.git",
+                "reference": "1e568c4e70cdc51fb3a8b0b45ebb4d72b18e1315"
+            },
+            "dist": {
+                "type": "zip",
+                "url": "https://api.github.com/repos/nowo-tech/credential-health-contract/zipball/1e568c4e70cdc51fb3a8b0b45ebb4d72b18e1315",
+                "reference": "1e568c4e70cdc51fb3a8b0b45ebb4d72b18e1315",
+                "shasum": ""
+            },
+            "require": {
+                "php": ">=8.2 <8.7"
+            },
+            "require-dev": {
+                "friendsofphp/php-cs-fixer": "^3.0",
+                "igor-php/igor-php": "^0.10.0 || ^0.11.0 || ^0.12.0 || ^0.13.0",
+                "nowo-tech/phpstan-frankenphp": "^1.4",
+                "phpstan/phpstan": "^2.0",
+                "phpstan/phpstan-phpunit": "^2.0",
+                "phpunit/phpunit": "^10.0 || ^11.0",
+                "rector/rector": "^2.0"
+            },
+            "suggest": {
+                "psr/event-dispatcher": "Dispatch CredentialRevokedEvent through a PSR-14 dispatcher (kits that dispatch already require it)"
+            },
+            "type": "library",
+            "extra": {
+                "branch-alias": {
+                    "dev-main": "0.1.x-dev"
+                }
+            },
+            "autoload": {
+                "psr-4": {
+                    "Nowo\\CredentialHealthContract\\": "src/"
+                }
+            },
+            "notification-url": "https://packagist.org/downloads/",
+            "license": [
+                "MIT"
+            ],
+            "authors": [
+                {
+                    "name": "Héctor Franco Aceituno",
+                    "email": "hectorfranco@nowo.tech",
+                    "homepage": "https://github.com/HecFranco",
+                    "role": "Developer"
+                },
+                {
+                    "name": "Nowo.tech",
+                    "homepage": "https://nowo.tech"
+                }
+            ],
+            "description": "Framework-free credential health contract: kits report the health of the third-party credentials they use (CredentialHealthReporterInterface, CredentialHealthReport, CredentialRevokedEvent, connection counts) and hosts aggregate them. No secrets, no runtime dependencies beyond PHP.",
+            "homepage": "https://github.com/nowo-tech/credential-health-contract",
+            "keywords": [
+                "contracts",
+                "credentials",
+                "ddd",
+                "expiry",
+                "health",
+                "hexagonal",
+                "monitoring",
+                "port",
+                "revocation",
+                "secrets"
+            ],
+            "support": {
+                "issues": "https://github.com/nowo-tech/credential-health-contract/issues",
+                "source": "https://github.com/nowo-tech/credential-health-contract"
+            },
+            "funding": [
+                {
+                    "url": "https://github.com/HecFranco",
+                    "type": "github"
+                }
+            ],
+            "time": "2026-12-27T18:43:47+00:00",
+            "published-time": "2026-12-27T19:26:42+00:00"
         },
         {
             "name": "nowo-tech/doctrine-encrypt-bundle",
@@ -1678,13 +1761,14 @@
             "dist": {
                 "type": "path",
                 "url": "/var/mail-kit-bundle",
-                "reference": "3d763d5c98f61f9fdd4584fa9dc8ae61c99ca435"
+                "reference": "fe1376f2d4d44f72f4483f2055b40eea3401c240"
             },
             "require": {
                 "doctrine/dbal": "^3.8 || ^4.0",
                 "doctrine/doctrine-bundle": "^2.13 || ^3.0",
                 "doctrine/persistence": "^3.1 || ^4.0",
                 "nowo-tech/controller-kit-bundle": "^2.3.1",
+                "nowo-tech/credential-health-contract": "^0.1",
                 "nowo-tech/form-kit-bundle": "^2.17",
                 "nowo-tech/migrations-kit-contracts": "^1.0",
                 "nowo-tech/outbound-url-guard-bundle": "^1.3",
@@ -1888,23 +1972,26 @@
         },
         {
             "name": "nowo-tech/migrations-kit-contracts",
-            "version": "v1.0.0",
+            "version": "v1.0.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/MigrationsKitContracts.git",
-                "reference": "4e8bac5d985aa177c38b72b80ebf9d87dbb3eb8e"
+                "reference": "68492efb4fa6986ae68b0aefb7648319c10cacf1"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/MigrationsKitContracts/zipball/4e8bac5d985aa177c38b72b80ebf9d87dbb3eb8e",
-                "reference": "4e8bac5d985aa177c38b72b80ebf9d87dbb3eb8e",
+                "url": "https://api.github.com/repos/nowo-tech/MigrationsKitContracts/zipball/68492efb4fa6986ae68b0aefb7648319c10cacf1",
+                "reference": "68492efb4fa6986ae68b0aefb7648319c10cacf1",
                 "shasum": ""
             },
             "require": {
-                "php": ">=8.2 <8.6"
+                "php": ">=8.2 <8.7"
             },
             "require-dev": {
                 "friendsofphp/php-cs-fixer": "^3.0",
+                "igor-php/igor-php": "^0.10.0 || ^0.11.0 || ^0.12.0",
+                "nowo-tech/phpstan-frankenphp": "^1.0",
+                "phpstan/extension-installer": "^1.4",
                 "phpstan/phpstan": "^2.0",
                 "phpstan/phpstan-phpunit": "^2.0",
                 "phpunit/phpunit": "^10.0 || ^11.0",
@@ -1946,11 +2033,12 @@
                 "utf8mb4"
             ],
             "support": {
+                "docs": "https://github.com/nowo-tech/MigrationsKitContracts#documentation",
                 "issues": "https://github.com/nowo-tech/MigrationsKitContracts/issues",
                 "source": "https://github.com/nowo-tech/MigrationsKitContracts"
             },
-            "time": "2026-11-13T16:29:59+00:00",
-            "published-time": "2026-11-13T16:41:39+00:00"
+            "time": "2026-12-13T16:43:26+00:00",
+            "published-time": "2026-12-13T16:44:37+00:00"
         },
         {
             "name": "nowo-tech/outbound-url-guard-bundle",
@@ -2128,16 +2216,16 @@
         },
         {
             "name": "nowo-tech/transaction-doctrine",
-            "version": "v1.10.0",
+            "version": "v1.10.1",
             "source": {
                 "type": "git",
                 "url": "https://github.com/nowo-tech/transaction-doctrine.git",
-                "reference": "cdd906bebbbfed00e4e1603fc582702abeb46f9d"
+                "reference": "0de4a516d45c350f5c355b5c59143c1b5e29dcc9"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/nowo-tech/transaction-doctrine/zipball/cdd906bebbbfed00e4e1603fc582702abeb46f9d",
-                "reference": "cdd906bebbbfed00e4e1603fc582702abeb46f9d",
+                "url": "https://api.github.com/repos/nowo-tech/transaction-doctrine/zipball/0de4a516d45c350f5c355b5c59143c1b5e29dcc9",
+                "reference": "0de4a516d45c350f5c355b5c59143c1b5e29dcc9",
                 "shasum": ""
             },
             "require": {
@@ -2237,8 +2325,8 @@
                 "issues": "https://github.com/nowo-tech/transaction-doctrine/issues",
                 "source": "https://github.com/nowo-tech/transaction-doctrine"
             },
-            "time": "2026-11-24T06:20:02+00:00",
-            "published-time": "2026-11-24T06:23:48+00:00"
+            "time": "2026-11-24T08:10:27+00:00",
+            "published-time": "2026-11-24T08:14:30+00:00"
         },
         {
             "name": "nowo-tech/ui-kit-bundle",

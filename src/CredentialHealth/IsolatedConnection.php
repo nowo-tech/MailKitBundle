@@ -1,0 +1,161 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Nowo\MailKitBundle\CredentialHealth;
+
+use Closure;
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use PDO;
+use Throwable;
+
+use function in_array;
+use function is_array;
+use function is_int;
+use function is_string;
+use function str_starts_with;
+use function strtolower;
+use function substr;
+
+/**
+ * 2.16.0 (credential health; audits ZRB-H1 / ZRC-H1 / ZRD-L1 / ZRF-M1 / ZRF-L2 of SlackKit and AuthKit): the
+ * connection of its own an outcome write goes through, opened for one recorded token request and closed after it, so a
+ * health write never joins the host's transaction or session nor holds a row lock until the host commits.
+ *
+ * - Opened from the parameters of the health connection with persistence removed (`persistent`, PDO's
+ *   `ATTR_PERSISTENT`, a mysqli `p:` host, also in primary / replica parameters): a persistent connection would hand
+ *   back the host's own session. The parameters come from DBAL's `Connection::getParams()` (marked `@internal` by
+ *   DBAL, public in 3.8 and 4; pinned by a test).
+ * - Always in auto-commit mode ({@see Connection::setAutoCommit()} on the connection itself), also when the host's
+ *   Configuration turns auto-commit off; the shared Configuration is untouched.
+ * - When the host connection is connected, the new session's id (MySQL / MariaDB `CONNECTION_ID()`, PostgreSQL
+ *   `pg_backend_pid()`) must differ from the host's; a match is read a second time before it counts, and then the
+ *   connection is refused (closed). Behind PgBouncer in transaction pooling, ProxySQL or a primary / replica
+ *   connection two sessions can report the same id by coincidence: the check is a guard, not a proof.
+ * - None for an in-memory SQLite database or a wrapped PDO (no second session can reach it / it is the same session).
+ *
+ * Stateless (static methods only; the connection belongs to the caller, who closes it).
+ *
+ * @internal
+ *
+ * @author Héctor Franco Aceituno <hectorfranco@nowo.tech>
+ * @copyright 2026 Nowo.tech
+ */
+final class IsolatedConnection
+{
+    /**
+     * A connection of its own, ready for the outcome writes; null when there can be none (in-memory SQLite, a wrapped
+     * PDO) or when it turned out to be the host's session (closed again).
+     *
+     * @param (Closure(Connection): ?string)|null $sessionId server session id of a connection (tests; default
+     *                                                       {@see self::sessionId()})
+     */
+    public static function open(Connection $shared, ?Closure $sessionId = null): ?Connection
+    {
+        $params = self::params($shared->getParams());
+        if ($params === null) {
+            return null;
+        }
+        $isolated = DriverManager::getConnection($params, $shared->getConfiguration()); // @phpstan-ignore argument.type
+        // Each write commits on its own, whatever the host's auto_commit (audit ZRF-M1).
+        // @igor-ignore - Connection created here, before its first use, and closed by the caller after the writes.
+        $isolated->setAutoCommit(true);
+        if (!self::separate($shared, $isolated, $sessionId ?? self::sessionId(...))) {
+            $isolated->close();
+
+            return null;
+        }
+
+        return $isolated;
+    }
+
+    /**
+     * The parameters of a second session: the same server and credentials, never persistent; null for an in-memory
+     * SQLite database or a wrapped PDO.
+     *
+     * @param array<array-key, mixed> $params
+     *
+     * @return array<array-key, mixed>|null
+     */
+    public static function params(array $params): ?array
+    {
+        if (isset($params['pdo']) || ($params['memory'] ?? false) === true || in_array($params['path'] ?? null, [':memory:', ''], true)) {
+            return null;
+        }
+        $params = self::withoutPersistence($params);
+        if (is_array($params['primary'] ?? null)) {
+            $params['primary'] = self::withoutPersistence($params['primary']);
+        }
+        if (is_array($params['replica'] ?? null)) {
+            foreach ($params['replica'] as $name => $replica) {
+                if (is_array($replica)) {
+                    $params['replica'][$name] = self::withoutPersistence($replica);
+                }
+            }
+        }
+
+        return $params;
+    }
+
+    /**
+     * Whether the isolated connection is another server session than the host's: true when the host connection is not
+     * connected (never opened for the check) or an id cannot be read; a matching id counts only when a second read of
+     * both still matches (audit ZRF-L2).
+     *
+     * @param Closure(Connection): ?string $sessionId
+     */
+    public static function separate(Connection $shared, Connection $isolated, Closure $sessionId): bool
+    {
+        if (!$shared->isConnected()) {
+            return true;
+        }
+        $id = $sessionId($shared);
+        if ($id === null || $sessionId($isolated) !== $id) {
+            return true;
+        }
+
+        return $sessionId($shared) !== $sessionId($isolated);
+    }
+
+    /**
+     * The server session id of a connection (MySQL / MariaDB `CONNECTION_ID()`, PostgreSQL `pg_backend_pid()`), null
+     * for other platforms or when it cannot be read.
+     */
+    public static function sessionId(Connection $connection): ?string
+    {
+        try {
+            $platform = $connection->getDatabasePlatform();
+            $sql      = match (true) {
+                $platform instanceof AbstractMySQLPlatform => 'SELECT CONNECTION_ID()',
+                $platform instanceof PostgreSQLPlatform    => 'SELECT pg_backend_pid()',
+                default                                    => null,
+            };
+            $id = $sql !== null ? $connection->fetchOne($sql) : null;
+        } catch (Throwable) {
+            return null;
+        }
+
+        return is_int($id) || (is_string($id) && $id !== '') ? (string) $id : null;
+    }
+
+    /**
+     * @param array<array-key, mixed> $params
+     *
+     * @return array<array-key, mixed>
+     */
+    private static function withoutPersistence(array $params): array
+    {
+        $params['persistent'] = false;
+        if (is_array($params['driverOptions'] ?? null)) {
+            unset($params['driverOptions'][PDO::ATTR_PERSISTENT]);
+        }
+        if (is_string($params['host'] ?? null) && str_starts_with(strtolower($params['host']), 'p:')) {
+            $params['host'] = substr($params['host'], 2);
+        }
+
+        return $params;
+    }
+}

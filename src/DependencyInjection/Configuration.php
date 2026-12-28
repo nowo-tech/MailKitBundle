@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\DependencyInjection;
 
+use Nowo\CredentialHealthContract\CredentialHealthReport;
 use Nowo\MailKitBundle\Brand\BrandedEmailHelper;
 use Nowo\MailKitBundle\Brand\BrandedEmailText;
+use Nowo\MailKitBundle\CredentialHealth\MailKitCredentialHealthReporter;
 use Nowo\MailKitBundle\Dsn\MailerDsnValidator;
 use Nowo\MailKitBundle\Graph\GraphApiClient;
 use Nowo\MailKitBundle\Graph\GraphMailbox;
@@ -29,6 +31,7 @@ use Symfony\Component\Config\Definition\ConfigurationInterface;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 
 use function array_diff;
+use function array_filter;
 use function array_intersect;
 use function array_keys;
 use function array_pad;
@@ -37,6 +40,7 @@ use function explode;
 use function filter_var;
 use function implode;
 use function is_array;
+use function is_int;
 use function is_string;
 use function preg_match;
 use function rtrim;
@@ -273,6 +277,7 @@ final class Configuration implements ConfigurationInterface
                 ->append($this->templatesNode())
                 ->append($this->trackingNode())
                 ->append($this->inboundMimeNode())
+                ->append($this->healthNode())
                 ->arrayNode('doctrine')
                     ->addDefaultsIfNotSet()
                     ->children()
@@ -463,6 +468,75 @@ final class Configuration implements ConfigurationInterface
                         ->integerNode('max_file_bytes')->info('Largest decoded file; larger files are not decoded (oversized).')->defaultValue(15_728_640)->min(1)->max(209_715_200)->end()
                         ->integerNode('max_text_bytes')->info('Text and HTML body kept, each in all; longer bodies are cut.')->defaultValue(1_048_576)->min(1024)->max(52_428_800)->end()
                     ->end()
+                ->end()
+            ->end();
+
+        return $node;
+    }
+
+    /**
+     * `health` (2.16.0, nowo-tech/credential-health-contract): the credential health reporters and the outcome table.
+     */
+    private function healthNode(): ArrayNodeDefinition
+    {
+        /** @var ArrayNodeDefinition $node */
+        $node = (new TreeBuilder('health'))->getRootNode();
+        $node
+            ->info('2.16.0 (nowo-tech/credential-health-contract): report the health of the Microsoft Graph profiles\' client secrets (tag nowo.credential_health_reporter; last token request outcome in the table <prefix>mail_kit_credential_health) and the delegated mailboxes as counts (tag nowo.connection_health_reporter); CredentialRevokedEvent when Entra says a secret expired or an application was disabled.')
+            ->addDefaultsIfNotSet()
+            ->children()
+                ->booleanNode('enabled')
+                    ->info('Register the reporters and record token request outcomes (Q-CH-10: on by default; a host without a collector never calls them). Set false in when@test with dama/doctrine-test-bundle.')
+                    ->defaultTrue()
+                ->end()
+                ->scalarNode('connection')
+                    ->info('DBAL connection name of the outcome table (null = default). Each recorded token request opens its own non-persistent session from its parameters.')
+                    ->defaultNull()
+                    ->validate()
+                        ->ifTrue(static fn (mixed $v): bool => $v !== null && (!is_string($v) || trim($v) === ''))
+                        ->thenInvalid('nowo_mail_kit.health.connection must be null or a DBAL connection name.')
+                    ->end()
+                ->end()
+                ->variableNode('graph_profiles')
+                    ->info('List of the Graph profiles to report (null = every graph.profiles entry, or the default profile with graph.mailbox_provider).')
+                    ->defaultNull()
+                    ->validate()
+                        ->ifTrue(static fn (mixed $v): bool => $v !== null && (!is_array($v) || !array_is_list($v) || array_filter($v, static fn (mixed $p): bool => !is_string($p) || preg_match(GraphMailbox::PROFILE_PATTERN, $p) !== 1) !== []))
+                        ->thenInvalid('nowo_mail_kit.health.graph_profiles must be null or a list of profile names (letters, digits, "_", ".", "-"), got %s.')
+                    ->end()
+                ->end()
+                ->enumNode('graph_source')
+                    ->info('Source reported for a Graph profile that can be built (null = "env" for graph.profiles, "db" for graph.mailbox_provider). The contract reports source env as a warning.')
+                    ->values([null, 'db', 'env'])
+                    ->defaultNull()
+                ->end()
+                ->scalarNode('manage_route')
+                    ->info('Host route name of the page where a person fixes a Graph credential (the reports\' manageRoute). null: none.')
+                    ->defaultNull()
+                    ->validate()
+                        ->ifTrue(static fn (mixed $v): bool => $v !== null && (!is_string($v) || preg_match(CredentialHealthReport::ROUTE_PATTERN, $v) !== 1))
+                        ->thenInvalid('nowo_mail_kit.health.manage_route must be a route name (letters, digits, "_", ".", ":", "-"), not a path or a URL.')
+                    ->end()
+                ->end()
+                ->arrayNode('manage_route_parameters')
+                    ->info('Static scalar parameters of health.manage_route (no secret, no person id).')
+                    ->useAttributeAsKey('name')
+                    ->normalizeKeys(false)
+                    ->scalarPrototype()
+                        ->validate()
+                            ->ifTrue(static fn (mixed $v): bool => !is_string($v) && !is_int($v))
+                            ->thenInvalid('nowo_mail_kit.health.manage_route_parameters values must be strings or integers.')
+                        ->end()
+                    ->end()
+                    ->validate()
+                        ->ifTrue(static fn (array $v): bool => array_filter(array_keys($v), static fn (int|string $k): bool => preg_match(CredentialHealthReport::KEY_PATTERN, (string) $k) !== 1 || preg_match('/^[0-9]+\z/', (string) $k) === 1) !== [])
+                        ->thenInvalid('nowo_mail_kit.health.manage_route_parameters names must match ^[a-z0-9][a-z0-9_.:-]{0,63}$ and not be integers.')
+                    ->end()
+                ->end()
+                ->enumNode('manage_route_parameter')
+                    ->info('profile: also pass the Graph profile name as the route parameter "profile"; null (default): only the static parameters.')
+                    ->values([null, ...MailKitCredentialHealthReporter::ROUTE_PARAMETERS])
+                    ->defaultNull()
                 ->end()
             ->end();
 

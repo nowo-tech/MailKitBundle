@@ -292,7 +292,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                 DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $rows, $before, $run, &$batchDeleted, &$newlyHeld): void {
                     $batchDeleted = 0;
                     $locked       = $this->lockKeys($connection, $this->linkTable(), $rows, 'recorded_at < ?', [$before]);
-                    $newlyHeld    = $run->held($this->mailboxesOf($locked));
+                    $newlyHeld    = $run->held($this->mailboxesOf($locked), $connection);
                     foreach ($locked as [$mailbox, $key]) {
                         if (!isset($newlyHeld[$mailbox])) {
                             $batchDeleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$mailbox, $key, $before]);
@@ -799,7 +799,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             if ($mailboxes !== []) {
                 // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
                 DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailboxes, $before, $run, &$batchDeleted, &$newlyHeld): void {
-                    $newlyHeld = $run->held($mailboxes);
+                    $newlyHeld = $run->held($mailboxes, $connection);
                     $free      = [];
                     foreach ($mailboxes as $mailbox) {
                         if (!isset($newlyHeld[$mailbox])) {
@@ -1059,7 +1059,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                 DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $rows, $where, $args, $run, &$batchDeleted, &$newlyHeld): void {
                     $batchDeleted = 0;
                     $locked       = $this->lockKeys($connection, $this->sendTable(), $rows, $where, $args);
-                    $newlyHeld    = $run->held($this->mailboxesOf($locked));
+                    $newlyHeld    = $run->held($this->mailboxesOf($locked), $connection);
                     foreach ($locked as [$mailbox, $key]) {
                         if (!isset($newlyHeld[$mailbox])) {
                             $batchDeleted += $this->write('DELETE FROM ' . $this->sendTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND ' . $where, [$mailbox, $key, ...$args]);
@@ -1113,8 +1113,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             $newlyHeld = [];
             if ($mailboxes !== []) {
                 // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
-                DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailboxes, $writer, $send, $same, $sentOrUnknown, $pair, $in, $settled, $before, $due, $dueArgs, $run, &$newlyHeld): void {
-                    $newlyHeld = $run->held($mailboxes);
+                DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailboxes, $writer, $send, $same, $sentOrUnknown, $pair, $in, $settled, $before, $run, &$newlyHeld): void {
+                    $newlyHeld = $run->held($mailboxes, $connection);
                     $free      = [];
                     foreach ($mailboxes as $mailbox) {
                         if (!isset($newlyHeld[$mailbox])) {

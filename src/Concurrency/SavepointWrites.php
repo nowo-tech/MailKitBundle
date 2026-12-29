@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Concurrency;
 
+use Closure;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use SensitiveParameter;
@@ -47,6 +48,37 @@ final class SavepointWrites
             }
 
             return false;
+        }
+    }
+
+    /**
+     * Runs host code that may use the connection (2.17.0: the purge hold hook) so that a statement of its own that
+     * fails never aborts the caller's transaction (PostgreSQL, 25P02): inside an open transaction it runs in a savepoint,
+     * rolled back on any failure, which is rethrown. A failure the operation hides is found when the savepoint is
+     * released. When the savepoint is lost the connection is closed: `isTransactionActive()` is then false.
+     *
+     * @template T
+     *
+     * @param Closure(): T $operation
+     *
+     * @return T
+     */
+    public static function guard(Connection $connection, string $savepoint, Closure $operation): mixed
+    {
+        if (!$connection->isTransactionActive()) {
+            return $operation();
+        }
+        $connection->createSavepoint($savepoint);
+
+        try {
+            $result = $operation();
+            $connection->releaseSavepoint($savepoint);
+
+            return $result;
+        } catch (Throwable $failure) {
+            self::rollBackToEntry($connection, $savepoint);
+
+            throw $failure;
         }
     }
 

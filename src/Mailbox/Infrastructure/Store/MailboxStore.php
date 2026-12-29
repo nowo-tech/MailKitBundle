@@ -772,8 +772,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      * without the table.
      *
      * 2.17.0 (LH-PURGE-HOOKS): per batch of mailboxes (at most `$batch`), the hold hook is asked inside the unit of
-     * work that deletes; the writers of a kept mailbox stay. `$run` counts those whose send row is gone (a writer that
-     * stays with its send row is counted by {@see purgeSends()}, so no row is counted twice).
+     * work that deletes; the writers of a kept mailbox stay. `$run` counts them, except those the {@see purgeSends()} of
+     * the same run already counted.
      *
      * @param int $before UNIX seconds
      * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
@@ -811,11 +811,11 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                     }
                     $batchDeleted = $free !== [] ? $this->write('DELETE FROM ' . $this->writerTable() . ' WHERE recorded_at < ? AND mailbox_id IN (' . $this->marks($free) . ')', [$before, ...$free]) : 0;
                     if ($newlyHeld !== []) {
-                        // Each row is counted once: a writer whose send row is still there stays with it (the send purge
-                        // counts the writers it keeps).
-                        $writer = $this->writerTable();
-                        $send   = $this->sendTable();
-                        $run->keep(MailboxPurgeRun::WRITERS, $this->countIn($connection, $writer, $writer . '.recorded_at < ? AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key)', [$before], array_keys($newlyHeld), $writer . '.mailbox_id'));
+                        // Each row is counted once: not the writers this run's send purge counted.
+                        $writer                  = $this->writerTable();
+                        $sendsBefore             = $run->sendsBefore();
+                        [$counted, $countedArgs] = $sendsBefore === null ? ['', []] : $this->writersGoingWithTheirSend($sendsBefore);
+                        $run->keep(MailboxPurgeRun::WRITERS, $this->countIn($connection, $writer, $writer . '.recorded_at < ?' . ($counted !== '' ? ' AND NOT (' . $counted . ')' : ''), [$before, ...$countedArgs], array_keys($newlyHeld), $writer . '.mailbox_id'));
                     }
                 });
             }
@@ -1041,7 +1041,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      *
      * 2.17.0 (LH-PURGE-HOOKS): each batch is one unit of work: its rows are locked, the run's hold hook is asked once
      * for the batch's mailboxes, and only the rows of the other mailboxes are deleted. The rows and writers of a kept
-     * mailbox stay as they are and are counted on `$run`; the next batches skip that mailbox.
+     * mailbox stay as they are and are counted on `$run`; the next batches skip that mailbox. A mailbox kept while its
+     * writers were dealt with is not asked again for its sends.
      *
      * @param int $before UNIX seconds
      * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
@@ -1056,12 +1057,18 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $keep       = $keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '';
         $keepArgs   = $keepDrafts ? [SendState::Released->value, SendState::Failed->value] : [];
         $deleted    = 0;
+        $held       = [];
+        $where      = 'updated_at < ? AND status IN (' . $in . ')' . $keep;
+        $args       = [$before, ...$settled, ...$keepArgs];
         if ($this->writerTableExists()) {
-            $this->purgeWritersOfSends($connection, $before, $batch, $settled, $run);
+            // A mailbox kept here stays kept for its sends, whatever the hook answers next: a send deleted without its
+            // writer pass would leave a writer that never gets its message id (audit ZRX-L2).
+            $held = $this->purgeWritersOfSends($connection, $before, $batch, $settled, $run);
+            $run->sendsPurged($before);
+            if ($held !== []) {
+                $run->keep(MailboxPurgeRun::SENDS, $this->countIn($connection, $this->sendTable(), $where, $args, array_keys($held)));
+            }
         }
-        $where = 'updated_at < ? AND status IN (' . $in . ')' . $keep;
-        $args  = [$before, ...$settled, ...$keepArgs];
-        $held  = [];
         do {
             $exclude = array_keys($held);
             $rows    = $connection->fetchAllAssociative(
@@ -1098,11 +1105,13 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     /**
      * The writers of the sends {@see purgeSends()} is about to delete (2.11.0 / 2.11.1 rules), per batch of their
      * mailboxes (2.17.0): the hold hook is asked inside the unit of work that updates and deletes them; the writers of
-     * a kept mailbox are left as they are.
+     * a kept mailbox are left as they are. Returns the kept mailboxes.
      *
      * @param list<string> $settled
+     *
+     * @return array<string, true>
      */
-    private function purgeWritersOfSends(Connection $connection, int $before, int $batch, array $settled, MailboxPurgeRun $run): void
+    private function purgeWritersOfSends(Connection $connection, int $before, int $batch, array $settled, MailboxPurgeRun $run): array
     {
         // 2.11.0: a writer outlives its send row while the message may exist (sent, or unknown: audit ZFX-V-L1), so it
         // keeps the message's id. 2.11.1 (audit ZGA-L4): every other writer of a purged send goes with its row — a send
@@ -1143,7 +1152,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
                     }
                     if ($newlyHeld !== []) {
                         // The writers the purge would have deleted (not those it would only have given the message id).
-                        $run->keep(MailboxPurgeRun::WRITERS, $this->countIn($connection, $writer, $due . ' AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ' AND ' . $send . '.updated_at < ?)', [...$dueArgs, ...$pair, $before], array_keys($newlyHeld), $writer . '.mailbox_id'));
+                        [$going, $goingArgs] = $this->writersGoingWithTheirSend($before);
+                        $run->keep(MailboxPurgeRun::WRITERS, $this->countIn($connection, $writer, $going, $goingArgs, array_keys($newlyHeld), $writer . '.mailbox_id'));
                     }
                 });
             }
@@ -1151,6 +1161,26 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             // Every due writer of the other mailboxes was resolved (given its message id or deleted): the next batch
             // reads new mailboxes only.
         } while (count($mailboxes) === $batch);
+
+        return $held;
+    }
+
+    /**
+     * The condition (and its parameters) of the writers {@see purgeSends()} deletes with their send: no provider id,
+     * and a settled send not updated since `$before` that has none to give them either.
+     *
+     * @return array{0: string, 1: list<int|string>}
+     */
+    private function writersGoingWithTheirSend(int $before): array
+    {
+        $writer = $this->writerTable();
+        $send   = $this->sendTable();
+        $same   = $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key';
+
+        return [
+            $writer . '.provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.updated_at < ? AND (' . $send . '.status IN (?, ?) OR (' . $send . '.status IN (?, ?) AND ' . $send . '.provider_message_id IS NULL)))',
+            [$before, SendState::Failed->value, SendState::Released->value, SendState::Sent->value, SendState::Unknown->value],
+        ];
     }
 
     /**

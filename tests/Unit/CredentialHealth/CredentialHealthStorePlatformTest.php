@@ -38,9 +38,10 @@ final class CredentialHealthStorePlatformTest extends TestCase
     {
         $this->store(new MySQL80Platform(), '50')->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
 
-        self::assertSame('SET SESSION innodb_lock_wait_timeout = 2', $this->statements[0]);
-        self::assertStringStartsWith('INSERT INTO mail_kit_credential_health', $this->statements[1]);
-        self::assertSame('SET SESSION innodb_lock_wait_timeout = 50', $this->statements[2]);
+        self::assertSame('SET SESSION autocommit = 1', $this->statements[0], 'audit ZRI-L3: an init command cannot turn it off');
+        self::assertSame('SET SESSION innodb_lock_wait_timeout = 2', $this->statements[1]);
+        self::assertStringStartsWith('INSERT INTO mail_kit_credential_health', $this->statements[2]);
+        self::assertSame('SET SESSION innodb_lock_wait_timeout = 50', $this->statements[3]);
         self::assertSame(1, $this->closed);
         self::assertSame(0, $this->transactions);
     }
@@ -49,7 +50,8 @@ final class CredentialHealthStorePlatformTest extends TestCase
     {
         self::assertTrue($this->store(new MariaDBPlatform(), false)->recordFailure('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', TokenOutcome::failure(FailureCategory::Revoked), 1000));
 
-        self::assertSame('SET SESSION innodb_lock_wait_timeout = DEFAULT', $this->statements[2]);
+        self::assertStringStartsWith('UPDATE mail_kit_credential_health SET event_marker = ?', $this->statements[3], 'the event claim');
+        self::assertSame('SET SESSION innodb_lock_wait_timeout = DEFAULT', $this->statements[4]);
         self::assertSame(1, $this->closed);
     }
 

@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\Tests\Unit\CredentialHealth;
 
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Platforms\MySQL80Platform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -15,7 +16,9 @@ use PDO;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 
+use function file_exists;
 use function sys_get_temp_dir;
+use function unlink;
 
 final class IsolatedConnectionTest extends TestCase
 {
@@ -26,17 +29,42 @@ final class IsolatedConnectionTest extends TestCase
             'host'          => 'p:db.internal',
             'persistent'    => true,
             'driverOptions' => [PDO::ATTR_PERSISTENT => true, PDO::ATTR_TIMEOUT => 3],
-            'primary'       => ['host' => 'P:primary', 'persistent' => true, 'driverOptions' => [PDO::ATTR_PERSISTENT => true]],
-            'replica'       => ['r1' => ['host' => 'p:replica', 'persistent' => true], 'r2' => 'not-an-array'],
         ]);
 
         self::assertNotNull($params);
         self::assertFalse($params['persistent']);
         self::assertSame('db.internal', $params['host']);
         self::assertSame([PDO::ATTR_TIMEOUT => 3], $params['driverOptions']);
-        self::assertSame(['host' => 'primary', 'persistent' => false, 'driverOptions' => []], $params['primary']);
-        self::assertSame(['host' => 'replica', 'persistent' => false], $params['replica']['r1']);
-        self::assertSame('not-an-array', $params['replica']['r2']);
+    }
+
+    public function testAPrimaryReplicaConnectionBecomesAPlainConnectionToThePrimary(): void
+    {
+        $params = IsolatedConnection::params([
+            'wrapperClass' => PrimaryReadReplicaConnection::class,
+            'driver'       => 'pdo_mysql',
+            'charset'      => 'utf8mb4',
+            'keepReplica'  => true,
+            'primary'      => ['host' => 'P:primary', 'user' => 'app', 'persistent' => true, 'driverOptions' => [PDO::ATTR_PERSISTENT => true]],
+            'replica'      => ['r1' => ['host' => 'replica']],
+        ]);
+
+        self::assertSame(['host' => 'primary', 'user' => 'app', 'persistent' => false, 'driverOptions' => [], 'driver' => 'pdo_mysql', 'charset' => 'utf8mb4'], $params, 'audit ZRI-L4: never a replica');
+
+        $custom = IsolatedConnection::params(['wrapperClass' => Connection::class, 'driver' => 'pdo_mysql', 'primary' => ['host' => 'primary'], 'replica' => []]);
+        self::assertSame(Connection::class, $custom['wrapperClass'] ?? null, 'another wrapper class is kept');
+        self::assertSame('primary', $custom['host'] ?? null);
+
+        $dir     = sys_get_temp_dir();
+        $replica = $dir . '/mail-kit-isolated-replica.sqlite';
+        if (file_exists($replica)) {
+            unlink($replica);
+        }
+        $shared   = DriverManager::getConnection(['wrapperClass' => PrimaryReadReplicaConnection::class, 'driver' => 'pdo_sqlite', 'primary' => ['path' => $dir . '/mail-kit-isolated-test.sqlite'], 'replica' => [['path' => $replica]]]);
+        $isolated = IsolatedConnection::open($shared);
+        self::assertInstanceOf(Connection::class, $isolated);
+        self::assertNotInstanceOf(PrimaryReadReplicaConnection::class, $isolated);
+        self::assertSame($dir . '/mail-kit-isolated-test.sqlite', $isolated->getParams()['path'] ?? null);
+        $isolated->close();
     }
 
     public function testNoSecondSessionForAnInMemoryDatabaseOrAWrappedPdo(): void

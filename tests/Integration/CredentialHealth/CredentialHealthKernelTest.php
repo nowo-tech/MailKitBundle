@@ -71,9 +71,17 @@ final class CredentialHealthKernelTest extends KernelTestCase
         self::assertSame(0, $console->run(['command' => CredentialHealthSchemaCommand::NAME]));
         self::assertStringContainsString('CREATE TABLE mail_kit_credential_health', $console->getDisplay());
         self::assertSame(0, $console->run(['command' => CredentialHealthSchemaCommand::NAME, '--force' => true]));
-        self::assertStringContainsString('Created the credential health table.', $console->getDisplay());
+        self::assertStringContainsString('Created or updated the credential health table.', $console->getDisplay());
         self::assertSame(0, $console->run(['command' => CredentialHealthSchemaCommand::NAME]));
-        self::assertStringContainsString('The credential health table exists.', $console->getDisplay());
+        self::assertStringContainsString('The credential health table is up to date.', $console->getDisplay());
+
+        // 2.17.0: a 2.16.0 table gains the event columns.
+        $this->connection($kernel)->executeStatement('ALTER TABLE mail_kit_credential_health DROP COLUMN event_at');
+        self::assertSame(0, $console->run(['command' => CredentialHealthSchemaCommand::NAME]));
+        self::assertStringContainsString('ALTER TABLE mail_kit_credential_health ADD COLUMN event_at BIGINT DEFAULT NULL', $console->getDisplay());
+        self::assertSame(0, $console->run(['command' => CredentialHealthSchemaCommand::NAME, '--force' => true]));
+        self::assertSame(0, $console->run(['command' => CredentialHealthSchemaCommand::NAME]));
+        self::assertStringContainsString('The credential health table is up to date.', $console->getDisplay());
 
         $tokens    = $this->service($kernel, GraphTokenProvider::class);
         $mailboxes = $this->service($kernel, GraphMailboxProviderInterface::class);

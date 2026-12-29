@@ -80,6 +80,18 @@ final class CredentialHealthRaceTest extends TestCase
         self::assertSame('expired', $rows[0]->failureCategory);
     }
 
+    public function testConcurrentExpiriesUnderTwoMarkersDispatchTheEventExactlyOnce(): void
+    {
+        // Audit ZRI-L2: two kernel.secret values (two markers of one expired secret) racing: one event, not one per
+        // alternation.
+        $results = $this->race(['expired', 'expired2', 'expired', 'expired2']);
+
+        self::assertSame(1, self::sum($results, 0), 'exactly one event: ' . self::describe($results));
+        self::assertSame(0, self::sum($results, 1), 'no failed write: ' . self::describe($results));
+        $results = $this->race(['expired2', 'expired', 'expired2', 'expired']);
+        self::assertSame(0, self::sum($results, 0), 'no event for the same states again: ' . self::describe($results));
+    }
+
     public function testConcurrentRevocationsDispatchTheEventExactlyOnce(): void
     {
         $results = $this->race(['disabled', 'disabled', 'auth', 'disabled']);

@@ -9,7 +9,8 @@ declare(strict_types=1);
  * and, inside a host transaction, 1 when the host commit succeeded.
  *
  * Usage: php health-race-worker.php <outcome> <start-at> [<host-row> <plain|persistent|no-auto-commit>]
- *  - outcome: ok, expired (AADSTS7000222), disabled (AADSTS7000112), auth (invalid_client), quota (429);
+ *  - outcome: ok, expired (AADSTS7000222), expired2 (the same under another kernel.secret, so another marker; 2.17.0),
+ *    disabled (AADSTS7000112), auth (invalid_client), quota (429);
  *  - host-row: record inside a host transaction: the process opens a transaction (or, with no-auto-commit, uses the
  *    implicit one of DoctrineBundle `auto_commit: false`), writes its own host row (not on SQLite: one writer per
  *    file), records through the store's own session, waits so the transactions overlap, then commits.
@@ -36,14 +37,14 @@ $connection = HealthDatabase::connect($mode === 'persistent', $mode !== 'no-auto
 $connection->fetchOne('SELECT 1'); // connect before the start instant
 $events   = new RecordingEventDispatcher();
 $logger   = new RecordingLogger();
-$recorder = new GraphCredentialHealthRecorder(HealthDatabase::store($connection, false, $logger), 'app-secret', null, $events, $logger);
+$recorder = new GraphCredentialHealthRecorder(HealthDatabase::store($connection, false, $logger), $outcome === 'expired2' ? 'other-app-secret' : 'app-secret', null, $events, $logger);
 $result   = match ($outcome) {
-    'ok'       => TokenOutcome::success(),
-    'expired'  => TokenOutcome::failure(FailureCategory::Expired, '4xx', TokenOutcome::ENTRA_SECRET_EXPIRED),
-    'disabled' => TokenOutcome::failure(FailureCategory::Revoked, '4xx', TokenOutcome::ENTRA_APP_DISABLED),
-    'auth'     => TokenOutcome::failure(FailureCategory::Auth, '4xx', 'invalid_client'),
-    'quota'    => TokenOutcome::failure(FailureCategory::Quota, '4xx'),
-    default    => throw new InvalidArgumentException('Unknown outcome.'),
+    'ok'                  => TokenOutcome::success(),
+    'expired', 'expired2' => TokenOutcome::failure(FailureCategory::Expired, '4xx', TokenOutcome::ENTRA_SECRET_EXPIRED),
+    'disabled'            => TokenOutcome::failure(FailureCategory::Revoked, '4xx', TokenOutcome::ENTRA_APP_DISABLED),
+    'auth'                => TokenOutcome::failure(FailureCategory::Auth, '4xx', 'invalid_client'),
+    'quota'               => TokenOutcome::failure(FailureCategory::Quota, '4xx'),
+    default               => throw new InvalidArgumentException('Unknown outcome.'),
 };
 
 while (microtime(true) < (float) $startAt) {

@@ -132,6 +132,7 @@ final class MailboxPurgeHoldTest extends TestCase
     {
         $run = new MailboxPurgeRun();
         self::assertSame([], $run->held([]));
+        self::assertSame([], $run->held(['mbx-held']), 'no connection: no savepoint');
         self::assertSame([], (new NoMailboxPurgeHold())->heldMailboxes(['mbx-held']));
         self::assertSame(9, $this->store->purgeSends($this->clock->now()->getTimestamp()));
         self::assertSame(18, $this->store->purgeTrackedLinks($this->clock->now()->getTimestamp()));

@@ -10,6 +10,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\AbstractPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\Persistence\ManagerRegistry;
 use InvalidArgumentException;
@@ -33,6 +34,8 @@ use Throwable;
 use function array_chunk;
 use function array_fill;
 use function array_keys;
+use function array_map;
+use function array_values;
 use function assert;
 use function count;
 use function hash;
@@ -260,33 +263,52 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      * the savepoint write path, so no single statement covers the whole table; it stops at a batch that deletes nothing
      * (rows already deleted by a concurrent purge, audit ZGR-I1).
      *
+     * 2.17.0 (LH-PURGE-HOOKS): each batch is one unit of work: its rows are locked, the run's hold hook is asked once
+     * for the batch's mailboxes, and the links of a kept mailbox stay (counted on `$run`; the next batches skip it).
+     *
      * @param int $before UNIX seconds
+     * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
      */
-    public function purgeTrackedLinks(int $before, int $batch = 500): int
+    public function purgeTrackedLinks(int $before, int $batch = 500, ?MailboxPurgeRun $run = null): int
     {
         if (!$this->tableExists($this->linkTable())) {
             return 0;
         }
+        $run ??= new MailboxPurgeRun();
         $batch      = max(1, $batch);
         $connection = $this->connection();
         $deleted    = 0;
+        $held       = [];
         do {
-            $rows = $connection->fetchAllAssociative(
-                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->linkTable() . ' WHERE recorded_at < ? ORDER BY recorded_at', $batch),
-                [$before],
+            $exclude = array_keys($held);
+            $rows    = $connection->fetchAllAssociative(
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->linkTable() . ' WHERE recorded_at < ?' . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY recorded_at', $batch),
+                [$before, ...array_map('strval', $exclude)],
             );
-            $sends = [];
-            foreach ($rows as $row) {
-                $sends[$row['mailbox_id'] . "\n" . $row['idempotency_key']] = [$row['mailbox_id'], $row['idempotency_key']];
-            }
             $batchDeleted = 0;
-            foreach ($sends as [$mailbox, $key]) {
-                $batchDeleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$mailbox, $key, $before]);
+            $newlyHeld    = [];
+            if ($rows !== []) {
+                // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+                DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $rows, $before, $run, &$batchDeleted, &$newlyHeld): void {
+                    $batchDeleted = 0;
+                    $locked       = $this->lockKeys($connection, $this->linkTable(), $rows, 'recorded_at < ?', [$before]);
+                    $newlyHeld    = $run->held($this->mailboxesOf($locked));
+                    foreach ($locked as [$mailbox, $key]) {
+                        if (!isset($newlyHeld[$mailbox])) {
+                            $batchDeleted += $this->write('DELETE FROM ' . $this->linkTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND recorded_at < ?', [$mailbox, $key, $before]);
+                        }
+                    }
+                    if ($newlyHeld !== []) {
+                        $run->keep(MailboxPurgeRun::LINKS, $this->countIn($connection, $this->linkTable(), 'recorded_at < ?', [$before], array_keys($newlyHeld)));
+                    }
+                });
             }
             $deleted += $batchDeleted;
-            // A batch that deletes nothing ends the purge (audit ZGR-I1): inside a REPEATABLE READ host transaction a
-            // concurrent purge may have deleted rows this snapshot still reads; the next run takes the rest.
-        } while (count($rows) === $batch && $batchDeleted > 0);
+            $held += $newlyHeld;
+            // A batch that deletes nothing and keeps no new mailbox ends the purge (audit ZGR-I1): inside a REPEATABLE
+            // READ host transaction a concurrent purge may have deleted rows this snapshot still reads; the next run
+            // takes the rest.
+        } while (count($rows) === $batch && ($batchDeleted > 0 || $newlyHeld !== []));
 
         return $deleted;
     }
@@ -746,15 +768,59 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      * Deletes the writers recorded before `$before` (2.11.0, `mailboxes.send.writer_retention`); returns how many. 0
      * without the table.
      *
+     * 2.17.0 (LH-PURGE-HOOKS): per batch of mailboxes (at most `$batch`), the hold hook is asked inside the unit of
+     * work that deletes; the writers of a kept mailbox stay. `$run` counts those whose send row is gone (a writer that
+     * stays with its send row is counted by {@see purgeSends()}, so no row is counted twice).
+     *
      * @param int $before UNIX seconds
+     * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
      */
-    public function purgeWriters(int $before): int
+    public function purgeWriters(int $before, ?MailboxPurgeRun $run = null, int $batch = 500): int
     {
         if (!$this->writerTableExists()) {
             return 0;
         }
+        $run ??= new MailboxPurgeRun();
+        $batch      = max(1, $batch);
+        $connection = $this->connection();
+        $deleted    = 0;
+        $held       = [];
+        do {
+            $exclude   = array_keys($held);
+            $mailboxes = [];
+            foreach ($connection->fetchFirstColumn(
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT DISTINCT mailbox_id FROM ' . $this->writerTable() . ' WHERE recorded_at < ?' . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY mailbox_id', $batch),
+                [$before, ...array_map('strval', $exclude)],
+            ) as $mailbox) {
+                $mailboxes[] = (string) $mailbox;
+            }
+            $batchDeleted = 0;
+            $newlyHeld    = [];
+            if ($mailboxes !== []) {
+                // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+                DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailboxes, $before, $run, &$batchDeleted, &$newlyHeld): void {
+                    $newlyHeld = $run->held($mailboxes);
+                    $free      = [];
+                    foreach ($mailboxes as $mailbox) {
+                        if (!isset($newlyHeld[$mailbox])) {
+                            $free[] = $mailbox;
+                        }
+                    }
+                    $batchDeleted = $free !== [] ? $this->write('DELETE FROM ' . $this->writerTable() . ' WHERE recorded_at < ? AND mailbox_id IN (' . $this->marks($free) . ')', [$before, ...$free]) : 0;
+                    if ($newlyHeld !== []) {
+                        // Each row is counted once: a writer whose send row is still there stays with it (the send purge
+                        // counts the writers it keeps).
+                        $writer = $this->writerTable();
+                        $send   = $this->sendTable();
+                        $run->keep(MailboxPurgeRun::WRITERS, $this->countIn($connection, $writer, $writer . '.recorded_at < ? AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key)', [$before], array_keys($newlyHeld), $writer . '.mailbox_id'));
+                    }
+                });
+            }
+            $deleted += $batchDeleted;
+            $held += $newlyHeld;
+        } while (count($mailboxes) === $batch && ($batchDeleted > 0 || $newlyHeld !== []));
 
-        return $this->write('DELETE FROM ' . $this->writerTable() . ' WHERE recorded_at < ?', [$before]);
+        return $deleted;
     }
 
     /**
@@ -957,40 +1023,190 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
      * The writer of a purged `sent` / `unknown` send with a provider id keeps that id and stays; every other writer of a
      * purged send is deleted (2.11.0 failed / released, 2.11.1 audit ZGA-L4 also without a provider id).
      *
+     * 2.17.0 (LH-PURGE-HOOKS): each batch is one unit of work: its rows are locked, the run's hold hook is asked once
+     * for the batch's mailboxes, and only the rows of the other mailboxes are deleted. The rows and writers of a kept
+     * mailbox stay as they are and are counted on `$run`; the next batches skip that mailbox.
+     *
      * @param int $before UNIX seconds
+     * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
      */
-    public function purgeSends(int $before, int $batch = 500, bool $keepDrafts = false): int
+    public function purgeSends(int $before, int $batch = 500, bool $keepDrafts = false, ?MailboxPurgeRun $run = null): int
     {
+        $run ??= new MailboxPurgeRun();
+        $batch      = max(1, $batch);
         $connection = $this->connection();
         $settled    = [SendState::Sent->value, SendState::Failed->value, SendState::Unknown->value, SendState::Released->value];
         $in         = implode(', ', array_fill(0, count($settled), '?'));
         $keep       = $keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '';
         $keepArgs   = $keepDrafts ? [SendState::Released->value, SendState::Failed->value] : [];
         $deleted    = 0;
-        $writers    = $this->writerTableExists();
-        $writer     = $this->writerTable();
-        $send       = $this->sendTable();
-        if ($writers) {
-            // 2.11.0: a writer outlives its send row while the message may exist (sent, or unknown: audit ZFX-V-L1), so it
-            // keeps the message's id. 2.11.1 (audit ZGA-L4): every other writer of a purged send goes with its row — a send
-            // that never left (failed, released), and a sent / unknown send without a provider id, whose message can never
-            // be matched again (nothing would ever delete that writer with `writer_retention: null`).
-            $sentOrUnknown = $send . '.status IN (?, ?) AND ' . $send . '.provider_message_id IS NOT NULL';
-            $same          = $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key';
-            $this->write('UPDATE ' . $writer . ' SET provider_message_id = (SELECT ' . $send . '.provider_message_id FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ') WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ' AND ' . $send . '.updated_at < ?)', [SendState::Sent->value, SendState::Unknown->value, SendState::Sent->value, SendState::Unknown->value, $before]);
-            $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (' . $in . ') AND ' . $send . '.updated_at < ?)', [...$settled, $before]);
+        if ($this->writerTableExists()) {
+            $this->purgeWritersOfSends($connection, $before, $batch, $settled, $run);
         }
+        $where = 'updated_at < ? AND status IN (' . $in . ')' . $keep;
+        $args  = [$before, ...$settled, ...$keepArgs];
+        $held  = [];
         do {
-            $rows = $connection->fetchAllAssociative(
-                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->sendTable() . ' WHERE updated_at < ? AND status IN (' . $in . ')' . $keep . ' ORDER BY updated_at', $batch),
-                [$before, ...$settled, ...$keepArgs],
+            $exclude = array_keys($held);
+            $rows    = $connection->fetchAllAssociative(
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->sendTable() . ' WHERE ' . $where . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY updated_at', $batch),
+                [...$args, ...array_map('strval', $exclude)],
             );
-            foreach ($rows as $row) {
-                $deleted += $this->write('DELETE FROM ' . $this->sendTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND updated_at < ? AND status IN (' . $in . ')' . $keep, [$row['mailbox_id'], $row['idempotency_key'], $before, ...$settled, ...$keepArgs]);
+            $batchDeleted = 0;
+            $newlyHeld    = [];
+            if ($rows !== []) {
+                // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+                DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $rows, $where, $args, $run, &$batchDeleted, &$newlyHeld): void {
+                    $batchDeleted = 0;
+                    $locked       = $this->lockKeys($connection, $this->sendTable(), $rows, $where, $args);
+                    $newlyHeld    = $run->held($this->mailboxesOf($locked));
+                    foreach ($locked as [$mailbox, $key]) {
+                        if (!isset($newlyHeld[$mailbox])) {
+                            $batchDeleted += $this->write('DELETE FROM ' . $this->sendTable() . ' WHERE mailbox_id = ? AND idempotency_key = ? AND ' . $where, [$mailbox, $key, ...$args]);
+                        }
+                    }
+                    if ($newlyHeld !== []) {
+                        $run->keep(MailboxPurgeRun::SENDS, $this->countIn($connection, $this->sendTable(), $where, $args, array_keys($newlyHeld)));
+                    }
+                });
             }
-        } while (count($rows) === $batch);
+            $deleted += $batchDeleted;
+            $held += $newlyHeld;
+            // A batch that deletes nothing and keeps no new mailbox ends the purge (rows already deleted by a
+            // concurrent purge, audit ZGR-I1); the next run takes the rest.
+        } while (count($rows) === $batch && ($batchDeleted > 0 || $newlyHeld !== []));
 
         return $deleted;
+    }
+
+    /**
+     * The writers of the sends {@see purgeSends()} is about to delete (2.11.0 / 2.11.1 rules), per batch of their
+     * mailboxes (2.17.0): the hold hook is asked inside the unit of work that updates and deletes them; the writers of
+     * a kept mailbox are left as they are.
+     *
+     * @param list<string> $settled
+     */
+    private function purgeWritersOfSends(Connection $connection, int $before, int $batch, array $settled, MailboxPurgeRun $run): void
+    {
+        // 2.11.0: a writer outlives its send row while the message may exist (sent, or unknown: audit ZFX-V-L1), so it
+        // keeps the message's id. 2.11.1 (audit ZGA-L4): every other writer of a purged send goes with its row — a send
+        // that never left (failed, released), and a sent / unknown send without a provider id, whose message can never
+        // be matched again (nothing would ever delete that writer with `writer_retention: null`).
+        $writer        = $this->writerTable();
+        $send          = $this->sendTable();
+        $in            = implode(', ', array_fill(0, count($settled), '?'));
+        $sentOrUnknown = $send . '.status IN (?, ?) AND ' . $send . '.provider_message_id IS NOT NULL';
+        $same          = $send . '.mailbox_id = ' . $writer . '.mailbox_id AND ' . $send . '.idempotency_key = ' . $writer . '.idempotency_key';
+        $pair          = [SendState::Sent->value, SendState::Unknown->value];
+        $due           = $writer . '.provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (' . $in . ') AND ' . $send . '.updated_at < ?)';
+        $dueArgs       = [...$settled, $before];
+        $held          = [];
+        do {
+            $exclude   = array_keys($held);
+            $mailboxes = [];
+            foreach ($connection->fetchFirstColumn(
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT DISTINCT ' . $writer . '.mailbox_id FROM ' . $writer . ' WHERE ' . $due . ($exclude !== [] ? ' AND ' . $writer . '.mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY ' . $writer . '.mailbox_id', $batch),
+                [...$dueArgs, ...array_map('strval', $exclude)],
+            ) as $mailbox) {
+                $mailboxes[] = (string) $mailbox;
+            }
+            $newlyHeld = [];
+            if ($mailboxes !== []) {
+                // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+                DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailboxes, $writer, $send, $same, $sentOrUnknown, $pair, $in, $settled, $before, $due, $dueArgs, $run, &$newlyHeld): void {
+                    $newlyHeld = $run->held($mailboxes);
+                    $free      = [];
+                    foreach ($mailboxes as $mailbox) {
+                        if (!isset($newlyHeld[$mailbox])) {
+                            $free[] = $mailbox;
+                        }
+                    }
+                    if ($free !== []) {
+                        $this->write('UPDATE ' . $writer . ' SET provider_message_id = (SELECT ' . $send . '.provider_message_id FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ') WHERE provider_message_id IS NULL AND mailbox_id IN (' . $this->marks($free) . ') AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ' AND ' . $send . '.updated_at < ?)', [...$pair, ...$free, ...$pair, $before]);
+                        $this->write('DELETE FROM ' . $writer . ' WHERE provider_message_id IS NULL AND mailbox_id IN (' . $this->marks($free) . ') AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (' . $in . ') AND ' . $send . '.updated_at < ?)', [...$free, ...$settled, $before]);
+                    }
+                    if ($newlyHeld !== []) {
+                        // The writers the purge would have deleted (not those it would only have given the message id).
+                        $run->keep(MailboxPurgeRun::WRITERS, $this->countIn($connection, $writer, $due . ' AND NOT EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $sentOrUnknown . ' AND ' . $send . '.updated_at < ?)', [...$dueArgs, ...$pair, $before], array_keys($newlyHeld), $writer . '.mailbox_id'));
+                    }
+                });
+            }
+            $held += $newlyHeld;
+            // Every due writer of the other mailboxes was resolved (given its message id or deleted): the next batch
+            // reads new mailboxes only.
+        } while (count($mailboxes) === $batch);
+    }
+
+    /**
+     * Locks the rows of a batch that still match `$where` (2.17.0): `SELECT … FOR UPDATE` by primary key prefix
+     * (`mailbox_id`, `idempotency_key`), so two overlapping purges never both decide on one row; SQLite (no row locks)
+     * serialises writers itself. Returns the distinct keys locked.
+     *
+     * @param list<array<string, mixed>> $rows the batch (`mailbox_id`, `idempotency_key`)
+     * @param list<int|string> $args the parameters of `$where`
+     *
+     * @return list<array{0: string, 1: string}>
+     */
+    private function lockKeys(Connection $connection, string $table, array $rows, string $where, array $args): array
+    {
+        $pairs  = [];
+        $params = [];
+        foreach ($rows as $row) {
+            $pair = [(string) $row['mailbox_id'], (string) $row['idempotency_key']];
+            if (!isset($pairs[$pair[0] . "\n" . $pair[1]])) {
+                $pairs[$pair[0] . "\n" . $pair[1]] = $pair;
+                $params[]                          = $pair[0];
+                $params[]                          = $pair[1];
+            }
+        }
+        $sql = 'SELECT mailbox_id, idempotency_key FROM ' . $table . ' WHERE (mailbox_id, idempotency_key) IN (' . implode(', ', array_fill(0, count($pairs), '(?, ?)')) . ') AND ' . $where;
+        $sql .= $connection->getDatabasePlatform() instanceof SQLitePlatform ? '' : ' FOR UPDATE';
+        $locked = [];
+        foreach ($connection->fetchAllAssociative($sql, [...$params, ...$args]) as $row) {
+            $locked[$row['mailbox_id'] . "\n" . $row['idempotency_key']] = [(string) $row['mailbox_id'], (string) $row['idempotency_key']];
+        }
+
+        return array_values($locked);
+    }
+
+    /**
+     * The distinct mailbox ids of locked keys.
+     *
+     * @param list<array{0: string, 1: string}> $keys
+     *
+     * @return list<string>
+     */
+    private function mailboxesOf(array $keys): array
+    {
+        $mailboxes = [];
+        foreach ($keys as [$mailbox]) {
+            $mailboxes[$mailbox] = $mailbox;
+        }
+
+        return array_values($mailboxes);
+    }
+
+    /**
+     * Rows of `$table` matching `$where` in the given mailboxes (the rows a hold keeps).
+     *
+     * @param list<int|string> $args
+     * @param list<int|string> $mailboxes
+     */
+    private function countIn(Connection $connection, string $table, string $where, array $args, array $mailboxes, string $column = 'mailbox_id'): int
+    {
+        $count = $connection->fetchOne('SELECT COUNT(*) FROM ' . $table . ' WHERE ' . $where . ' AND ' . $column . ' IN (' . $this->marks($mailboxes) . ')', [...$args, ...array_map('strval', $mailboxes)]);
+
+        return is_numeric($count) ? (int) $count : 0;
+    }
+
+    /**
+     * `?, ?, …` for a list.
+     *
+     * @param list<mixed> $values
+     */
+    private function marks(array $values): string
+    {
+        return implode(', ', array_fill(0, count($values), '?'));
     }
 
     /**

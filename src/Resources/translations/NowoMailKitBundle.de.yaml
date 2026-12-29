@@ -134,3 +134,6 @@ mailbox:
         graph: 'Microsoft 365 / Outlook'
         gmail: 'Gmail (nur Versand)'
         gmail_send_only_notice: 'Gmail-Postfächer versenden nur E-Mails von Ihrer Adresse. Es gibt keinen Posteingang: Empfangene E-Mails werden hier nicht angezeigt und nichts wird synchronisiert.'
+    attachment:
+        unavailable: 'Anhang nicht verfügbar'
+        unavailable_help: 'Der E-Mail-Anbieter kann diesen Anhang nicht mehr bereitstellen.'

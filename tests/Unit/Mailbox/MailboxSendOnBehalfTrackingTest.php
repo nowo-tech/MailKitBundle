@@ -530,18 +530,18 @@ final class MailboxSendOnBehalfTrackingTest extends TestCase
         $this->clock->modify('+400 days');
         $kept = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock));
         $kept->execute([]);
-        self::assertSame("1 send row(s) deleted.\n", $kept->getDisplay());
+        self::assertSame("1 send row(s) deleted.\n0 row(s) kept.\n", $kept->getDisplay());
         self::assertCount(1, $this->mailboxStore->exportWriter('u-1'));
 
         $purged = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, null, 'P365D', 'P90D'));
         $purged->execute([]);
-        self::assertSame("0 send row(s) deleted.\n1 writer row(s) deleted.\n0 tracked link row(s) deleted.\n", $purged->getDisplay());
+        self::assertSame("0 send row(s) deleted.\n1 writer row(s) deleted.\n0 tracked link row(s) deleted.\n0 row(s) kept.\n", $purged->getDisplay());
         self::assertSame([], $this->mailboxStore->exportWriter('u-1'));
 
         // ZGA-I3: the Gmail writer-retention warning is printed on every run, not only in the container-build log.
         $warned = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, null, null, 'P90D', true));
         $warned->execute([]);
-        self::assertSame(MailboxPurgeCommand::WRITER_RETENTION_WARNING . "\n0 send row(s) deleted.\n0 tracked link row(s) deleted.\n", $warned->getDisplay());
+        self::assertSame(MailboxPurgeCommand::WRITER_RETENTION_WARNING . "\n0 send row(s) deleted.\n0 tracked link row(s) deleted.\n0 row(s) kept.\n", $warned->getDisplay());
     }
 
     public function testAnUnreadableStoredWriterIsIgnoredOnTheSentCopy(): void

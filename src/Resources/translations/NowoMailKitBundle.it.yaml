@@ -134,3 +134,6 @@ mailbox:
         graph: 'Microsoft 365 / Outlook'
         gmail: 'Gmail (solo invio)'
         gmail_send_only_notice: 'Le caselle Gmail inviano soltanto e-mail dal tuo indirizzo. Non c’è una posta in arrivo: la posta ricevuta non compare qui e non viene sincronizzato nulla.'
+    attachment:
+        unavailable: 'Allegato non disponibile'
+        unavailable_help: 'Il provider di posta non può più fornire questo allegato.'

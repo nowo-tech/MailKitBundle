@@ -25,7 +25,9 @@ interface MailboxAttachmentReaderInterface
      * @throws MailboxNotActive the mailbox is paused or unknown
      * @throws MailboxGrantFailure the grant is gone (the mailbox is paused)
      * @throws MailboxTokenUnavailable the host has no token right now
-     * @throws MailboxProviderFailure too large, not found, not downloadable (attached e-mail, cloud link) or transient
+     * @throws MailboxProviderFailure too large, not found, not downloadable (attached e-mail, cloud link) or transient;
+     *                                2.17.0: when {@see MailboxProviderFailure::attachmentUnavailable()} answers a reason
+     *                                (HTTP 400, 404 or 410), mark the attachment unavailable and never open it again
      */
     public function open(MailboxId $mailbox, ProviderMessageId $message, ProviderAttachmentId $attachment, int $maxBytes): FetchedAttachment;
 }

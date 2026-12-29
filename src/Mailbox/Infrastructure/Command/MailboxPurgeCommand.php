@@ -4,10 +4,14 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Infrastructure\Command;
 
+use Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSender;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncOptions;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxPurgeRun;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
+use Nowo\MailKitBundle\Mailbox\Port\NoMailboxPurgeHold;
 use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\Clock\NativeClock;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -33,6 +37,11 @@ use function sprintf;
  * ZGA-L3: after `mailboxes.tracking_policy` or `tracking.enabled` is removed, the rows left are still deleted; nothing
  * happens without the table), and each run warns when `writer_retention` is null while Gmail mailboxes are enabled
  * (audit ZGA-I3: the container-build warning is only in the build log).
+ *
+ * 2.17.0 (LH-PURGE-HOOKS): the host's {@see MailboxPurgeHoldInterface} is asked once per batch for the batch's mailboxes,
+ * inside the unit of work that deletes; the send rows, writers, tracked links and drafts of a kept mailbox stay as they
+ * are. A hook that throws keeps the whole batch (one warning, ids only). The run prints and logs how many rows it kept
+ * (`kept`); the next run asks again.
  */
 #[AsCommand(name: self::NAME, description: 'Delete settled delegated-mailbox send rows older than the retention.')]
 final class MailboxPurgeCommand extends Command
@@ -51,6 +60,7 @@ final class MailboxPurgeCommand extends Command
      *                                   tracking row; 2.11.1: always set by the bundle), null = not purged
      * @param bool $writerRetentionWarning 2.11.1: `writer_retention` is null while Gmail mailboxes are enabled (warned on
      *                                     every run)
+     * @param MailboxPurgeHoldInterface $holds 2.17.0: the host's hold hook (default: keeps nothing)
      */
     public function __construct(
         private readonly MailboxStore $store,
@@ -60,6 +70,8 @@ final class MailboxPurgeCommand extends Command
         private readonly ?string $writerRetention = null,
         private readonly ?string $linkRetention = null,
         private readonly bool $writerRetentionWarning = false,
+        private readonly MailboxPurgeHoldInterface $holds = new NoMailboxPurgeHold(),
+        private readonly ?LoggerInterface $logger = null,
     ) {
         parent::__construct(self::NAME);
     }
@@ -74,22 +86,30 @@ final class MailboxPurgeCommand extends Command
         if ($this->writerRetentionWarning) {
             $output->writeln('<comment>' . self::WRITER_RETENTION_WARNING . '</comment>');
         }
+        // A new run object per run: no hook answer is kept between runs (worker mode).
+        $run    = new MailboxPurgeRun($this->holds, $this->logger);
         $before = ($this->clock ?? new NativeClock())->now()->getTimestamp() - MailboxSyncOptions::seconds($this->retention);
+        $counts = ['sends' => 0, 'drafts' => 0, 'writers' => 0, 'links' => 0];
         if ($input->getOption('drafts') === true && $this->sender instanceof MailboxSender) {
             // Rows whose draft could not be dealt with are kept for the next run.
-            $output->writeln(sprintf('%d leftover draft(s) deleted.', $this->sender->purgeOrphanDrafts($before)));
+            $counts['drafts'] = $this->sender->purgeOrphanDrafts($before, $run);
+            $output->writeln(sprintf('%d leftover draft(s) deleted.', $counts['drafts']));
         }
-        $drafts  = $input->getOption('drafts') === true && $this->sender instanceof MailboxSender;
-        $deleted = $this->store->purgeSends($before, 500, $drafts);
-        $output->writeln(sprintf('%d send row(s) deleted.', $deleted));
+        $drafts          = $input->getOption('drafts') === true && $this->sender instanceof MailboxSender;
+        $counts['sends'] = $this->store->purgeSends($before, 500, $drafts, $run);
+        $output->writeln(sprintf('%d send row(s) deleted.', $counts['sends']));
         if ($this->writerRetention !== null) {
-            $now = ($this->clock ?? new NativeClock())->now()->getTimestamp();
-            $output->writeln(sprintf('%d writer row(s) deleted.', $this->store->purgeWriters($now - MailboxSyncOptions::seconds($this->writerRetention))));
+            $now               = ($this->clock ?? new NativeClock())->now()->getTimestamp();
+            $counts['writers'] = $this->store->purgeWriters($now - MailboxSyncOptions::seconds($this->writerRetention), $run);
+            $output->writeln(sprintf('%d writer row(s) deleted.', $counts['writers']));
         }
         if ($this->linkRetention !== null) {
-            $now = ($this->clock ?? new NativeClock())->now()->getTimestamp();
-            $output->writeln(sprintf('%d tracked link row(s) deleted.', $this->store->purgeTrackedLinks($now - MailboxSyncOptions::seconds($this->linkRetention))));
+            $now             = ($this->clock ?? new NativeClock())->now()->getTimestamp();
+            $counts['links'] = $this->store->purgeTrackedLinks($now - MailboxSyncOptions::seconds($this->linkRetention), 500, $run);
+            $output->writeln(sprintf('%d tracked link row(s) deleted.', $counts['links']));
         }
+        $output->writeln(sprintf('%d row(s) kept.', $run->kept()));
+        $this->logger?->info('Mailbox purge finished.', ['bundle' => 'NowoMailKitBundle', 'deleted' => $counts, 'kept' => $run->kept(), 'kept_by_kind' => $run->keptByKind()]);
 
         return Command::SUCCESS;
     }

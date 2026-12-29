@@ -36,6 +36,7 @@ use Nowo\MailKitBundle\Sender\MailAddress;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
+use Nowo\MailKitBundle\Tests\Support\RecordingPurgeHold;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -45,6 +46,7 @@ use Throwable;
 
 use function array_filter;
 use function array_map;
+use function array_slice;
 use function array_values;
 use function count;
 use function str_contains;
@@ -1041,6 +1043,29 @@ final class MailboxSenderTest extends TestCase
         self::assertSame(['key-other-000001'], $this->mailboxConnection->fetchFirstColumn('SELECT idempotency_key FROM mail_kit_mailbox_send'));
         self::assertSame(0, $command->execute([]));
         self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send'), 'without --drafts every settled row goes');
+    }
+
+    public function testAHeldMailboxKeepsItsLeftoverDraftsAndTheirRows(): void
+    {
+        // 2.17.0 LH-PURGE-HOOKS: drafts and rows of a held mailbox stay; unheld mailboxes purge as before.
+        foreach (['mbx-ana' => 'LEFT-1', 'mbx-ben' => 'LEFT-2'] as $mailbox => $draft) {
+            $this->mailboxConnection->executeStatement('INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0)', [$mailbox, 'key-' . $draft . '-00001', 'h', 'released', 't', $draft]);
+            $this->graph->messages[$draft] = MailboxGraphFake::message($draft, ['isDraft' => true]);
+        }
+        $this->clock->modify('+8 days');
+        $hold    = new RecordingPurgeHold(['mbx-ana']);
+        $command = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, $this->sender, null, null, false, $hold, $this->log));
+        self::assertSame(0, $command->execute(['--drafts' => true]));
+        self::assertStringContainsString('0 leftover draft(s) deleted.', $command->getDisplay());
+        self::assertStringContainsString('1 row(s) kept.', $command->getDisplay(), 'the draft (its row still names it, so --drafts keeps it anyway)');
+        self::assertSame([], $this->graph->deleted, 'mbx-ben is not active here: its draft is not touched either');
+        self::assertSame(['key-LEFT-1-00001', 'key-LEFT-2-00001'], $this->mailboxConnection->fetchFirstColumn('SELECT idempotency_key FROM mail_kit_mailbox_send ORDER BY idempotency_key'));
+        self::assertSame([['mbx-ana', 'mbx-ben']], array_slice($hold->calls, 0, 1), 'the drafts of the batch: one call');
+
+        $hold->held = [];
+        self::assertSame(0, $command->execute(['--drafts' => true]));
+        self::assertStringContainsString('1 leftover draft(s) deleted.', $command->getDisplay());
+        self::assertSame(['LEFT-1'], $this->graph->deleted);
     }
 
     public function testAHolderThatLostTheKeyWhileDecidingWritesAndDeletesNothing(): void

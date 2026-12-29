@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Exception;
 
+use Nowo\MailKitBundle\Mailbox\Value\AttachmentUnavailableReason;
+
 /**
  * A provider call failed without a grant problem (2.5.0): throttling, 5xx, a timeout (`$retryable`, with Retry-After
  * when given), an answer over a size limit, an untrusted link, a missing message or attachment, or an attachment that
@@ -56,5 +58,14 @@ final class MailboxProviderFailure extends MailboxException
     public function isRetryable(): bool
     {
         return $this->reason === self::TRANSIENT;
+    }
+
+    /**
+     * 2.17.0: why an attachment read failed for good (HTTP 400, 404 or 410 on `get_attachment`), else null. A host that
+     * opens an attachment on demand marks it unavailable on its stored message and never opens it again.
+     */
+    public function attachmentUnavailable(): ?AttachmentUnavailableReason
+    {
+        return AttachmentUnavailableReason::fromFailure($this);
     }
 }

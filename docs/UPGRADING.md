@@ -3,6 +3,10 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.17.0](#to-2170)
+  - [Credential health table: three new columns (ZRI-L2)](#credential-health-table-three-new-columns-zri-l2)
+  - [Unavailable attachments (no schema change)](#unavailable-attachments-no-schema-change)
+  - [Mailbox purge: legal hold hook (optional)](#mailbox-purge-legal-hold-hook-optional)
 - [To 2.16.0](#to-2160)
   - [Schema: one new table (required before you deploy)](#schema-one-new-table-required-before-you-deploy)
   - [What changes at run time](#what-changes-at-run-time)
@@ -97,6 +101,68 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.17.0
+
+From **2.16.x** (minor):
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+### Credential health table: three new columns (ZRI-L2)
+
+Add the event columns to `<prefix>mail_kit_credential_health` with a migration (`doctrine:migrations:diff`),
+`doctrine:schema:update`, `php bin/console nowo:mail-kit:health:schema --force`, or SQL (use your table prefix):
+
+```sql
+-- MySQL 8.4 / 9.7, MariaDB 11.4, PostgreSQL 16 / 17
+ALTER TABLE mail_kit_credential_health ADD event_marker VARCHAR(16) DEFAULT NULL, ADD event_category VARCHAR(16) DEFAULT NULL, ADD event_at BIGINT DEFAULT NULL;
+-- SQLite (one column per statement)
+ALTER TABLE mail_kit_credential_health ADD COLUMN event_marker VARCHAR(16) DEFAULT NULL;
+ALTER TABLE mail_kit_credential_health ADD COLUMN event_category VARCHAR(16) DEFAULT NULL;
+ALTER TABLE mail_kit_credential_health ADD COLUMN event_at BIGINT DEFAULT NULL;
+```
+
+The columns are nullable, with no index and no foreign key, so the MySQL 9.7 FK index-order rule does not apply. No
+backfill: a credential already expired or revoked before the upgrade does not dispatch a second event. Until the columns
+exist, recording works and events follow the 2.16.0 rule. Behaviour changes: `CredentialRevokedEvent` is dispatched at
+most once per secret and state; another marker of the same credential (rotation, another `kernel.secret`) at most once
+every 24 hours (a delayed event is delivered by the next expired or revoked answer once the interval has passed); a
+success whose request started at or before the last recorded expiry is not written; the health session on MySQL and
+MariaDB sets `autocommit = 1` itself; a primary/replica health connection uses the primary only. The schema command's
+messages are now "The credential health table is up to date." and "Created or updated the credential health table."
+
+### Unavailable attachments (no schema change)
+
+MailKit stores no message, so there is no column to add. A Graph attachment whose read answers HTTP 400, 404 or 410
+now arrives in your sink as an `AttachmentRef` with `$unavailable` set (`AttachmentUnavailableReason::Refused`,
+`NotFound` or `Gone`) and `isUnavailable()` true; `isDownloadable()` is false and the Content-ID is null. Store the
+reason with the message (for example a nullable `VARCHAR(16)` next to the attachment row) and show it with the
+translation `mailbox.attachment.unavailable` / `mailbox.attachment.unavailable_help` (domain `NowoMailKitBundle`). Do
+not call `MailboxAttachmentReaderInterface::open()` for it. When `open()` itself fails with a reason from
+`MailboxProviderFailure::attachmentUnavailable()`, mark the stored attachment the same way and stop opening it.
+
+A message that was stuck on such an attachment is delivered by the next sweep or fetch. Listen to
+`MailboxAttachmentUnavailableEvent` to report it: it is dispatched once, when the sink answers `stored`, with a stable
+`fingerprint` per mailbox, message and attachment. 429 and 5xx answers are still retried with their backoff.
+
+### Mailbox purge: legal hold hook (optional)
+
+Nothing changes unless you register a hook. To keep the purge from deleting the rows of some mailboxes, alias the
+interface to your service:
+
+```yaml
+# config/services.yaml
+services:
+    Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface: '@App\Mail\MailboxPurgeHolds'
+```
+
+`heldMailboxes(array $mailboxIds): array` receives the mailbox ids of one batch (at most 500) and returns those to keep.
+It is called inside the purge's transaction, after the batch's rows are locked: keep it read only and fast, and do not
+start or commit a transaction on the mailbox connection in it. If it throws, the batch is kept and one warning is
+logged. The command prints one more line, `<n> row(s) kept.`, and logs `Mailbox purge finished.` with the counts; read
+`kept` from there to write your own audit trail. Scripts that parse the command's output: expect the new last line.
 
 ## To 2.16.0
 

@@ -103,6 +103,7 @@ use Nowo\MailKitBundle\Log\SentMailRecorder;
 use Nowo\MailKitBundle\Log\SentMailRepository;
 use Nowo\MailKitBundle\Log\SentMailTaggedPersonalDataEraserInterface;
 use Nowo\MailKitBundle\Log\SentMailTaggedPersonalDataExporterInterface;
+use Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\FolderTreeLimits;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxAttachmentReader;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxFolderReader;
@@ -155,6 +156,7 @@ use Nowo\MailKitBundle\Mailbox\Port\MailboxSignatureProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxTokenProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxTrackingPolicyInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxWriterResolverInterface;
+use Nowo\MailKitBundle\Mailbox\Port\NoMailboxPurgeHold;
 use Nowo\MailKitBundle\Mailbox\Port\NullMailboxCallObserver;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxAttachmentReaderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxFolderReaderInterface;
@@ -1086,7 +1088,10 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             ->addTag('console.command', ['command' => MailboxSubscriptionsCommand::NAME]));
         $container->setDefinition(MailboxStatusCommand::class, (new Definition(MailboxStatusCommand::class, [new Reference(MailboxSyncInterface::class)]))
             ->addTag('console.command', ['command' => MailboxStatusCommand::NAME]));
-        $container->setDefinition(MailboxPurgeCommand::class, (new Definition(MailboxPurgeCommand::class, [new Reference(MailboxStore::class), $send['retention'], $clock, new Reference(MailboxSender::class), $send['writer_retention'], $trackingRetention, $send['writer_retention'] === null && $mailboxes['gmail']['enabled']]))
+        // 2.17.0 (LH-PURGE-HOOKS): the purge's hold hook; a host aliases MailboxPurgeHoldInterface to its own service.
+        $container->setDefinition(NoMailboxPurgeHold::class, new Definition(NoMailboxPurgeHold::class));
+        $container->setAlias(MailboxPurgeHoldInterface::class, NoMailboxPurgeHold::class);
+        $container->setDefinition(MailboxPurgeCommand::class, (new Definition(MailboxPurgeCommand::class, [new Reference(MailboxStore::class), $send['retention'], $clock, new Reference(MailboxSender::class), $send['writer_retention'], $trackingRetention, $send['writer_retention'] === null && $mailboxes['gmail']['enabled'], new Reference(MailboxPurgeHoldInterface::class), new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE)]))
             ->addTag('console.command', ['command' => MailboxPurgeCommand::NAME]));
 
         if (!$personalData || !interface_exists(PersonalDataEraserInterface::class)) {

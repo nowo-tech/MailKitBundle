@@ -55,6 +55,65 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Legal hold hook of the mailbox purge (LH-PURGE-HOOKS, Beacon spec 328 T017).** New optional host service
+  `Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface::heldMailboxes(list<string> $mailboxIds): list<string>`
+  (default `Mailbox\Port\NoMailboxPurgeHold`, keeps nothing; alias the interface to your service).
+  `nowo:mail-kit:mailbox:purge` asks it once per batch, never per row, inside the unit of work that deletes the batch,
+  after the batch's rows are locked (`SELECT … FOR UPDATE` by key on MySQL, MariaDB and PostgreSQL). The send rows,
+  writers, tracked links and leftover drafts (`--drafts`) of a kept mailbox stay as they are, and the next run asks
+  again. A hook that throws keeps the whole batch, logs one warning (`Mailbox purge hold hook failed; the batch is
+  kept.`, mailbox ids and the exception class only) and the run goes on. Each run prints `<n> row(s) kept.` and logs
+  `Mailbox purge finished.` with `deleted`, `kept` and `kept_by_kind` (`sends`, `writers`, `links`, `drafts`; each row
+  counted once). No answer is kept between runs (worker mode); nothing user-facing names a hold.
+- `Mailbox\Infrastructure\Store\MailboxPurgeRun` (one run's hook and counters); `MailboxStore::purgeSends()`,
+  `purgeTrackedLinks()`, `purgeWriters()` and `MailboxSender::purgeOrphanDrafts()` take an optional run.
+- **Unavailable attachments (Beacon prod 2026-12-28).** `Mailbox\Value\AttachmentUnavailableReason` (`refused` for
+  HTTP 400, `not_found` for 404, `gone` for 410), `AttachmentRef::$unavailable` and `AttachmentRef::isUnavailable()`;
+  `MailboxProviderFailure::attachmentUnavailable()`; event `Mailbox\Event\MailboxAttachmentUnavailableEvent`
+  (mailbox, folder, message, attachment, reason and a stable 32-hex `fingerprint`, also
+  `MailboxAttachmentUnavailableEvent::fingerprintOf()`); translations `mailbox.attachment.unavailable` and
+  `mailbox.attachment.unavailable_help` (7 locales).
+
+### Fixed
+
+- **A permanent Graph attachment error no longer retries forever.** A Graph `get_attachment` answering HTTP 400, 404 or
+  410 (the inline Content-ID lookup of the sync) failed the whole message, so it never reached the sink and the sweep
+  and `MailboxMessageHandler` fetched it again on every run. The attachment is now listed with `unavailable` set (no
+  Content-ID, not downloadable, no provider answer stored), the message is delivered, and MailKit never reads that
+  attachment again. It is reported once, when the sink answers `stored`: one warning (`Mailbox attachment unavailable
+  at the provider; listed without its content and never read again.`, mailbox, reason and fingerprint only) and
+  `MailboxAttachmentUnavailableEvent`. 429 and 5xx stay transient (retried with their backoff); a 403 still ends the
+  read as before. An on-demand `open()` answering 400, 404 or 410 reports the reason through
+  `MailboxProviderFailure::attachmentUnavailable()`.
+- **Credential health, audit ZRI-L1 to L4 (2.16.0 Lows).**
+  - **In-flight success:** a token request that succeeded but started before an expired secret was recorded no longer
+    clears the expired state or re-arms `CredentialRevokedEvent`. A success that started after the expiry clears it
+    as before.
+  - **One event per secret and state:** `CredentialRevokedEvent` is dispatched at most once per secret and state.
+    The same secret is notified again only after it has worked again (expired) or has a newer revocation (revoked).
+    Another marker of the same credential is notified at most once every 24 hours. Before, a rolling rotation of an
+    expired secret, two `kernel.secret` values or a checker under the live profile dispatched it on every
+    alternation.
+  - **Server-side autocommit:** the health session on MySQL and MariaDB runs `SET SESSION autocommit = 1`, so an init
+    command such as `SET autocommit=0` can no longer silently drop the health writes.
+  - **Primary only:** a primary/replica health connection now writes and reads on the primary only. Before, a replica
+    read under lag could miss a transition.
+
+### Changed
+
+- `AttachmentRef::isDownloadable()` is false for an unavailable attachment.
+- The purge batches of sends, tracked links and writers are each one unit of work (transaction); a batch that deletes
+  nothing and keeps no new mailbox ends that purge (rows already deleted by a concurrent run).
+- `<prefix>mail_kit_credential_health` gains three nullable columns: `event_marker`, `event_category` and `event_at`
+  (the last dispatched event). `doctrine:migrations:diff` and `doctrine:schema:update` pick them up through the ORM
+  schema listener. `nowo:mail-kit:health:schema [--force]` now also adds columns missing from an existing table.
+  Until the columns exist, events follow the 2.16.0 rule (debug log line).
+- `CredentialHealthStore::EVENT_INTERVAL_SECONDS` (86400) and `CredentialHealthStore::EVENT_COLUMNS`.
+- `nowo:mail-kit:mailbox:purge` prints one more line, `<n> row(s) kept.`
+- CI: the database jobs also run on MySQL 9.7.
+
 ## [2.16.0] - 2026-12-28
 
 ### Added

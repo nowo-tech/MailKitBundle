@@ -19,6 +19,7 @@ use Nowo\MailKitBundle\Mailbox\Exception\MailboxTokenUnavailable;
 use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\DeliverSentCopy;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\ReconcileMailboxSend;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxPurgeRun;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxSignatureProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxTrackingPolicyInterface;
@@ -44,6 +45,7 @@ use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 use Throwable;
 
+use function array_values;
 use function bin2hex;
 use function count;
 use function hash;
@@ -239,11 +241,27 @@ final readonly class MailboxSender implements MailboxSenderInterface
      * is left alone. A row whose draft is dealt with (deleted, gone or sent) forgets its id; a paused mailbox, an unreadable
      * state or a failure keeps it, and `purgeSends(…, keepDrafts: true)` keeps such rows so the next purge retries them.
      * Returns the drafts deleted.
+     *
+     * 2.17.0 (LH-PURGE-HOOKS): the run's hold hook is asked once for the mailboxes of the batch; the drafts of a kept
+     * mailbox are left alone (counted on `$run`), and their rows stay for the next run.
+     *
+     * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
      */
-    public function purgeOrphanDrafts(int $before): int
+    public function purgeOrphanDrafts(int $before, ?MailboxPurgeRun $run = null): int
     {
         $deleted = 0;
-        foreach ($this->store->orphanDrafts($before) as $row) {
+        $rows    = $this->store->orphanDrafts($before);
+        $ids     = [];
+        foreach ($rows as $row) {
+            $ids[$row['mailbox_id']] = $row['mailbox_id'];
+        }
+        $held = ($run ?? new MailboxPurgeRun())->held(array_values($ids));
+        foreach ($rows as $row) {
+            if (isset($held[$row['mailbox_id']])) {
+                $run?->keep(MailboxPurgeRun::DRAFTS, 1);
+
+                continue;
+            }
             $mailbox = new MailboxId($row['mailbox_id']);
             $context = $this->engine->active($mailbox);
             if ($context === null) {

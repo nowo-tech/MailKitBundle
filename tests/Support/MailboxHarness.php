@@ -31,7 +31,7 @@ use Throwable;
 use function array_shift;
 
 /**
- * Builds the delegated-mailbox engine on SQLite in memory with the fake Graph, the in-memory host ports, a recording
+ * Builds the delegated-mailbox engine on SQLite in memory (or the given connection) with the fake Graph, the in-memory host ports, a recording
  * bus and a recording event dispatcher; drain() runs the queued messages through the Messenger handler.
  */
 trait MailboxHarness
@@ -60,9 +60,9 @@ trait MailboxHarness
 
     private MailboxSender $sender;
 
-    private function harness(?MailboxSyncOptions $options = null, string $prefix = '', ?MailboxSendOptions $sendOptions = null, ?MailboxMessageIndexInterface $index = null, ?EmailTracker $tracker = null): void
+    private function harness(?MailboxSyncOptions $options = null, string $prefix = '', ?MailboxSendOptions $sendOptions = null, ?MailboxMessageIndexInterface $index = null, ?EmailTracker $tracker = null, ?Connection $connection = null): void
     {
-        $this->mailboxConnection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $this->mailboxConnection = $connection ?? DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $registry                = $this->createStub(ManagerRegistry::class);
         $registry->method('getConnection')->willReturn($this->mailboxConnection);
         $this->clock        = new MockClock('2026-11-23 12:00:00 UTC');

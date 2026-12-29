@@ -45,6 +45,7 @@ use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 use Throwable;
 
+use function array_keys;
 use function array_values;
 use function bin2hex;
 use function count;
@@ -116,6 +117,9 @@ use const ENT_QUOTES;
  */
 final readonly class MailboxSender implements MailboxSenderInterface
 {
+    /** Rows {@see purgeOrphanDrafts()} reads per batch. */
+    private const ORPHAN_DRAFT_BATCH = 500;
+
     /**
      * @param MessageBusInterface $bus bus of `DeliverSentCopy` and `ReconcileMailboxSend` (`mailboxes.bus`)
      * @param EmailTracker|null $tracker 2.11.0: MailKit's tracker (`tracking.enabled`), with `$trackingPolicy`
@@ -242,24 +246,29 @@ final readonly class MailboxSender implements MailboxSenderInterface
      * state or a failure keeps it, and `purgeSends(…, keepDrafts: true)` keeps such rows so the next purge retries them.
      * Returns the drafts deleted.
      *
-     * 2.17.0 (LH-PURGE-HOOKS): the run's hold hook is asked once for the mailboxes of the batch; the drafts of a kept
-     * mailbox are left alone (counted on `$run`), and their rows stay for the next run.
+     * 2.17.0 (LH-PURGE-HOOKS): the run's hold hook is asked for the mailboxes of the batch (again with the next rows
+     * while a full batch has kept mailboxes, so they never block the others), and once more for each draft right before
+     * it is deleted: the provider calls take time and cannot run in a transaction. The drafts of a kept mailbox are left
+     * alone (counted on `$run`), and their rows stay for the next run.
      *
      * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
      */
     public function purgeOrphanDrafts(int $before, ?MailboxPurgeRun $run = null): int
     {
         $deleted = 0;
-        $rows    = $this->store->orphanDrafts($before);
-        $ids     = [];
-        foreach ($rows as $row) {
-            $ids[$row['mailbox_id']] = $row['mailbox_id'];
-        }
-        $held = ($run ?? new MailboxPurgeRun())->held(array_values($ids));
+        $held    = [];
+        $run ??= new MailboxPurgeRun();
+        do {
+            $rows = $this->store->orphanDrafts($before, self::ORPHAN_DRAFT_BATCH, array_keys($held));
+            $ids  = [];
+            foreach ($rows as $row) {
+                $ids[$row['mailbox_id']] = $row['mailbox_id'];
+            }
+            $newlyHeld = $run->held(array_values($ids), $this->store->connection());
+            $held += $newlyHeld;
+        } while ($newlyHeld !== [] && count($rows) === self::ORPHAN_DRAFT_BATCH);
         foreach ($rows as $row) {
             if (isset($held[$row['mailbox_id']])) {
-                $run?->keep(MailboxPurgeRun::DRAFTS, 1);
-
                 continue;
             }
             $mailbox = new MailboxId($row['mailbox_id']);
@@ -272,17 +281,25 @@ final readonly class MailboxSender implements MailboxSenderInterface
 
             try {
                 $state = $gateway->draftState($session, $draft);
+                if ($state === DraftState::Unreadable) {
+                    continue;
+                }
+                $held += $run->held([$row['mailbox_id']], $this->store->connection());
+                if (isset($held[$row['mailbox_id']])) {
+                    continue;
+                }
                 if ($state === DraftState::Draft) {
                     $gateway->deleteDraft($session, $draft);
                     ++$deleted;
                 }
-                if ($state !== DraftState::Unreadable) {
-                    // Deleted, gone or sent by hand: nothing left to retry, so the row may be purged.
-                    $this->store->forgetDraft($mailbox, $row['idempotency_key'], $row['token'], $row['status']);
-                }
+                // Deleted, gone or sent by hand: nothing left to retry, so the row may be purged.
+                $this->store->forgetDraft($mailbox, $row['idempotency_key'], $row['token'], $row['status']);
             } catch (Throwable $failure) {
                 $this->logger?->notice('Mailbox orphan draft not deleted; retried by the next purge until its row is purged.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
             }
+        }
+        if ($held !== []) {
+            $run->keep(MailboxPurgeRun::DRAFTS, $this->store->countOrphanDrafts($before, array_keys($held)));
         }
 
         return $deleted;

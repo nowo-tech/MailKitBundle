@@ -107,6 +107,9 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     private const SAVEPOINT = 'nowo_mail_kit_mailbox';
 
+    /** Settled rows that still name a draft: the cut-off, `released` and `failed`. */
+    private const ORPHAN_DRAFTS = 'updated_at < ? AND status IN (?, ?) AND provider_message_id IS NOT NULL';
+
     /** SQL test of the `folder_missing` state, with or without a provider code (2.13.0). */
     private const IS_MISSING = "SUBSTR(sync_error, 1, 14) = '" . MailboxProviderFailure::FOLDER_MISSING . "'";
 
@@ -940,17 +943,20 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     }
 
     /**
-     * Settled rows (`released`, `failed`) not updated since `$before` that still name a draft (audit ZAV-I4).
+     * Settled rows (`released`, `failed`) not updated since `$before` that still name a draft (audit ZAV-I4), without
+     * those of the mailboxes in `$exclude` (2.17.0).
+     *
+     * @param list<int|string> $exclude
      *
      * @return list<array{mailbox_id: string, idempotency_key: string, token: string, status: SendState, draft: string}>
      */
-    public function orphanDrafts(int $before, int $limit = 500): array
+    public function orphanDrafts(int $before, int $limit = 500, array $exclude = []): array
     {
         $connection = $this->connection();
         $rows       = [];
         foreach ($connection->fetchAllAssociative(
-            $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key, claim_token, status, provider_message_id FROM ' . $this->sendTable() . ' WHERE updated_at < ? AND status IN (?, ?) AND provider_message_id IS NOT NULL ORDER BY updated_at', $limit),
-            [$before, SendState::Released->value, SendState::Failed->value],
+            $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key, claim_token, status, provider_message_id FROM ' . $this->sendTable() . ' WHERE ' . self::ORPHAN_DRAFTS . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY updated_at', $limit),
+            [$before, SendState::Released->value, SendState::Failed->value, ...array_map('strval', $exclude)],
         ) as $row) {
             $rows[] = [
                 'mailbox_id'      => (string) $row['mailbox_id'],
@@ -962,6 +968,16 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         }
 
         return $rows;
+    }
+
+    /**
+     * How many rows of {@see orphanDrafts()} the given mailboxes have (the drafts a hold keeps, 2.17.0).
+     *
+     * @param non-empty-list<int|string> $mailboxes
+     */
+    public function countOrphanDrafts(int $before, array $mailboxes): int
+    {
+        return $this->countIn($this->connection(), $this->sendTable(), self::ORPHAN_DRAFTS, [$before, SendState::Released->value, SendState::Failed->value], $mailboxes);
     }
 
     /**

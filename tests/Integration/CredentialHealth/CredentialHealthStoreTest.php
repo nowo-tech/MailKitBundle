@@ -243,6 +243,113 @@ final class CredentialHealthStoreTest extends TestCase
         self::assertSame(1011, $this->row()->lastFailureAt);
     }
 
+    public function testASuccessInFlightNeverClearsAnExpiry(): void
+    {
+        $expired = self::expired();
+        $this->store->recordSuccess(self::KEY, self::A, 1000, 1000);
+        self::assertTrue($this->store->recordFailure(self::KEY, self::A, $expired, 1100));
+
+        // Audit ZRI-L1: started before the expiry was recorded, ended after it.
+        $this->store->recordSuccess(self::KEY, self::A, 1110, 1090);
+        self::assertSame('expired', $this->row()->failureCategory);
+        self::assertSame(1000, $this->row()->lastSuccessAt, 'not written at all');
+        self::assertTrue($this->row()->failedLast());
+        $this->store->recordSuccess(self::KEY, self::A, 1111, 1100);
+        self::assertTrue($this->row()->failedLast(), 'started in the same second: kept');
+        self::assertFalse($this->store->recordFailure(self::KEY, self::A, $expired, 1120), 'not re-armed: no second event');
+
+        // A concurrent worker records the expiry between our read and our write: the statement keeps it.
+        $other = HealthDatabase::store($this->connection, false);
+        $this->connection->executeStatement('DELETE FROM ' . $this->store->table());
+        $this->store->recordSuccess(self::KEY, self::A, 1000, 1000);
+        $store = $this->hooked(static function (string $sql) use ($other, $expired): void {
+            if (str_starts_with($sql, 'UPDATE') && str_contains($sql, 'SET last_success_at = ?')) {
+                $other->recordFailure(self::KEY, self::A, $expired, 1205);
+            }
+        });
+        $store->recordSuccess(self::KEY, self::A, 1210, 1200);
+        self::assertTrue($this->row()->failedLast(), 'the expiry written after our request started is kept');
+        self::assertSame(1000, $this->row()->lastSuccessAt);
+
+        $this->store->recordSuccess(self::KEY, self::A, 1300, 1206);
+        self::assertFalse($this->row()->failedLast(), 'a success that started after the expiry clears it');
+        self::assertTrue($this->store->recordFailure(self::KEY, self::A, $expired, 1301), 're-armed by that success');
+    }
+
+    public function testAlternatingMarkersDispatchAtMostOnceAnInterval(): void
+    {
+        $expired  = self::expired();
+        $interval = CredentialHealthStore::EVENT_INTERVAL_SECONDS;
+
+        // Audit ZRI-L2, a rolling rotation: the old secret A (expired) and the new secret B (working) alternate.
+        self::assertTrue($this->store->recordFailure(self::KEY, self::A, $expired, 1000));
+        for ($at = 1001; $at < 1020; $at += 2) {
+            $this->store->recordSuccess(self::KEY, self::B, $at, $at);
+            self::assertSame(self::B, $this->row()->marker);
+            self::assertFalse($this->store->recordFailure(self::KEY, self::A, $expired, $at + 1), 'the same expired secret again: no event');
+            self::assertSame(self::A, $this->row()->marker);
+        }
+        self::assertFalse($this->store->recordFailure(self::KEY, self::A, $expired, 1000 + $interval + 5), 'never again for the same secret and state');
+
+        // Two kernel.secret values: one expired secret under two markers.
+        $this->connection->executeStatement('DELETE FROM ' . $this->store->table());
+        self::assertTrue($this->store->recordFailure(self::KEY, self::A, $expired, 1000));
+        self::assertFalse($this->store->recordFailure(self::KEY, self::B, $expired, 1001), 'another marker within the interval');
+        self::assertFalse($this->store->recordFailure(self::KEY, self::A, $expired, 1002));
+        self::assertFalse($this->store->recordFailure(self::KEY, self::B, $expired, 1003));
+        self::assertFalse($this->store->recordFailure(self::KEY, self::B, $expired, 1000 + $interval - 1));
+        self::assertTrue($this->store->recordFailure(self::KEY, self::B, $expired, 1000 + $interval), 'delivered once the interval passed, even without a transition');
+        self::assertFalse($this->store->recordFailure(self::KEY, self::B, $expired, 1000 + $interval + 1));
+        self::assertFalse($this->store->recordFailure(self::KEY, self::A, $expired, 1000 + $interval + 2));
+
+        // Same secret: expired then revoked is another state; a newer revocation after a working request re-arms it.
+        $this->connection->executeStatement('DELETE FROM ' . $this->store->table());
+        $disabled = TokenOutcome::failure(FailureCategory::Revoked, '4xx', TokenOutcome::ENTRA_APP_DISABLED);
+        self::assertTrue($this->store->recordFailure(self::KEY, self::A, $expired, 1000));
+        self::assertTrue($this->store->recordFailure(self::KEY, self::A, $disabled, 1001));
+        self::assertFalse($this->store->recordFailure(self::KEY, self::A, $disabled, 1100));
+        $this->store->recordSuccess(self::KEY, self::A, 1200, 1150);
+        self::assertNull($this->row()->revokedAt);
+        self::assertTrue($this->store->recordFailure(self::KEY, self::A, $disabled, 1201));
+    }
+
+    public function testARowWithoutTheEventColumnsKeepsTheTransitionRule(): void
+    {
+        $expired = self::expired();
+        foreach (CredentialHealthStore::EVENT_COLUMNS as $column) {
+            $this->connection->executeStatement('ALTER TABLE ' . $this->store->table() . ' DROP COLUMN ' . $column);
+        }
+        $logger = new RecordingLogger();
+        $store  = HealthDatabase::store($this->connection, false, $logger);
+        self::assertTrue($store->recordFailure(self::KEY, self::A, $expired, 1000), '2.16.0: the writer that moved the row');
+        self::assertFalse($store->recordFailure(self::KEY, self::A, $expired, 1001));
+        self::assertTrue($logger->has('event not claimed'));
+        self::assertSame('debug', $logger->records[0]['level']);
+
+        $sql = $this->store->missingTableSql();
+        self::assertCount(3, $sql);
+        $this->store->execute($sql);
+        self::assertSame([], $this->store->missingTableSql());
+        self::assertFalse($this->store->recordFailure(self::KEY, self::A, $expired, 1100), 'a state reached before the columns existed: no second event');
+    }
+
+    public function testAnInitCommandTurningAutoCommitOffLosesNoWrite(): void
+    {
+        $params = HealthDatabase::params();
+        if (HealthDatabase::onServer() && $params['driver'] === 'pdo_mysql') {
+            // Audit ZRI-L3: PDO::MYSQL_ATTR_INIT_COMMAND (1002; Pdo\Mysql::ATTR_INIT_COMMAND on PHP 8.4+).
+            $params['driverOptions'] = [1002 => 'SET autocommit = 0'];
+        }
+        $host  = DriverManager::getConnection($params); // @phpstan-ignore argument.type
+        $store = HealthDatabase::store($host, false);
+        self::assertTrue($store->recordFailure(self::KEY, self::A, self::expired(), 1000));
+        $store->recordFailure('graph.app.client_secret.other', self::A, self::invalidClient(), 1000);
+        $host->close();
+
+        self::assertCount(2, $this->store->rows(), 'every write committed');
+        self::assertSame('expired', $this->store->rows()[0]->failureCategory);
+    }
+
     public function testReadsInsideAHostTransactionUseASavepoint(): void
     {
         $this->store->recordSuccess(self::KEY, self::A, 1000, 1000);
@@ -319,6 +426,9 @@ final class CredentialHealthStoreTest extends TestCase
         self::assertFalse(CredentialHealthStore::successDue($row, 1059, 1059));
         self::assertTrue(CredentialHealthStore::successDue($row, 1060, 1060));
         self::assertTrue(CredentialHealthStore::successDue(new CredentialHealthRow(self::KEY, self::A, 1000, 1000), 1001, 1001), 'failure at the same second wins');
+        self::assertFalse(CredentialHealthStore::successDue(new CredentialHealthRow(self::KEY, self::A, 900, 1000, 'expired'), 1001, 1000), 'an expiry recorded after the request started');
+        self::assertTrue(CredentialHealthStore::successDue(new CredentialHealthRow(self::KEY, self::A, 900, 1000, 'expired'), 1002, 1001));
+        self::assertTrue(CredentialHealthStore::successDue(new CredentialHealthRow(self::KEY, self::A, 1000, 900, 'expired'), 1100, 900), 'an expiry already cleared');
         self::assertTrue(CredentialHealthStore::successDue(new CredentialHealthRow(self::KEY, self::A, 1000, null, null, null, null, 0, 1000), 1001, 1001));
         self::assertFalse(CredentialHealthStore::successDue(new CredentialHealthRow(self::KEY, self::A, 1000, null, null, null, null, 0, 1001), 1002, 1001));
 
@@ -357,6 +467,11 @@ final class CredentialHealthStoreTest extends TestCase
         })]);
 
         return HealthDatabase::store($this->connection, false, null, static fn (Connection $shared): Connection => DriverManager::getConnection(HealthDatabase::params(), $configuration)); // @phpstan-ignore argument.type
+    }
+
+    private static function expired(): TokenOutcome
+    {
+        return TokenOutcome::failure(FailureCategory::Expired, '4xx', TokenOutcome::ENTRA_SECRET_EXPIRED);
     }
 
     private static function invalidClient(): TokenOutcome

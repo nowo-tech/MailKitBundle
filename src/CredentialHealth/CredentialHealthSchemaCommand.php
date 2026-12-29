@@ -11,13 +11,14 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
 /**
- * `nowo:mail-kit:health:schema` (2.16.0): prints, or creates with `--force`, the missing credential health table (for
- * hosts without the ORM schema listener or migrations).
+ * `nowo:mail-kit:health:schema` (2.16.0): prints, or runs with `--force`, the statements that create the missing
+ * credential health table or (2.17.0) add the columns a later release added (for hosts without the ORM schema listener
+ * or migrations).
  *
  * @author Héctor Franco Aceituno <hectorfranco@nowo.tech>
  * @copyright 2026 Nowo.tech
  */
-#[AsCommand(name: self::NAME, description: 'Print (or create with --force) the missing credential health table.')]
+#[AsCommand(name: self::NAME, description: 'Print (or run with --force) the statements that create or update the credential health table.')]
 final class CredentialHealthSchemaCommand extends Command
 {
     /** Command name. */
@@ -41,13 +42,13 @@ final class CredentialHealthSchemaCommand extends Command
     {
         $sql = $this->store->missingTableSql();
         if ($sql === []) {
-            $output->writeln('The credential health table exists.');
+            $output->writeln('The credential health table is up to date.');
 
             return Command::SUCCESS;
         }
         if ($input->getOption('force') === true) {
             $this->store->execute($sql);
-            $output->writeln('Created the credential health table.');
+            $output->writeln('Created or updated the credential health table.');
 
             return Command::SUCCESS;
         }

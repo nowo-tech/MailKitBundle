@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\CredentialHealth;
 
 use Closure;
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
@@ -13,6 +14,7 @@ use PDO;
 use Throwable;
 
 use function in_array;
+use function is_a;
 use function is_array;
 use function is_int;
 use function is_string;
@@ -26,8 +28,9 @@ use function substr;
  * health write never joins the host's transaction or session nor holds a row lock until the host commits.
  *
  * - Opened from the parameters of the health connection with persistence removed (`persistent`, PDO's
- *   `ATTR_PERSISTENT`, a mysqli `p:` host, also in primary / replica parameters): a persistent connection would hand
- *   back the host's own session. The parameters come from DBAL's `Connection::getParams()` (marked `@internal` by
+ *   `ATTR_PERSISTENT`, a mysqli `p:` host): a persistent connection would hand back the host's own session.
+ * - A primary / replica connection becomes a plain connection to the primary (2.17.0, audit ZRI-L4): the row is read
+ *   where it is written, never on a lagging replica. The parameters come from DBAL's `Connection::getParams()` (marked `@internal` by
  *   DBAL, public in 3.8 and 4; pinned by a test).
  * - Always in auto-commit mode ({@see Connection::setAutoCommit()} on the connection itself), also when the host's
  *   Configuration turns auto-commit off; the shared Configuration is untouched.
@@ -85,19 +88,18 @@ final class IsolatedConnection
         if (isset($params['pdo']) || ($params['memory'] ?? false) === true || in_array($params['path'] ?? null, [':memory:', ''], true)) {
             return null;
         }
-        $params = self::withoutPersistence($params);
         if (is_array($params['primary'] ?? null)) {
-            $params['primary'] = self::withoutPersistence($params['primary']);
-        }
-        if (is_array($params['replica'] ?? null)) {
-            foreach ($params['replica'] as $name => $replica) {
-                if (is_array($replica)) {
-                    $params['replica'][$name] = self::withoutPersistence($replica);
-                }
+            // Audit ZRI-L4: a plain connection to the primary, never a replica (a read there could miss a transition
+            // under lag): the primary's parameters over the shared ones, without the replicas and the wrapper class.
+            $primary = $params['primary'];
+            unset($params['primary'], $params['replica'], $params['keepReplica']);
+            if (is_string($params['wrapperClass'] ?? null) && is_a($params['wrapperClass'], PrimaryReadReplicaConnection::class, true)) {
+                unset($params['wrapperClass']);
             }
+            $params = $primary + $params;
         }
 
-        return $params;
+        return self::withoutPersistence($params);
     }
 
     /**

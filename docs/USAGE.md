@@ -1511,6 +1511,12 @@ remote image is in `data-mail-kit-remote-src` (counted in `$remoteImagesBlocked`
 proxy when the reader asks to show images, so your CSP keeps `img-src 'self'`. `cid:` images reference inline
 `AttachmentRef`s (`$contentId`). Treat every field as untrusted input.
 
+**Unavailable attachments (2.17.0).** When Graph answers an attachment read with HTTP 400, 404 or 410, the reference
+arrives with `$unavailable` set (`AttachmentUnavailableReason`: `refused`, `not_found`, `gone`), `isUnavailable()` true
+and `isDownloadable()` false; the message is delivered and MailKit never reads that attachment again. Store the reason
+and show it (`mailbox.attachment.unavailable`, domain `NowoMailKitBundle`). `MailboxAttachmentUnavailableEvent` is
+dispatched once per attachment of a message the sink stored, with a stable `fingerprint` for your reports.
+
 Attachments are read on demand:
 
 ```php
@@ -1711,7 +1717,13 @@ framework:
 Make the webhook path public and stateless in the firewall and keep it out of your HTTP log. Schedule
 `nowo:mail-kit:mailbox:sweep` every 5 minutes (a lost notification costs at most one interval) and
 `nowo:mail-kit:mailbox:subscriptions` hourly and `nowo:mail-kit:mailbox:purge` daily (send rows after
-`send.retention`). `nowo:mail-kit:mailbox:status <id>` prints the status without personal data. Without `graph.webhook.notification_url` MailKit creates no subscriptions and the sweep is the only reader.
+`send.retention`). `nowo:mail-kit:mailbox:status <id>` prints the status without personal data.
+
+**Legal hold (2.17.0).** Alias `Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface` to a service of yours
+and the purge keeps the send rows, writers, tracked links and leftover drafts of the mailboxes it returns. It is asked
+once per batch (never per row) inside the purge's transaction, after the batch's rows are locked, so two overlapping
+runs never delete a kept row; a hook that throws keeps the batch (one warning, ids only). The run prints and logs how
+many rows it kept (`kept`); nothing is remembered between runs, so a lift releases the rows on the next run. Without `graph.webhook.notification_url` MailKit creates no subscriptions and the sweep is the only reader.
 
 ### Concurrency and worker mode
 

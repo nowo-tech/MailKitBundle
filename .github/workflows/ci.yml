@@ -146,6 +146,7 @@ jobs:
       matrix:
         db:
           - { name: 'MySQL 8.4', image: 'mysql:8.4', port: 3306, scheme: mysql, user: root, query: 'serverVersion=8.4&charset=utf8mb4', health: 'mysqladmin ping -h 127.0.0.1 -uroot -pci-throwaway' }
+          - { name: 'MySQL 9.7', image: 'mysql:9.7', port: 3306, scheme: mysql, user: root, query: 'serverVersion=9.7&charset=utf8mb4', health: 'mysqladmin ping -h 127.0.0.1 -uroot -pci-throwaway' }
           - { name: 'MariaDB 11', image: 'mariadb:11.4', port: 3306, scheme: mysql, user: root, query: 'serverVersion=11.4.0-MariaDB&charset=utf8mb4', health: 'healthcheck.sh --connect' }
           - { name: 'PostgreSQL 17', image: 'postgres:17', port: 5432, scheme: postgresql, user: postgres, query: 'serverVersion=17&charset=utf8', health: 'pg_isready -U postgres' }
           - { name: 'PostgreSQL 16', image: 'postgres:16', port: 5432, scheme: postgresql, user: postgres, query: 'serverVersion=16&charset=utf8', health: 'pg_isready -U postgres' }

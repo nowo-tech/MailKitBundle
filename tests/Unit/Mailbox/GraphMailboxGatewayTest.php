@@ -21,6 +21,7 @@ use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentKind;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
+use Nowo\MailKitBundle\Mailbox\Value\AttachmentUnavailableReason;
 use Nowo\MailKitBundle\Mailbox\Value\BoundReason;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
@@ -464,6 +465,70 @@ final class GraphMailboxGatewayTest extends TestCase
         self::assertNull($refs[4]->contentId);
         self::assertCount(GraphMailboxGateway::MAX_INLINE_LOOKUPS, $this->graph->matching('$select=id,contentId,isInline'));
         self::assertSame([], $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false])));
+    }
+
+    public function testPermanentInlineLookupErrorsMarkTheAttachmentUnavailable(): void
+    {
+        $this->graph->attachments['m1'] = [
+            ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a400', 'name' => 'a.png', 'isInline' => true],
+            ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a404', 'name' => 'b.png', 'isInline' => true],
+            ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a410', 'name' => 'c.png', 'isInline' => true],
+            ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'ok', 'name' => 'd.png', 'isInline' => true, 'contentId' => '<d@x.example>'],
+        ];
+        $this->graph->messages['m1'] = MailboxGraphFake::message('m1', ['hasAttachments' => true]);
+        $this->graph->override       = static function (string $method, string $path): ?MockResponse {
+            foreach ([400, 404, 410] as $status) {
+                if (str_contains($path, '/attachments/a' . $status . '?')) {
+                    return MailboxGraphFake::json(['error' => ['code' => 'ErrorInvalidRequest', 'message' => 'secret payload']], $status);
+                }
+            }
+
+            return null;
+        };
+        $refs = $this->gateway->attachments($this->session(), $this->fetch('m1'));
+
+        self::assertSame([AttachmentUnavailableReason::Refused, AttachmentUnavailableReason::NotFound, AttachmentUnavailableReason::Gone, null], array_map(static fn (AttachmentRef $r): ?AttachmentUnavailableReason => $r->unavailable, $refs));
+        self::assertSame([true, true, true, false], array_map(static fn (AttachmentRef $r): bool => $r->isUnavailable(), $refs));
+        self::assertSame([false, false, false, true], array_map(static fn (AttachmentRef $r): bool => $r->isDownloadable(), $refs));
+        self::assertSame([null, null, null, 'd@x.example'], array_map(static fn (AttachmentRef $r): ?string => $r->contentId, $refs));
+    }
+
+    public function testThrottledAndServerErrorsOnTheInlineLookupStayTransient(): void
+    {
+        $this->graph->attachments['m1'] = [['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a1', 'name' => 'a.png', 'isInline' => true]];
+        $this->graph->messages['m1']    = MailboxGraphFake::message('m1', ['hasAttachments' => true]);
+        foreach ([429, 503] as $status) {
+            $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], $status) : null;
+            $this->expectFailure(MailboxProviderFailure::TRANSIENT, fn (): array => $this->gateway->attachments($this->session(), $this->fetch('m1')));
+        }
+        // Another refusal (403) still ends the read.
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], 403) : null;
+        $this->expectFailure(MailboxProviderFailure::REFUSED, fn (): array => $this->gateway->attachments($this->session(), $this->fetch('m1')));
+    }
+
+    public function testOpenReportsAPermanentAttachmentError(): void
+    {
+        $this->graph->attachments['m1'] = [['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a1', 'name' => 'a.pdf', '_bytes' => 'x']];
+        foreach ([400 => AttachmentUnavailableReason::Refused, 404 => AttachmentUnavailableReason::NotFound, 410 => AttachmentUnavailableReason::Gone] as $status => $reason) {
+            $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1') ? MailboxGraphFake::json(['error' => ['code' => 'x']], $status) : null;
+
+            try {
+                $this->gateway->open($this->session(), new ProviderMessageId('m1'), new ProviderAttachmentId('a1'), 1000);
+                self::fail('Expected a provider failure.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertSame($reason, $failure->attachmentUnavailable());
+                self::assertFalse($failure->isRetryable());
+            }
+        }
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1') ? MailboxGraphFake::json(['error' => ['code' => 'x']], 503) : null;
+
+        try {
+            $this->gateway->open($this->session(), new ProviderMessageId('m1'), new ProviderAttachmentId('a1'), 1000);
+            self::fail('Expected a provider failure.');
+        } catch (MailboxProviderFailure $failure) {
+            self::assertNull($failure->attachmentUnavailable());
+            self::assertTrue($failure->isRetryable());
+        }
     }
 
     public function testOpenStreamsAFileAttachment(): void

@@ -38,6 +38,7 @@ use Nowo\MailKitBundle\Mailbox\Html\MailHtmlSanitizer;
 use Nowo\MailKitBundle\Mailbox\Html\RemoteImages;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentKind;
 use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
+use Nowo\MailKitBundle\Mailbox\Value\AttachmentUnavailableReason;
 use Nowo\MailKitBundle\Mailbox\Value\BoundReason;
 use Nowo\MailKitBundle\Mailbox\Value\FetchedAttachment;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
@@ -506,13 +507,24 @@ final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListin
             if ($kind === null) {
                 continue;
             }
-            $inline    = is_bool($item['isInline'] ?? null) && $item['isInline'];
-            $contentId = null;
+            $inline      = is_bool($item['isInline'] ?? null) && $item['isInline'];
+            $contentId   = null;
+            $unavailable = null;
             if ($inline && $kind === AttachmentKind::File && $lookups < self::MAX_INLINE_LOOKUPS) {
                 ++$lookups;
-                $meta      = $this->call($session, 'GET', $path . '/' . rawurlencode($item['id']) . '?$select=id,contentId,isInline', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'get_attachment', self::MAX_SMALL_BYTES);
-                $cid       = is_string($meta['contentId'] ?? null) ? trim($meta['contentId'], '<> ') : '';
-                $contentId = preg_match(GraphAttachment::CONTENT_ID_PATTERN, $cid) === 1 ? $cid : null;
+
+                try {
+                    $meta      = $this->call($session, 'GET', $path . '/' . rawurlencode($item['id']) . '?$select=id,contentId,isInline', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'get_attachment', self::MAX_SMALL_BYTES);
+                    $cid       = is_string($meta['contentId'] ?? null) ? trim($meta['contentId'], '<> ') : '';
+                    $contentId = preg_match(GraphAttachment::CONTENT_ID_PATTERN, $cid) === 1 ? $cid : null;
+                } catch (MailboxProviderFailure $failure) {
+                    // 2.17.0 (Beacon 2026-12-28): a permanent answer (400, 404, 410) marks the attachment unavailable,
+                    // so the message is delivered and never read again; 429 and 5xx stay transient (retried, backoff).
+                    $unavailable = AttachmentUnavailableReason::fromFailure($failure);
+                    if (!$unavailable instanceof AttachmentUnavailableReason) {
+                        throw $failure;
+                    }
+                }
             }
             $refs[] = new AttachmentRef(
                 new ProviderAttachmentId($item['id']),
@@ -522,6 +534,7 @@ final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListin
                 is_numeric($item['size'] ?? null) && (int) $item['size'] > 0 ? (int) $item['size'] : 0,
                 $inline,
                 $contentId,
+                $unavailable,
             );
         }
 

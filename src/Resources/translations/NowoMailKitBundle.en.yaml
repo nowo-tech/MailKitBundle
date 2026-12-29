@@ -134,3 +134,6 @@ mailbox:
         graph: 'Microsoft 365 / Outlook'
         gmail: 'Gmail (send only)'
         gmail_send_only_notice: 'Gmail mailboxes only send e-mail from your address. There is no inbox: received mail is not shown here and nothing is synced.'
+    attachment:
+        unavailable: 'Attachment unavailable'
+        unavailable_help: 'The mail provider can no longer provide this attachment.'

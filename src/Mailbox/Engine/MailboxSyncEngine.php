@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\Mailbox\Engine;
 
 use DateTimeImmutable;
 use InvalidArgumentException;
+use Nowo\MailKitBundle\Mailbox\Event\MailboxAttachmentUnavailableEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxFolderSyncFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxResyncedEvent;
@@ -23,6 +24,8 @@ use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageIndexInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageSinkInterface;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxTokenProviderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSyncInterface;
+use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
+use Nowo\MailKitBundle\Mailbox\Value\AttachmentUnavailableReason;
 use Nowo\MailKitBundle\Mailbox\Value\DisconnectResult;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\FolderSyncState;
@@ -37,6 +40,7 @@ use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
 use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Mailbox\Value\RemovalReason;
+use Nowo\MailKitBundle\Mailbox\Value\StoreOutcome;
 use Nowo\MailKitBundle\Tracking\EmailTracker;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
@@ -429,6 +433,9 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         }
         $outcome = $this->sink->store($synced);
         $this->logger?->info('Mailbox message delivered to the sink.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'outcome' => $outcome->value, 'origin' => $origin->value, 'attachments' => count($synced->attachments)]);
+        if ($outcome === StoreOutcome::Stored) {
+            $this->reportUnavailable($mailbox, $folder, $message, $synced->attachments);
+        }
         if ($gateway instanceof AcknowledgingMailboxGatewayInterface && $origin !== MessageOrigin::SentCopy) {
             // 2.12.0 (IMAP): only now that the host answered for it (stored or duplicate) is the message flagged and
             // moved; a failure is retried and the redelivery is a duplicate for the sink.
@@ -442,6 +449,24 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         }
 
         return true;
+    }
+
+    /**
+     * 2.17.0: reports each attachment the provider answered with a permanent error, once (only for a message the sink
+     * has just stored): one warning with ids and a stable fingerprint only, and {@see MailboxAttachmentUnavailableEvent}.
+     *
+     * @param list<AttachmentRef> $attachments
+     */
+    private function reportUnavailable(MailboxId $mailbox, FolderRef $folder, ProviderMessageId $message, array $attachments): void
+    {
+        foreach ($attachments as $attachment) {
+            if (!$attachment->unavailable instanceof AttachmentUnavailableReason) {
+                continue;
+            }
+            $event = new MailboxAttachmentUnavailableEvent($mailbox, $folder, $message, $attachment->id, $attachment->unavailable);
+            $this->logger?->warning('Mailbox attachment unavailable at the provider; listed without its content and never read again.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'reason' => $attachment->unavailable->value, 'fingerprint' => $event->fingerprint]);
+            $this->events?->dispatch($event);
+        }
     }
 
     /**

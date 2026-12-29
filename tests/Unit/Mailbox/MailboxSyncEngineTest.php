@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\Tests\Unit\Mailbox;
 
 use InvalidArgumentException;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncOptions;
+use Nowo\MailKitBundle\Mailbox\Event\MailboxAttachmentUnavailableEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxFolderSyncFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxResyncedEvent;
@@ -14,6 +15,7 @@ use Nowo\MailKitBundle\Mailbox\Exception\MailboxTokenUnavailable;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\FetchMailboxMessage;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\RenewMailboxSubscriptions;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
+use Nowo\MailKitBundle\Mailbox\Value\AttachmentUnavailableReason;
 use Nowo\MailKitBundle\Mailbox\Value\ExclusionDecision;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\FolderSyncState;
@@ -24,6 +26,7 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxSettings;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MessageEnvelope;
 use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
+use Nowo\MailKitBundle\Mailbox\Value\ProviderAttachmentId;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderCall;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Mailbox\Value\StoreOutcome;
@@ -33,8 +36,10 @@ use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
+use function array_filter;
 use function array_keys;
 use function array_map;
+use function array_values;
 use function count;
 use function str_contains;
 
@@ -348,6 +353,38 @@ final class MailboxSyncEngineTest extends TestCase
         unset($this->ports->mailboxes['mbx-ana']);
         $this->engine->fetchMessage($this->ana, 'inbox', new ProviderMessageId('m1'), MessageOrigin::Sync);
         self::assertSame(MailboxStatus::Unknown, $this->engine->status($this->ana)->status);
+    }
+
+    public function testAPermanentAttachmentErrorIsStoredUnavailableAndReportedOnce(): void
+    {
+        // Beacon 2026-12-28: Graph answered 400 to an inline attachment read on every run; the message never reached the
+        // sink and the sweep and the handler fetched it again and again.
+        $this->engine->start($this->ana);
+        $this->drain();
+        $this->graph->messages['m1']    = MailboxGraphFake::message('m1', ['hasAttachments' => true]);
+        $this->graph->attachments['m1'] = [['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'att-1', 'name' => 'x.png', 'isInline' => true]];
+        $this->graph->override          = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-1?') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorInvalidRequest']], 400) : null;
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+        self::assertSame([], $this->drain(), 'acknowledged: nothing is retried');
+
+        $stored = $this->ports->stored["mbx-ana\nm1"] ?? null;
+        self::assertNotNull($stored);
+        self::assertSame(AttachmentUnavailableReason::Refused, $stored->attachments[0]->unavailable);
+        self::assertTrue($stored->attachments[0]->isUnavailable());
+        $events = $this->events->of(MailboxAttachmentUnavailableEvent::class);
+        self::assertCount(1, $events);
+        self::assertSame(['mbx-ana', 'inbox', 'm1', 'att-1', AttachmentUnavailableReason::Refused], [$events[0]->mailbox->value, $events[0]->folder->key, $events[0]->message->value, $events[0]->attachment->value, $events[0]->reason]);
+        self::assertSame(MailboxAttachmentUnavailableEvent::fingerprintOf($this->ana, new ProviderMessageId('m1'), new ProviderAttachmentId('att-1')), $events[0]->fingerprint);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{32}\z/', $events[0]->fingerprint);
+        self::assertNotSame($events[0]->fingerprint, MailboxAttachmentUnavailableEvent::fingerprintOf($this->ana, new ProviderMessageId('m1'), new ProviderAttachmentId('att-2')));
+        $warnings = array_values(array_filter($this->log->records, static fn (array $r): bool => str_contains($r['message'], 'attachment unavailable at the provider')));
+        self::assertCount(1, $warnings);
+        self::assertSame(['bundle' => 'NowoMailKitBundle', 'mailbox' => 'mbx-ana', 'reason' => 'refused', 'fingerprint' => $events[0]->fingerprint], $warnings[0]['context']);
+
+        // A redelivery is a duplicate for the sink: no second report.
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+        $this->drain();
+        self::assertCount(1, $this->events->of(MailboxAttachmentUnavailableEvent::class));
     }
 
     public function testGrantFailuresDuringFetchAndRenewPause(): void

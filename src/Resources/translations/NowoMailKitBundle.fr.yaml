@@ -134,3 +134,6 @@ mailbox:
         graph: 'Microsoft 365 / Outlook'
         gmail: 'Gmail (envoi uniquement)'
         gmail_send_only_notice: 'Les boîtes Gmail envoient seulement des e-mails depuis votre adresse. Il n’y a pas de boîte de réception : le courrier reçu n’apparaît pas ici et rien n’est synchronisé.'
+    attachment:
+        unavailable: 'Pièce jointe indisponible'
+        unavailable_help: 'Le fournisseur de messagerie ne peut plus fournir cette pièce jointe.'

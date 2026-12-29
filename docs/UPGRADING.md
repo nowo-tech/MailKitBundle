@@ -160,8 +160,10 @@ services:
 
 `heldMailboxes(array $mailboxIds): array` receives the mailbox ids of one batch (at most 500) and returns those to keep.
 It is called inside the purge's transaction, after the batch's rows are locked: keep it read only and fast, and do not
-start or commit a transaction on the mailbox connection in it. If it throws, the batch is kept and one warning is
-logged. The command prints one more line, `<n> row(s) kept.`, and logs `Mailbox purge finished.` with the counts; read
+start or commit a transaction on the mailbox connection in it. If it throws, or a query of its own fails, the batch is
+kept and one warning is logged. For the leftover drafts (`--drafts`) it is called for the batch, and again for each draft
+right before it is deleted at the provider, outside a transaction. Return the ids as received (integers are accepted; any
+other type keeps the batch). It covers only this command: disconnecting a mailbox still deletes its rows. The command prints one more line, `<n> row(s) kept.`, and logs `Mailbox purge finished.` with the counts; read
 `kept` from there to write your own audit trail. Scripts that parse the command's output: expect the new last line.
 
 ## To 2.16.0

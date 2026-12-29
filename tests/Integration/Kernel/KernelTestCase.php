@@ -17,6 +17,7 @@ use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\HttpKernel\Bundle\BundleInterface;
 use Symfony\Component\Mailer\MailerInterface;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 
@@ -49,8 +50,10 @@ abstract class KernelTestCase extends TestCase
      * @param list<string> $without bundles / features to leave out
      * @param Closure(RoutingConfigurator): void|null $routes routes (default: both bundle loaders)
      * @param Closure(ContainerConfigurator): void|null $extra extra container configuration
+     * @param list<BundleInterface> $before bundles registered before the bundle
+     * @param list<BundleInterface> $after bundles registered after the bundle
      */
-    protected function bootKernel(array $config = [], array $settingsConfig = [], array $without = [], ?Closure $routes = null, bool $debug = false, ?Closure $extra = null): MailKitTestKernel
+    protected function bootKernel(array $config = [], array $settingsConfig = [], array $without = [], ?Closure $routes = null, bool $debug = false, ?Closure $extra = null, array $before = [], array $after = []): MailKitTestKernel
     {
         $config += ['dsn' => ['allowed_schemes' => ['memory', 'smtp', 'smtps'], 'allowed_hosts' => ['fail', 'leak'], 'resolve_dns' => false]];
         $id     = (string) preg_replace('/\W+/', '_', static::class . '_' . $this->name() . '_' . count($this->kernels));
@@ -75,6 +78,8 @@ abstract class KernelTestCase extends TestCase
             },
             $without,
             $debug,
+            $before,
+            $after,
         );
         $this->kernels[] = $kernel;
         $kernel->boot();

@@ -1717,13 +1717,24 @@ framework:
 Make the webhook path public and stateless in the firewall and keep it out of your HTTP log. Schedule
 `nowo:mail-kit:mailbox:sweep` every 5 minutes (a lost notification costs at most one interval) and
 `nowo:mail-kit:mailbox:subscriptions` hourly and `nowo:mail-kit:mailbox:purge` daily (send rows after
-`send.retention`). `nowo:mail-kit:mailbox:status <id>` prints the status without personal data.
+`send.retention`). `nowo:mail-kit:mailbox:status <id>` prints the status without personal data. Without
+`graph.webhook.notification_url` MailKit creates no subscriptions and the sweep is the only reader.
 
 **Legal hold (2.17.0).** Alias `Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface` to a service of yours
 and the purge keeps the send rows, writers, tracked links and leftover drafts of the mailboxes it returns. It is asked
 once per batch (never per row) inside the purge's transaction, after the batch's rows are locked, so two overlapping
-runs never delete a kept row; a hook that throws keeps the batch (one warning, ids only). The run prints and logs how
-many rows it kept (`kept`); nothing is remembered between runs, so a lift releases the rows on the next run. Without `graph.webhook.notification_url` MailKit creates no subscriptions and the sweep is the only reader.
+runs never delete a kept row; a hook that throws keeps the batch (one warning, ids only). With `--drafts` the drafts are
+deleted at the provider, which cannot be part of a transaction: the hook is asked for each batch and again for each draft
+right before it is deleted. The run prints and logs how many rows it kept (`kept`); nothing is remembered between runs,
+so a lift releases the rows on the next run.
+
+- Return the ids as you received them. They are compared exactly (another case is another mailbox); an integer is read as
+  its string; ids that were not asked for are ignored; any other type keeps the whole batch, with a warning.
+- The hook runs in a savepoint: if a query of yours fails on the mailbox connection, the batch is kept and the run goes on,
+  on PostgreSQL too. If the transaction itself is lost (a deadlock in your query on MySQL or MariaDB), the command fails,
+  nothing of that batch is deleted and the next run continues.
+- **The hold covers only `nowo:mail-kit:mailbox:purge`.** Disconnecting a mailbox (`disconnect()`, or a
+  directory that answers `null` for it) and the erasure of a person's data still delete rows: check your holds first.
 
 ### Concurrency and worker mode
 

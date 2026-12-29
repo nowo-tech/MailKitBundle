@@ -61,12 +61,17 @@ All notable changes to this project are documented here. The format follows
   `Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface::heldMailboxes(list<string> $mailboxIds): list<string>`
   (default `Mailbox\Port\NoMailboxPurgeHold`, keeps nothing; alias the interface to your service).
   `nowo:mail-kit:mailbox:purge` asks it once per batch, never per row, inside the unit of work that deletes the batch,
-  after the batch's rows are locked (`SELECT … FOR UPDATE` by key on MySQL, MariaDB and PostgreSQL). The send rows,
+  after the batch's rows are locked (`SELECT … FOR UPDATE` by key on MySQL, MariaDB and PostgreSQL). The leftover drafts
+  (`--drafts`) are deleted at the provider, outside a transaction: it is asked for each batch, and again for each draft
+  right before it is deleted; the batches skip the kept mailboxes, so their drafts do not block the others. The send rows,
   writers, tracked links and leftover drafts (`--drafts`) of a kept mailbox stay as they are, and the next run asks
   again. A hook that throws keeps the whole batch, logs one warning (`Mailbox purge hold hook failed; the batch is
   kept.`, mailbox ids and the exception class only) and the run goes on. Each run prints `<n> row(s) kept.` and logs
   `Mailbox purge finished.` with `deleted`, `kept` and `kept_by_kind` (`sends`, `writers`, `links`, `drafts`; each row
-  counted once). No answer is kept between runs (worker mode); nothing user-facing names a hold.
+  counted once). No answer is kept between runs (worker mode); nothing user-facing names a hold. Integer ids are read as
+  their string; an id of any other type keeps the batch, with a warning. A mailbox kept while its writers are dealt with
+  keeps its sends in the same run. The hook runs in a savepoint, so a failed query of its own does not end the run
+  (PostgreSQL). The hold covers this command only, not disconnecting a mailbox.
 - `Mailbox\Infrastructure\Store\MailboxPurgeRun` (one run's hook and counters); `MailboxStore::purgeSends()`,
   `purgeTrackedLinks()`, `purgeWriters()` and `MailboxSender::purgeOrphanDrafts()` take an optional run.
 - **Unavailable attachments (Beacon prod 2026-12-28).** `Mailbox\Value\AttachmentUnavailableReason` (`refused` for
@@ -78,6 +83,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **Credential health can be on in several bundles at once.** The container did not compile when another bundle's
+  extension also registered `CredentialHealthReporterInterface` or `ConnectionHealthReporterInterface` for
+  autoconfiguration (`merge() does not support merging autoconfiguration for the same class/interface`). MailKit now
+  registers both in a compiler pass, and adds each tag only when it is missing.
 - **A permanent Graph attachment error no longer retries forever.** A Graph `get_attachment` answering HTTP 400, 404 or
   410 (the inline Content-ID lookup of the sync) failed the whole message, so it never reached the sink and the sweep
   and `MailboxMessageHandler` fetched it again on every run. The attachment is now listed with `unavailable` set (no

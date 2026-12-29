@@ -5,8 +5,12 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Tests\Unit\DependencyInjection\Compiler;
 
 use LogicException;
+use Nowo\CredentialHealthContract\ConnectionHealthReporterInterface;
+use Nowo\CredentialHealthContract\CredentialHealthReporterInterface;
 use Nowo\MailKitBundle\Controller\MailKitController;
+use Nowo\MailKitBundle\CredentialHealth\MailboxConnectionHealthReporter;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\CsrfProtectionPass;
+use Nowo\MailKitBundle\DependencyInjection\Compiler\HealthReporterAutoconfigurationPass;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\MailerIntegrationPass;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\SenderPortPass;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\TwigPathsPass;
@@ -46,6 +50,20 @@ final class CompilerPassesTest extends TestCase
         $container->setParameter(UnauthenticatedAccessPass::PARAMETER, true);
         (new UnauthenticatedAccessPass())->process($container);
         $this->addToAssertionCount(1);
+    }
+
+    public function testHealthReportersAreTaggedOnceAndOnlyWhileTheBundleReports(): void
+    {
+        $container = new ContainerBuilder();
+        (new HealthReporterAutoconfigurationPass())->process($container);
+        self::assertSame([], $container->getAutoconfiguredInstanceof(), 'health off: nothing is registered');
+
+        $container->setDefinition(MailboxConnectionHealthReporter::class, new Definition(MailboxConnectionHealthReporter::class));
+        (new HealthReporterAutoconfigurationPass())->process($container);
+        (new HealthReporterAutoconfigurationPass())->process($container);
+        $registered = $container->getAutoconfiguredInstanceof();
+        self::assertSame([[]], $registered[CredentialHealthReporterInterface::class]->getTag(CredentialHealthReporterInterface::TAG));
+        self::assertSame([[]], $registered[ConnectionHealthReporterInterface::class]->getTag(ConnectionHealthReporterInterface::CONNECTION_TAG));
     }
 
     public function testBundleRegistersPassesAndExtension(): void

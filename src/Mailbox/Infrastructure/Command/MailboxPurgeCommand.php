@@ -40,7 +40,8 @@ use function sprintf;
  *
  * 2.17.0 (LH-PURGE-HOOKS): the host's {@see MailboxPurgeHoldInterface} is asked once per batch for the batch's mailboxes,
  * inside the unit of work that deletes; the send rows, writers, tracked links and drafts of a kept mailbox stay as they
- * are. A hook that throws keeps the whole batch (one warning, ids only). The run prints and logs how many rows it kept
+ * are. The drafts are deleted at the provider, outside a transaction, so the hook is asked again before each one. A hook
+ * that throws keeps the whole batch (one warning, ids only). The run prints and logs how many rows it kept
  * (`kept`); the next run asks again.
  */
 #[AsCommand(name: self::NAME, description: 'Delete settled delegated-mailbox send rows older than the retention.')]

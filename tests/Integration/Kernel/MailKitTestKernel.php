@@ -17,6 +17,7 @@ use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Bundle\SecurityBundle\SecurityBundle;
 use Symfony\Bundle\TwigBundle\TwigBundle;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\HttpKernel\Bundle\BundleInterface;
 use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 use Twig\Extra\TwigExtraBundle\TwigExtraBundle;
@@ -43,6 +44,8 @@ final class MailKitTestKernel extends Kernel
      * @param list<string> $without bundles / features to leave out (security, instance_settings, mailer, messenger,
      *                              doctrine: DoctrineBundle and DoctrineEncrypt; orm: DoctrineBundle with the DBAL only,
      *                              no DoctrineEncrypt — the 2.0 host without the suggested packages)
+     * @param list<BundleInterface> $before bundles registered before the bundle
+     * @param list<BundleInterface> $after bundles registered after the bundle
      */
     public function __construct(
         private readonly string $id,
@@ -50,6 +53,8 @@ final class MailKitTestKernel extends Kernel
         private readonly Closure $routes,
         private readonly array $without = [],
         bool $debug = false,
+        private readonly array $before = [],
+        private readonly array $after = [],
     ) {
         parent::__construct('test', $debug);
     }
@@ -73,7 +78,9 @@ final class MailKitTestKernel extends Kernel
         if (!in_array('instance_settings', $this->without, true)) {
             yield new NowoInstanceSettingsBundle();
         }
+        yield from $this->before;
         yield new NowoMailKitBundle();
+        yield from $this->after;
     }
 
     public function getProjectDir(): string

@@ -10,8 +10,6 @@ use LogicException;
 use Nowo\AuthKitBundle\Mailer\OutboundMailReadyCheckerInterface;
 use Nowo\Brand\Contract\BrandAssetReaderInterface;
 use Nowo\Brand\Contract\BrandProviderInterface;
-use Nowo\CredentialHealthContract\ConnectionHealthReporterInterface;
-use Nowo\CredentialHealthContract\CredentialHealthReporterInterface;
 use Nowo\CredentialHealthContract\CredentialSource;
 use Nowo\FormKitBundle\Form\CsrfOnlyFormFactory;
 use Nowo\InstanceSettingsBundle\Event\SettingsChangedEvent;
@@ -525,9 +523,9 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
     /**
      * 2.16.0 (nowo-tech/credential-health-contract, Q-CH-10): with `health.enabled` (default), the Graph profiles'
      * client secret reporter (when `graph.enabled`; tag `nowo.credential_health_reporter`) and the delegated mailbox
-     * counts (when `mailboxes.enabled`; tag `nowo.connection_health_reporter`), both by autoconfiguration. With
-     * DoctrineBundle the token provider records each token request's outcome ({@see GraphCredentialHealthRecorder},
-     * also the dispatcher of CredentialRevokedEvent) in the outcome table, created by `doctrine:migrations:diff` (the
+     * counts (when `mailboxes.enabled`; tag `nowo.connection_health_reporter`), both by autoconfiguration
+     * ({@see Compiler\HealthReporterAutoconfigurationPass}). With DoctrineBundle the token provider
+     * records each token request's outcome ({@see GraphCredentialHealthRecorder}, also the dispatcher of CredentialRevokedEvent) in the outcome table, created by `doctrine:migrations:diff` (the
      * ORM schema listener) or `nowo:mail-kit:health:schema`. Otherwise nothing is registered.
      *
      * @param array{enabled: bool, connection: string|null, graph_profiles: list<string>|null, graph_source: string|null, manage_route: string|null, manage_route_parameters: array<string, int|string>, manage_route_parameter: string|null} $health
@@ -543,8 +541,6 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         }
         $logger = new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE);
         $clock  = new Reference('clock', ContainerInterface::NULL_ON_INVALID_REFERENCE);
-        $container->registerForAutoconfiguration(CredentialHealthReporterInterface::class)->addTag(CredentialHealthReporterInterface::TAG);
-        $container->registerForAutoconfiguration(ConnectionHealthReporterInterface::class)->addTag(ConnectionHealthReporterInterface::CONNECTION_TAG);
 
         if ($graph['enabled']) {
             $store = null;

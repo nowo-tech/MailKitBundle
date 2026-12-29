@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\Tests\Integration\CredentialHealth;
 
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\SchemaTool;
+use Nowo\CredentialHealthContract\CredentialHealthReport;
 use Nowo\CredentialHealthContract\CredentialSource;
 use Nowo\CredentialHealthContract\CredentialStatus;
 use Nowo\MailKitBundle\CredentialHealth\CredentialHealthSchemaCommand;
@@ -22,15 +23,18 @@ use Nowo\MailKitBundle\Tests\Integration\Kernel\KernelTestCase;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\MailKitTestKernel;
 use Nowo\MailKitBundle\Tests\Support\GraphApiMock;
 use Nowo\MailKitBundle\Tests\Support\Health\HealthCollector;
+use Nowo\MailKitBundle\Tests\Support\Health\HealthFixtureBundle;
 use Nowo\MailKitBundle\Tests\Support\HostGraphMailboxProvider;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RequestTenantSenderProvider;
 use Nowo\MailKitBundle\Tests\Support\StaticDsnProvider;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpClient\MockHttpClient;
 
+use function array_map;
 use function file_exists;
 use function gc_collect_cycles;
 use function memory_get_usage;
@@ -181,6 +185,51 @@ final class CredentialHealthKernelTest extends KernelTestCase
         self::assertSame('google', $counts[0]->provider);
         self::assertSame(1, $counts[0]->count(CredentialStatus::Ok));
         self::assertFalse($this->container($kernel)->has(CredentialHealthSchemaCommand::class));
+    }
+
+    /**
+     * @return iterable<string, array{bool, bool}>
+     */
+    public static function otherBundles(): iterable
+    {
+        yield 'registers in its extension, before MailKit' => [false, true];
+        yield 'registers in its extension, after MailKit' => [false, false];
+        yield 'registers in a compiler pass, before MailKit' => [true, true];
+        yield 'registers in a compiler pass, after MailKit' => [true, false];
+    }
+
+    #[DataProvider('otherBundles')]
+    public function testHealthCanBeOnInSeveralBundles(bool $inPass, bool $first): void
+    {
+        // Two extensions that register one interface for autoconfiguration do not compile (ContainerBuilder::merge()).
+        $other  = [new HealthFixtureBundle($inPass)];
+        $kernel = $this->bootKernel(
+            [
+                'mailer'    => ['dsn_provider' => StaticDsnProvider::class, 'sender_provider' => RequestTenantSenderProvider::class],
+                'log'       => ['enabled' => false],
+                'graph'     => ['enabled' => true, 'default_profile' => 'acme', 'profiles' => self::profiles(), 'http_client' => 'test.graph_http_client'],
+                'mailboxes' => ['enabled' => true, 'token_provider' => MemoryMailboxPorts::class, 'directory' => MemoryMailboxPorts::class, 'sink' => MemoryMailboxPorts::class, 'gmail' => ['enabled' => true]],
+            ],
+            without: ['orm', 'instance_settings'],
+            extra: static function (ContainerConfigurator $container): void {
+                self::services($container);
+                $services = $container->services();
+                $services->set(MemoryMailboxPorts::class)->public();
+                $services->set(StaticDsnProvider::class)->args(['memory://default']);
+                $services->set(RequestTenantSenderProvider::class)->args([service('request_stack')]);
+            },
+            before: $first ? $other : [],
+            after: $first ? [] : $other,
+        );
+        $store = $this->service($kernel, MailboxStore::class);
+        $store->execute($store->missingTablesSql());
+        $store->insertMailbox(new MailboxId('m-1'), MailboxProvider::Gmail);
+        $health = $this->service($kernel, CredentialHealthStore::class);
+        $this->connection($kernel)->executeStatement('DROP TABLE IF EXISTS ' . $health->table());
+
+        $collector = $this->service($kernel, HealthCollector::class);
+        self::assertSame(['graph.app.client_secret.acme', 'graph.app.client_secret.globex'], array_map(static fn (CredentialHealthReport $report): string => $report->key, $collector->reports()), 'the reporter is collected once');
+        self::assertCount(1, $collector->counts(), 'the reporter is collected once');
     }
 
     public function testLintContainer(): void

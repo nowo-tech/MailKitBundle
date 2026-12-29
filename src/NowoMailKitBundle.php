@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle;
 
 use Nowo\MailKitBundle\DependencyInjection\Compiler\CsrfProtectionPass;
+use Nowo\MailKitBundle\DependencyInjection\Compiler\HealthReporterAutoconfigurationPass;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\MailboxHttpRetryPass;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\MailboxSendTransactionPass;
 use Nowo\MailKitBundle\DependencyInjection\Compiler\MailboxUrlGuardPass;
@@ -38,7 +39,7 @@ final class NowoMailKitBundle extends Bundle
     /**
      * Registers the compiler passes: Twig paths, mailer / Instance Settings integration, the sender port gate, CSRF
      * fail-closed guard, the demo-only unauthenticated access guard and the delegated mailboxes' Graph host pin (2.5.0) and the
-     * closed template placeholder registry (2.7.0).
+     * closed template placeholder registry (2.7.0), and the tags of the credential health reporters (2.17.0).
      */
     public function build(ContainerBuilder $container): void
     {
@@ -55,6 +56,7 @@ final class NowoMailKitBundle extends Bundle
         $container->addCompilerPass(new MailboxSendTransactionPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, 10);
         $container->addCompilerPass(new MailboxHttpRetryPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION);
         $container->addCompilerPass(new TemplatePlaceholderPass());
+        $container->addCompilerPass(new HealthReporterAutoconfigurationPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, HealthReporterAutoconfigurationPass::PRIORITY);
     }
 
     /**

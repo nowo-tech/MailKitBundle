@@ -110,6 +110,8 @@ No breaking change, no new option, no schema change.
   `GraphException::isRetryable()` answers true and the mailbox sync throws `MailboxProviderFailure` with `transient`
   instead of `refused` or `too_large`. A mailbox send that failed that way ends `released` or stays `sending` (reconciled
   later), not `failed`.
+- A send from a **shared mailbox** (`GraphMailSender`) that gets a 408 or 425 can now end with the non-retryable reason
+  `ambiguous`, as it already did for a 5xx: check the *Sent* folder before you send it again.
 - Messages in the Messenger failure transport because of such an answer can be retried
   (`php bin/console messenger:failed:retry`).
 - Messages already delivered without their body or a file because of such an oversize answer are not repaired by a retry.

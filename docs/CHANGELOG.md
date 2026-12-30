@@ -91,7 +91,8 @@ All notable changes to this project are documented here. The format follows
     attachments, which must still have the file. A file that left the list may have been replaced, so the call fails and
     the retry takes the new list. If the message cannot be read (mailbox gone, permission withdrawn, throttling) or the
     code names the mailbox, the call fails and is retried, as before.
-  - Unchanged: HTTP 400 and any 403 on a file still fail the message.
+  - Unchanged: HTTP 400 and any 403 on a file still fail the message, except on an inline image of a message that Graph
+    reports without attachments (see above).
 
 ### Documentation
 

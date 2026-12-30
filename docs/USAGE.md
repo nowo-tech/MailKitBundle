@@ -2191,10 +2191,16 @@ revocation is cleared only by a success whose request started after it; an expir
 until a success or a new secret.
 
 Each write runs on its **own short-lived connection** opened from the DBAL parameters, never persistent (persistence
-removed, primary / replica too), auto-commit on, checked to be another server session; it waits at most 2 seconds for a
+removed, primary / replica too), auto-commit on, checked to be another server session (by the session ids of the native
+connections, never with a statement through your DBAL connection); it waits at most 2 seconds for a
 row lock and is closed right after. A host transaction is never joined, blocked or rolled back by it. A write that
 fails is logged at warning level (exception class only) and the token request goes on. In-memory SQLite and a wrapped
-PDO cannot open a second session: nothing is recorded there (debug log).
+PDO cannot open a second session: nothing is recorded there (debug log). The same with a warning when the session is, or
+could be, yours: the ids match, or cannot be compared while a transaction is open in it (a driver that shares one session,
+as `dama/doctrine-test-bundle`); logged once per process, then at debug.
+The report reads on such a connection too, and on yours only when there can be no other session (in-memory SQLite, a wrapped PDO, a driver that shares one session).
+On PostgreSQL that connection starts with the schema of the connection parameters, the database or the role: a
+`SET search_path` of yours at run time is not followed, neither by the writes (as since 2.16.0) nor by the report.
 
 **The event.** When Entra answers expired (`AADSTS7000222`) or application disabled (`AADSTS7000112`),
 `Nowo\CredentialHealthContract\CredentialRevokedEvent` (kit `mail-kit`, the key, provider `microsoft`, kind
@@ -2219,7 +2225,7 @@ final class NotifyGraphSecretRevoked
 ```
 
 **Worker mode.** The reporters, recorder and store hold no mutable state (FrankenPHP worker mode, kernel reset
-false); every report reads the table once, every recorded request opens and closes its own connection.
+false); every report reads the table once; every report and every recorded request opens and closes its own connection.
 
 ## Stored e-mail templates (2.7.0)
 

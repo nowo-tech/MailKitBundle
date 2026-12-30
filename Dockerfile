@@ -10,7 +10,7 @@ RUN apk add --no-cache \
     libpq-dev
 
 # pdo_pgsql (2.16.0): the PostgreSQL leg of the race tests (make test-race-db).
-RUN docker-php-ext-install -j$(nproc) zip sodium pdo_mysql pdo_pgsql
+RUN docker-php-ext-install -j$(nproc) zip sodium pdo_mysql pdo_pgsql mysqli pgsql
 
 # PCOV for code coverage
 RUN apk add --no-cache $PHPIZE_DEPS \

@@ -103,6 +103,13 @@
 
 ## Unreleased
 
+No breaking change, no new option, no schema change.
+
+- Messages with an inline image that failed on the Microsoft Graph Content-ID lookup and are in the Messenger failure
+  transport can be retried after the update (`php bin/console messenger:failed:retry`).
+- In the mailbox sync, a refused Content-ID lookup (HTTP 400) no longer sets `AttachmentRef::$unavailable`: the inline
+  image arrives as an ordinary, downloadable attachment without a Content-ID. HTTP 404 and 410 still set it.
+
 ## To 2.17.1
 
 From **2.17.0**:

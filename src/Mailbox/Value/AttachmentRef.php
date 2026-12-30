@@ -11,8 +11,8 @@ use Nowo\MailKitBundle\Mailbox\Service\MailboxAttachmentReaderInterface;
  * content type (validated `type/subtype`, else `application/octet-stream`), declared size, inline flag and the
  * Content-ID an inline image is referenced by (`cid:`). Only {@see AttachmentKind::File} is downloadable.
  *
- * 2.17.0: `$unavailable` is set when the provider answered the attachment's read with a permanent error (HTTP 400, 404
- * or 410): the attachment is listed without its Content-ID, it is not downloadable and MailKit never reads it again.
+ * 2.17.0: `$unavailable` is set when the provider answered the attachment's read with a permanent error (HTTP 404 or
+ * 410 while syncing): the attachment is listed without its Content-ID, it is not downloadable and MailKit never reads it again.
  * Store the flag with the message (for example to show "attachment unavailable" in an inbox).
  */
 final readonly class AttachmentRef

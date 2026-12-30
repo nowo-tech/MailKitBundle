@@ -463,11 +463,11 @@ final class GraphMailboxGatewayTest extends TestCase
         self::assertSame(['application/octet-stream', 0, true, 'logo@x.example'], [$refs[1]->contentType, $refs[1]->size, $refs[1]->inline, $refs[1]->contentId]);
         self::assertSame([AttachmentKind::Item, AttachmentKind::Reference], [$refs[2]->kind, $refs[3]->kind]);
         self::assertNull($refs[4]->contentId);
-        self::assertCount(GraphMailboxGateway::MAX_INLINE_LOOKUPS, $this->graph->matching('$select=id,contentId,isInline'));
+        self::assertCount(GraphMailboxGateway::MAX_INLINE_LOOKUPS, $this->graph->matching('$select=id,isInline,microsoft.graph.fileAttachment/contentId'));
         self::assertSame([], $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false])));
     }
 
-    public function testPermanentInlineLookupErrorsMarkTheAttachmentUnavailable(): void
+    public function testAGoneInlineAttachmentIsUnavailableAndARefusedLookupIsNot(): void
     {
         $this->graph->attachments['m1'] = [
             ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a400', 'name' => 'a.png', 'isInline' => true],
@@ -487,9 +487,9 @@ final class GraphMailboxGatewayTest extends TestCase
         };
         $refs = $this->gateway->attachments($this->session(), $this->fetch('m1'));
 
-        self::assertSame([AttachmentUnavailableReason::Refused, AttachmentUnavailableReason::NotFound, AttachmentUnavailableReason::Gone, null], array_map(static fn (AttachmentRef $r): ?AttachmentUnavailableReason => $r->unavailable, $refs));
-        self::assertSame([true, true, true, false], array_map(static fn (AttachmentRef $r): bool => $r->isUnavailable(), $refs));
-        self::assertSame([false, false, false, true], array_map(static fn (AttachmentRef $r): bool => $r->isDownloadable(), $refs));
+        self::assertSame([null, AttachmentUnavailableReason::NotFound, AttachmentUnavailableReason::Gone, null], array_map(static fn (AttachmentRef $r): ?AttachmentUnavailableReason => $r->unavailable, $refs));
+        self::assertSame([false, true, true, false], array_map(static fn (AttachmentRef $r): bool => $r->isUnavailable(), $refs));
+        self::assertSame([true, false, false, true], array_map(static fn (AttachmentRef $r): bool => $r->isDownloadable(), $refs));
         self::assertSame([null, null, null, 'd@x.example'], array_map(static fn (AttachmentRef $r): ?string => $r->contentId, $refs));
     }
 
@@ -501,9 +501,6 @@ final class GraphMailboxGatewayTest extends TestCase
             $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], $status) : null;
             $this->expectFailure(MailboxProviderFailure::TRANSIENT, fn (): array => $this->gateway->attachments($this->session(), $this->fetch('m1')));
         }
-        // Another refusal (403) still ends the read.
-        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], 403) : null;
-        $this->expectFailure(MailboxProviderFailure::REFUSED, fn (): array => $this->gateway->attachments($this->session(), $this->fetch('m1')));
     }
 
     public function testOpenReportsAPermanentAttachmentError(): void

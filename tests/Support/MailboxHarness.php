@@ -75,6 +75,7 @@ trait MailboxHarness
         $this->gateway = new GraphMailboxGateway(
             new GraphApiClient($this->graph->client(), null, GraphApiClient::DEFAULT_UPLOAD_HOSTS, 5.0, $this->log),
             new GraphMessageNormalizer(new MailHtmlSanitizer(RemoteImages::Blocked)),
+            logger: $this->log,
         );
         $this->events = new RecordingEventDispatcher();
         $this->engine = new MailboxSyncEngine(

@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.17.2](#to-2172)
 - [To 2.17.1](#to-2171)
 - [To 2.17.0](#to-2170)
   - [Credential health table: three new columns (ZRI-L2)](#credential-health-table-three-new-columns-zri-l2)
@@ -102,6 +103,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.17.2
+
+From **2.17.1**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 No breaking change, no new option, no schema change.
 

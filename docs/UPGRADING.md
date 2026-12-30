@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.15.2](#to-2152)
 - [To 2.15.1](#to-2151)
 - [To 2.15.0](#to-2150)
 - [To 2.14.0](#to-2140)
@@ -94,6 +95,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.15.2
+
+From **2.15.1**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 No breaking change, no new option, no schema change.
 

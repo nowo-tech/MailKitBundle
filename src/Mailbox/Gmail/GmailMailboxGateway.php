@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Gmail;
 
 use Closure;
+use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Mailbox\Engine\ChangePage;
 use Nowo\MailKitBundle\Mailbox\Engine\DraftRef;
 use Nowo\MailKitBundle\Mailbox\Engine\DraftState;
@@ -87,7 +88,7 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
     /** Google error reasons of an account without Gmail (400). */
     public const MAILBOX_NOT_FOUND_REASONS = ['failedPrecondition', 'FAILED_PRECONDITION'];
 
-    /** Google error reasons of a rate or sending limit (403 / 429): nothing was sent; retry later. */
+    /** Google error reasons of a rate or sending limit (403 / 429). */
     public const RATE_LIMIT_REASONS = ['userRateLimitExceeded', 'rateLimitExceeded', 'dailyLimitExceeded', 'quotaExceeded', 'RATE_LIMIT_EXCEEDED', 'RESOURCE_EXHAUSTED'];
 
     /** Cap of a JSON answer (userinfo, send). */
@@ -244,7 +245,7 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
 
     /**
      * Grant failure (pause) or provider failure of a Google error answer (design section 13): only grant, scope,
-     * Workspace-policy and "Gmail not enabled" answers pause; rate and sending limits (403 / 429) and 5xx are transient.
+     * Workspace-policy and "Gmail not enabled" answers pause; rate and sending limits (403 / 429), 408, 425 and 5xx are transient.
      *
      * @param array<mixed> $data the decoded error answer
      */
@@ -264,10 +265,10 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
             return new MailboxGrantFailure($grant, 'Gmail ' . $operation . ' refused the mailbox grant' . $suffix);
         }
         $kind = match (true) {
-            $status === 429, $status >= 500, in_array($reason, self::RATE_LIMIT_REASONS, true) => MailboxProviderFailure::TRANSIENT,
-            $status === 404                                                                    => MailboxProviderFailure::NOT_FOUND,
-            $status === 413                                                                    => MailboxProviderFailure::TOO_LARGE,
-            default                                                                            => MailboxProviderFailure::REFUSED,
+            GraphException::isTransientStatus($status), in_array($reason, self::RATE_LIMIT_REASONS, true) => MailboxProviderFailure::TRANSIENT,
+            $status === 404                                                                               => MailboxProviderFailure::NOT_FOUND,
+            $status === 413                                                                               => MailboxProviderFailure::TOO_LARGE,
+            default                                                                                       => MailboxProviderFailure::REFUSED,
         };
 
         return new MailboxProviderFailure('Gmail ' . $operation . ' failed' . $suffix, $kind, $status, $retryAfter, $reason, $operation);

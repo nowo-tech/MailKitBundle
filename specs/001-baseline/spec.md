@@ -235,7 +235,8 @@ announced once, without changing the result of the request.
   (`AuthenticationResults`).
 - **FR-GRI-004** — `GraphInboundProcessor` hands each message once to the host port `GraphInboundHandlerInterface`
   (`InboundDecision`, `InboundAction`); profiles port with the configured default; Messenger messages and handler. A
-  file answering HTTP 404 twice, with its message readable in between, is handed over as rejected (`unavailable`).
+  file answering HTTP 404 twice, with its message readable in between and the file still listed, is handed over as rejected
+  (`unavailable`); so is a single inline image refused for good, when Graph reports the message without attachments.
 - **FR-GRI-005** — CLI `nowo:mail-kit:graph:schema`, `:subscriptions`, `:sweep`.
 - **FR-GRI-006** — `GraphInboundStore` (dedupe by internetMessageId, delta links) and its schema listener.
 

@@ -112,7 +112,14 @@ No breaking change, no new option, no schema change.
   later), not `failed`.
 - Messages in the Messenger failure transport because of such an answer can be retried
   (`php bin/console messenger:failed:retry`).
-- **Graph inbound: new rejection reason `unavailable`** for a file that is gone from the mailbox while its message is not.
+- Messages already delivered without their body or a file because of such an oversize answer are not repaired by a retry.
+- A followed folder that always answers 408 or 425 now logs a notice on each sweep. It no longer gets a `syncError` or a
+  `MailboxFolderSyncFailedEvent`.
+- **Gmail: a 429 on the send now ends `unknown`** (`MailboxSendOutcomeUnknown`), as 408 and 425 do, and the key is never sent
+  again. Before, the 429 released the key. If your code sends again after a 429, let a person check the *Sent* folder
+  first. A 403 with a rate or sending limit still releases the key.
+- **Graph inbound: new rejection reason `unavailable`** (`InboundAttachment::REJECTED_UNAVAILABLE`) for a file that Graph lists
+  but answers HTTP 404 for, and for an inline image it refuses for good.
   It has no stream, like every rejected attachment. Check your handler if it matches every value of
   `InboundAttachment::$rejection` without a default.
 - **Messages with only inline images** (Outlook mailbox sync and Graph inbound) now arrive with those images as inline

@@ -37,6 +37,7 @@ use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RecordingPurgeHold;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -322,11 +323,22 @@ final class MailboxSenderTest extends TestCase
         self::assertTrue($this->sender->send($this->ana, $this->mail())->replayed);
     }
 
-    public function testARequestTimeoutOfTheSubmitIsReconciledNotRefusedForGood(): void
+    /**
+     * @return iterable<string, array{int, string}>
+     */
+    public static function transientSubmits(): iterable
+    {
+        yield 'request timeout' => [408, '{}'];
+        yield 'too early' => [425, '{}'];
+        yield 'throttled, answer over the size limit' => [429, str_repeat('x', 17_000_000)];
+    }
+
+    #[DataProvider('transientSubmits')]
+    public function testATransientAnswerOfTheSubmitIsReconciledNotRefusedForGood(int $status, string $body): void
     {
         $calls                 = 0;
-        $this->graph->override = static function (string $method, string $path) use (&$calls): ?MockResponse {
-            return $method === 'POST' && str_contains($path, '/send') && ++$calls === 1 ? MailboxGraphFake::json(['error' => ['code' => 'RequestTimeout']], 408) : null;
+        $this->graph->override = static function (string $method, string $path) use (&$calls, $status, $body): ?MockResponse {
+            return $method === 'POST' && str_contains($path, '/send') && ++$calls === 1 ? new MockResponse($body, ['http_code' => $status]) : null;
         };
 
         try {

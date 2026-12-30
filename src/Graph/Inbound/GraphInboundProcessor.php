@@ -16,6 +16,9 @@ use Nowo\MailKitBundle\Mailbox\Graph\GraphMailboxGateway;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
+use function array_column;
+use function array_filter;
+use function array_values;
 use function assert;
 use function count;
 use function fclose;
@@ -155,7 +158,7 @@ final class GraphInboundProcessor
         try {
             $attachedMessage = false;
             if (!$oversized && GraphMessageNormalizer::mayHaveAttachments($data)) {
-                [$attachments, $attachedMessage] = ($data['hasAttachments'] ?? false) === true ? $this->attachments($mailbox, $path) : $this->inlineImages($mailbox, $path);
+                [$attachments, $attachedMessage] = ($data['hasAttachments'] ?? false) === true ? $this->attachments($mailbox, $path, $this->listAttachments($mailbox, $path)) : $this->inlineImages($mailbox, $path);
             }
             $message  = $this->normalizer->normalize($profile, $mailbox->address, $data, $attachments, $attachedMessage, $oversized);
             $message  = $message->withInternalSender($this->internalSender?->evaluate($mailbox, $message, $data) ?? InternalSenderResult::none(InternalSenderReason::Disabled));
@@ -206,8 +209,8 @@ final class GraphInboundProcessor
 
     /**
      * The attachments of a message Graph reports without any but whose body refers to inline images. A definite refusal
-     * never keeps the message back: it is handed over without them, with a warning. Transient, token, permission and
-     * mailbox failures are thrown.
+     * never keeps the message back: a refused list hands it over without them, with a warning; a refused image is rejected
+     * alone ({@see self::download()}). Transient, token, permission and mailbox failures are thrown.
      *
      * @throws GraphException
      *
@@ -216,7 +219,7 @@ final class GraphInboundProcessor
     private function inlineImages(GraphMailbox $mailbox, string $path): array
     {
         try {
-            return $this->attachments($mailbox, $path);
+            $items = $this->listAttachments($mailbox, $path);
         } catch (GraphException $exception) {
             if (!self::isDefiniteRefusal($exception) || in_array($exception->graphCode, GraphMailboxGateway::MAILBOX_NOT_FOUND_CODES, true)) {
                 throw $exception;
@@ -225,6 +228,8 @@ final class GraphInboundProcessor
 
             return [[], false];
         }
+
+        return $this->attachments($mailbox, $path, $items, true);
     }
 
     /**
@@ -239,21 +244,36 @@ final class GraphInboundProcessor
     }
 
     /**
-     * @return array{0: list<InboundAttachment>, 1: bool} attachments and whether an e-mail was attached
+     * The attachments of a message as Graph lists them now.
+     *
+     * @throws GraphException
+     *
+     * @return list<array<mixed>>
      */
-    private function attachments(GraphMailbox $mailbox, string $path): array
+    private function listAttachments(GraphMailbox $mailbox, string $path): array
     {
         $list = $this->api->call($mailbox, 'GET', $path . '/attachments?$select=id,name,contentType,size,isInline', [
             'headers' => ['Prefer' => 'IdType="ImmutableId"'],
         ], [200], 'list attachments');
+
+        return array_values(array_filter(is_array($list['value'] ?? null) ? $list['value'] : [], is_array(...)));
+    }
+
+    /**
+     * @param list<array<mixed>> $items {@see self::listAttachments()}
+     * @param bool $optional a file refused for good is rejected alone instead of failing the message
+     *
+     * @throws GraphException
+     *
+     * @return array{0: list<InboundAttachment>, 1: bool} attachments and whether an e-mail was attached
+     */
+    private function attachments(GraphMailbox $mailbox, string $path, array $items, bool $optional = false): array
+    {
         $attachments     = [];
         $attachedMessage = false;
         $total           = 0;
         $refusalLogged   = false;
-        foreach (is_array($list['value'] ?? null) ? $list['value'] : [] as $item) {
-            if (!is_array($item)) {
-                continue;
-            }
+        foreach ($items as $item) {
             $name     = AttachmentFilename::neutralise(is_string($item['name'] ?? null) ? $item['name'] : null);
             $declared = strtolower(trim(is_string($item['contentType'] ?? null) ? $item['contentType'] : ''));
             $declared = preg_match('#^[a-z0-9][a-z0-9!\#$&^_.+-]{0,63}/[a-z0-9][a-z0-9!\#$&^_.+-]{0,126}\z#', $declared) === 1 ? $declared : 'application/octet-stream';
@@ -281,7 +301,7 @@ final class GraphInboundProcessor
 
             $itemPath      = $path . '/attachments/' . rawurlencode($id);
             $contentId     = $inline ? $this->contentId($mailbox, $itemPath, $refusalLogged) : null;
-            $attachment    = $this->download($mailbox, $path, $itemPath, $name, $declared, $inline, $contentId);
+            $attachment    = $this->download($mailbox, $path, $id, $name, $declared, $inline, $contentId, $optional);
             $attachments[] = $attachment;
             $total += $attachment->size;
         }
@@ -332,29 +352,40 @@ final class GraphInboundProcessor
 
     /**
      * Downloads one file. A file that is gone does not keep the message back: after an HTTP 404 the message is read again
-     * with the same credentials, then the file once more; only a second 404 marks it `unavailable`. A mailbox or permission
-     * failure also fails that read, so the 404 is thrown; any other status is thrown at once.
+     * with the same credentials, then the file once more. After a second 404 the attachments are listed again: still listed,
+     * the file is `unavailable`; no longer listed, the 404 is thrown, so the retry starts from the new list (the file may
+     * have been replaced under another id). A mailbox or permission failure also fails these reads and is thrown. Any other
+     * status is thrown at once, except a definite refusal of an `$optional` file, which is rejected as `unavailable`.
      *
+     * @param bool $optional a definite refusal rejects this file only
      * @param bool $confirmed the message was read again after a first 404
      *
      * @throws GraphException
      */
-    private function download(GraphMailbox $mailbox, string $messagePath, string $path, string $name, string $declared, bool $inline, ?string $contentId, bool $confirmed = false): InboundAttachment
+    private function download(GraphMailbox $mailbox, string $messagePath, string $id, string $name, string $declared, bool $inline, ?string $contentId, bool $optional, bool $confirmed = false): InboundAttachment
     {
         $stream = fopen('php://temp/maxmemory:262144', 'w+');
         assert(is_resource($stream));
 
         try {
-            $size = $this->api->download($mailbox, $path . '/$value', $stream, $this->limits->maxAttachmentBytes, 'read attachment');
+            $size = $this->api->download($mailbox, $messagePath . '/attachments/' . rawurlencode($id) . '/$value', $stream, $this->limits->maxAttachmentBytes, 'read attachment');
         } catch (GraphException $exception) {
             fclose($stream);
             if ($exception->reason === GraphException::REASON_TOO_LARGE) {
                 return new InboundAttachment($name, $declared, null, 0, $inline, $contentId, null, InboundAttachment::REJECTED_SIZE);
             }
+            if ($exception->status !== 404 && $optional && self::isDefiniteRefusal($exception)) {
+                $this->logger?->warning('Microsoft Graph refused an inline image of a message; the message is delivered with it marked unavailable.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'operation' => 'read attachment', 'status' => $exception->status, 'code' => $exception->graphCode]);
+
+                return new InboundAttachment($name, $declared, null, 0, $inline, $contentId, null, InboundAttachment::REJECTED_UNAVAILABLE);
+            }
             if ($exception->status !== 404 || in_array($exception->graphCode, GraphMailboxGateway::MAILBOX_NOT_FOUND_CODES, true)) {
                 throw $exception;
             }
             if ($confirmed) {
+                if (!in_array($id, array_column($this->listAttachments($mailbox, $messagePath), 'id'), true)) {
+                    throw $exception;
+                }
                 $this->logger?->warning('Microsoft Graph no longer has an attachment of an inbound message; the message is delivered with it marked unavailable.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'operation' => 'read attachment', 'status' => $exception->status, 'code' => $exception->graphCode]);
 
                 return new InboundAttachment($name, $declared, null, 0, $inline, $contentId, null, InboundAttachment::REJECTED_UNAVAILABLE);
@@ -363,7 +394,7 @@ final class GraphInboundProcessor
                 throw $exception;
             }
 
-            return $this->download($mailbox, $messagePath, $path, $name, $declared, $inline, $contentId, true);
+            return $this->download($mailbox, $messagePath, $id, $name, $declared, $inline, $contentId, $optional, true);
         }
 
         rewind($stream);

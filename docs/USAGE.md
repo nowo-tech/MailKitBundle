@@ -831,8 +831,8 @@ in [CONFIGURATION.md](CONFIGURATION.md#graph). Nothing changes while `graph.enab
 3. Bcc recipients are set on the draft; each attachment is added (below 2.9 MB in one call, from 2.9 MB with an
    upload session in 3.75 MiB chunks read from the stream).
 4. The draft is sent (`POST …/send`) and saved in Sent Items with the same immutable id. A failure in step 3, or a
-   definite refusal of the send (4xx), deletes the draft. An ambiguous send failure (network error, timeout, 5xx,
-   429 / 503) reads `isDraft` first:
+   definite refusal of the send (another 4xx), deletes the draft. An ambiguous send failure (network error, timeout, 408,
+   425, 429 or 5xx) reads `isDraft` first:
    - sent → success;
    - unknown → the draft is kept and the send fails with the non-retryable reason `ambiguous`;
    - still a draft, **with** `graph.draft_cleanup.bus` (1.9) → a delayed `DeleteGraphDraft` (default 5 s) is
@@ -1186,7 +1186,7 @@ final class TaskMailInbound implements GraphInboundHandlerInterface
 | `internalSender` | 2.15.0: `InternalSenderResult` (`verdict` `internal` / `none`, `reason`) — see [Internal senders](#internal-senders-2150). `none` / `disabled` while the feature is off; `none` / `not_evaluated` on a message you build yourself. |
 | `oversized` | The message was over `limits.max_message_bytes`: subject, sender and ids only — no body, headers, threading headers, verdicts or attachments, and no To / Cc when even the envelope is over 256 KiB. Quarantine it or fetch it yourself. |
 | `forwarded` | Subject prefix (`Fwd:`, `RV:`, `WG:` …), an attached e-mail, `Resent-From` / `X-Forwarded-*` headers or a forward marker in the text. |
-| `attachments` | `InboundAttachment`: neutralised `filename`, `safeFilename` (extension of the detected type — store and serve under this name), `declaredContentType` (informative), `contentType` **detected** with finfo, `size`, `inline` / `contentId` (for `cid:` images), `stream()` while your handler runs, or a `rejection` (`type`, `extension`, `size`, `count`, `total_size`, `unsupported`, or `unavailable`: gone from the mailbox while the message is not). Serve stored files with the detected type, `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`. |
+| `attachments` | `InboundAttachment`: neutralised `filename`, `safeFilename` (extension of the detected type — store and serve under this name), `declaredContentType` (informative), `contentType` **detected** with finfo, `size`, `inline` / `contentId` (for `cid:` images), `stream()` while your handler runs, or a `rejection` (`type`, `extension`, `size`, `count`, `total_size`, `unsupported`, or `unavailable`: listed by Graph, but answered with HTTP 404, or an inline image refused for good). Serve stored files with the detected type, `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`. |
 
 HTML sanitising (symfony/html-sanitizer): safe elements and attributes only — no `script`, `style`, `iframe`, `form`,
 event handlers or `style` attributes; links `http` / `https` / `mailto` with `rel="noopener noreferrer nofollow"`; no
@@ -1515,7 +1515,8 @@ proxy when the reader asks to show images, so your CSP keeps `img-src 'self'`. `
 **Inline images.** Microsoft Graph's `hasAttachments` does not count inline attachments. MailKit asks for the attachments
 when it is true or when the HTML body refers to a `cid:` image (`src`, `background` or CSS `url()`); any other message costs
 no extra request. When Graph reports no attachment and refuses these images for good, the message is delivered without
-them, with one warning. The Graph inbound processor follows the same rule.
+them, with one warning. The Graph inbound processor follows the same rule, and rejects a single refused image as
+`unavailable`.
 
 **Unavailable attachments (2.17.0).** When Graph answers the read of an inline attachment with HTTP 404 or 410 during
 the sync, the reference arrives with `$unavailable` set
@@ -1576,7 +1577,7 @@ try {
 - **At most once per key** (Q-MB-20). The key is scoped to the mailbox. A second call with the same key and the same
   message answers the stored ids with `replayed: true`; with another message `MailboxSendKeyConflict`. A transient or
   grant failure **before** the submit releases the key (retry with it at once); a submit whose outcome is ambiguous
-  (timeout, 5xx, 429) is never resent blindly: MailKit reads the draft state after `send.stale_claim_seconds`
+  (timeout, 408, 425, 429, 5xx) is never resent blindly: MailKit reads the draft state after `send.stale_claim_seconds`
   (`ReconcileMailboxSend`, or your next `send()` with the key) and submits **that same draft** again only while Graph
   still reports it as a draft (one draft item is delivered at most once).
 - **Every submit is fenced** (audit ZAV-L1): before each `POST …/send`, the retry after a 401 included, MailKit takes
@@ -1856,9 +1857,9 @@ form `name@domain`; at most 35 MB encoded) with a Message-ID derived from the id
 | 200 with a message id | `sent` | `SentMessage` (Gmail id, Message-ID, `threadId`, thread key `provider:gmail:<threadId>`); the same key later replays it |
 | 401 | retried once with a fresh token; a second 401 → `released` | `MailboxGrantFailure` `Revoked`, mailbox paused |
 | 403 scope / Workspace policy, 400 Gmail not enabled | `released` | `MailboxGrantFailure` (`ScopeMissing`, `ConsentMissing`, `MailboxNotFound`), mailbox paused |
-| 429, 403 rate or sending limit | `released` | `MailboxProviderFailure` (retryable, with `retryAfter`): call again later with the same key |
+| 403 rate or sending limit | `released` | `MailboxProviderFailure` (retryable, with `retryAfter`): call again later with the same key |
 | another 4xx | `failed` | `MailboxSendFailed` (`refused:<reason>`), the same for every retry; e.g. `refused:accessNotConfigured` (Gmail API off in the Google project): enable it, then send again with a **new** key |
-| timeout, network error, 5xx, 2xx without an id | `unknown` | `MailboxSendOutcomeUnknown`: Gmail may have sent it; **it is never sent again** |
+| timeout, network error, 408, 425, 429, 5xx, 2xx without an id | `unknown` | `MailboxSendOutcomeUnknown`: Gmail may have sent it; **it is never sent again** |
 | (a worker died during the submit) | `unknown` once stale | `MailboxSendInProgress` while fresh, then `MailboxSendOutcomeUnknown`; `resume()` also enqueues its reconcile |
 | 200, but the `sent` row cannot be written | `unknown` once stale | `MailboxSendOutcomeUnknown` (the message went out; never send it again with a new key) |
 

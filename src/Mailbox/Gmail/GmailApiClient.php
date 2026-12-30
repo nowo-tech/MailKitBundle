@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Mailbox\Gmail;
 
 use JsonException;
+use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSession;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
 use Psr\Log\LoggerInterface;
@@ -59,7 +60,7 @@ final readonly class GmailApiClient
      * @param string $operation observer label (`account` or `send`)
      * @param int $quotaUnits Gmail quota units of the call
      *
-     * @throws MailboxProviderFailure transport error (TRANSIENT, no status), answer too large (TOO_LARGE, with the status)
+     * @throws MailboxProviderFailure transport error (TRANSIENT, no status), answer too large (TOO_LARGE, or TRANSIENT for a 408, 425, 429 or 5xx, with the status)
      *                                or another URL (REFUSED)
      *
      * @return array{status: int, data: array<mixed>, retryAfter: int|null}
@@ -89,9 +90,12 @@ final readonly class GmailApiClient
                 $size += strlen($piece);
                 if ($size > $maxBytes) {
                     $response->cancel();
-                    $session->called($operation, $status, $this->elapsedMs($started), $size, null, 1, $quotaUnits);
+                    $retryAfter = $response->getHeaders(false)['retry-after'][0] ?? null;
+                    $retryAfter = is_numeric($retryAfter) ? (int) $retryAfter : null;
+                    $session->called($operation, $status, $this->elapsedMs($started), $size, $retryAfter, 1, $quotaUnits);
 
-                    throw new MailboxProviderFailure('Gmail ' . $operation . ' answer exceeds the size limit.', MailboxProviderFailure::TOO_LARGE, $status);
+                    // A 408, 425, 429 or 5xx stays transient whatever the size of its error page.
+                    throw new MailboxProviderFailure('Gmail ' . $operation . ' answer exceeds the size limit.', GraphException::isTransientStatus($status) ? MailboxProviderFailure::TRANSIENT : MailboxProviderFailure::TOO_LARGE, $status, $retryAfter);
                 }
                 $content .= $piece;
             }

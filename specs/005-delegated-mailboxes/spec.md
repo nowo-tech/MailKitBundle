@@ -64,7 +64,7 @@ same `SyncedMessage` shape as for Outlook.
 
 **Given** a person connected Gmail with `openid email gmail.send` only, **When** the host sends a new message with an
 idempotency key, **Then** it leaves from that address once, `send()` returns the Gmail ids and thread key, a retry with
-the key replays them, a timeout or 5xx is reported unknown and never resent, and the mailbox shows as send-only (no
+the key replays them, a timeout, 408, 425, 429 or 5xx is reported unknown and never resent, and the mailbox shows as send-only (no
 inbox, nothing synced).
 
 ## Requirements

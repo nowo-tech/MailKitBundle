@@ -318,13 +318,12 @@ final class GraphMailSender
     }
 
     /**
-     * A send failure that does not prove the message stayed unsent.
+     * A send failure that does not prove the message stayed unsent (no answer, 408, 425, 429, 5xx; also a 5xx of the
+     * token request).
      */
     private function ambiguous(GraphException $exception): bool
     {
-        return $exception->reason === GraphException::REASON_TRANSPORT
-            || $exception->reason === GraphException::REASON_THROTTLED
-            || ($exception->status !== null && $exception->status >= 500);
+        return $exception->isRetryable() || ($exception->status !== null && GraphException::isTransientStatus($exception->status));
     }
 
     /**

@@ -201,7 +201,7 @@ Every Nowo bundle with Spec Kit must ship:
 **Audit command (maintainers):**
 
 ```bash
-find src config -type f | wc -l
+find src -type f | wc -l
 ```
 
 The **Total production sources** row in `code-inventory.md` must match this count.

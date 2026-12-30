@@ -45,6 +45,7 @@
   - [How a message comes in](#how-a-message-comes-in)
   - [Standard Symfony host](#standard-symfony-host)
   - [The normalised message](#the-normalised-message)
+  - [Internal senders (2.15.0)](#internal-senders-2150)
   - [DDD / hexagonal host](#ddd--hexagonal-host)
   - [Worker mode and limits](#worker-mode-and-limits)
 - [Delegated Outlook mailboxes (2.5.0)](#delegated-outlook-mailboxes-250)

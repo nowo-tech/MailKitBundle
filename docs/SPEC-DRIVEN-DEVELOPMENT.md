@@ -63,17 +63,23 @@ The sections below state **behavior**; this subsection states **intent** in back
   erasure.
 - Delegated mailboxes (2.5.0, [spec 005](../specs/005-delegated-mailboxes/spec.md)): sync of people's own Outlook
   folders into the host's sink (delegated tokens from the host, no OAuth flow in MailKit), on-demand attachments, and
-  sending (new, reply, reply all, forward) with a mandatory idempotency key; Gmail follows in 2.6.0.
+  sending (new, reply, reply all, forward) with a mandatory idempotency key; Gmail (send-only) and IMAP (read-only) mailboxes came later.
 - Delegated-mailbox send on behalf and send tracking (2.11.0, [spec 007](../specs/007-mailbox-send-on-behalf-tracking/spec.md)):
   writer recorded and returned on the sent copy, signature hook, optional writer header, receipt, opt-in open / click
   tracking through a host policy.
 - Folder tree of a delegated Outlook mailbox and missing followed folders (2.13.0,
   [spec 008](../specs/008-mailbox-folder-tree/spec.md)): read only, bounded, stored nowhere.
+- Stored e-mail templates ([spec 006](../specs/006-stored-templates/spec.md)).
+- Bounded raw-MIME reader, sender verdict and loop detector (2.14.0,
+  [spec 009](../specs/009-raw-mime-inbound/spec.md)).
+- Internal-sender verdict for Graph inbound mail, opt-in (2.15.0,
+  [spec 010](../specs/010-internal-sender-verdict/spec.md)).
+- Credential health reporting (2.16.0) and the mailbox purge hold hook and unavailable attachments (2.17.0).
 - Documented integration (see root `README.md` and `docs/`), configuration and runtime behaviour in [`CONFIGURATION.md`](CONFIGURATION.md) and [`USAGE.md`](USAGE.md), consumer-facing notes in [`CHANGELOG.md`](CHANGELOG.md) / [`UPGRADING.md`](UPGRADING.md).
 
 **Explicit non-goals**
 
-- Editable e-mail templates and ready-made AuthKit notifiers ([ROADMAP](ROADMAP.md)).
+- Ready-made AuthKit notifiers ([ROADMAP](ROADMAP.md)).
 - Storing settings itself (Instance Settings), SMS (SmsKit), bulk / marketing mail, bounce processing.
 - OAuth flows and token storage for delegated mailboxes, and the storage of their messages (the host's).
 - Behavior not documented here or in linked integrator docs.

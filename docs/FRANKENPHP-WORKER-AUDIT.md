@@ -14,6 +14,7 @@
 - [Summary](#summary)
 - [Services reviewed](#services-reviewed)
 - [Findings](#findings)
+  - [W-01 — Legacy Resend rows memoised until `kernel.reset` (Low, fixed in 1.7.1)](#w-01--legacy-resend-rows-memoised-until-kernelreset-low-fixed-in-171)
 - [Boundary events](#boundary-events)
 - [Worker tests](#worker-tests)
 - [Host rule: entity managers](#host-rule-entity-managers)

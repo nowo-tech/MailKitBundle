@@ -2,9 +2,48 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/mail-kit-bundle`  
-**Last audited**: 2026-12-17 (2.12.0)
+**Last audited**: 2026-12-30 (2.17.1)
 
-Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **384** (2.13.0: + 9 folder tree files; 2.12.0 had 375: + IMAP provider and send-on-behalf / tracking files, mapped in the two newest sections; 2.10.0 had 331: + 5 Graph mailbox check files; 2.8.0 added the 2 tag-scoped personal data ports; 2.7.0 had 324, stored e-mail templates; 2.6.0 had 289; re-checked against `git ls-files src`: no unmapped file, no stale row).
+Scope: every file under `src/`. Audit command: `git ls-files src | wc -l` → **428** (compared with the rows below: no
+unmapped file, no stale row). Requirement IDs are defined in [`spec.md`](spec.md#functional-requirements) or in the
+linked feature specification.
+
+## Table of contents
+
+- [Bundle and dependency injection](#bundle-and-dependency-injection)
+- [Settings](#settings)
+- [DSN and sender](#dsn-and-sender)
+- [Delivery](#delivery)
+- [Test e-mail and Resend](#test-e-mail-and-resend)
+- [Sent-mail log](#sent-mail-log)
+- [Readiness](#readiness)
+- [Admin UI](#admin-ui)
+- [Events](#events)
+- [Personal data (GDPR)](#personal-data-gdpr)
+- [Branded e-mail](#branded-e-mail)
+- [Microsoft Graph sending](#microsoft-graph-sending)
+- [Microsoft Graph inbound](#microsoft-graph-inbound)
+- [Open and click tracking](#open-and-click-tracking)
+- [Concurrency](#concurrency)
+- [Delegated mailboxes: host ports and services](#delegated-mailboxes-host-ports-and-services)
+- [Delegated mailboxes: sync engine](#delegated-mailboxes-sync-engine)
+- [Delegated mailboxes: send](#delegated-mailboxes-send)
+- [Delegated mailboxes: value objects](#delegated-mailboxes-value-objects)
+- [Delegated mailboxes: Microsoft Graph provider](#delegated-mailboxes-microsoft-graph-provider)
+- [Delegated mailboxes: Gmail provider (send-only, phase B2)](#delegated-mailboxes-gmail-provider-send-only-phase-b2)
+- [Delegated mailboxes: HTML sanitiser](#delegated-mailboxes-html-sanitiser)
+- [Delegated mailboxes: webhook](#delegated-mailboxes-webhook)
+- [Delegated mailboxes: Messenger and commands](#delegated-mailboxes-messenger-and-commands)
+- [Delegated mailboxes: store](#delegated-mailboxes-store)
+- [Delegated mailboxes: events and exceptions](#delegated-mailboxes-events-and-exceptions)
+- [Stored e-mail templates](#stored-e-mail-templates)
+- [Delegated mailboxes: IMAP provider (read-only, 2.12.0)](#delegated-mailboxes-imap-provider-read-only-2120)
+- [Delegated mailboxes: send on behalf, signature and tracking (2.11.0)](#delegated-mailboxes-send-on-behalf-signature-and-tracking-2110)
+- [Raw inbound messages (2.14.0)](#raw-inbound-messages-2140)
+- [Internal-sender verdict (2.15.0)](#internal-sender-verdict-2150)
+- [Credential health (2.16.0)](#credential-health-2160)
+- [Mailbox purge hold and unavailable attachments (2.17.0)](#mailbox-purge-hold-and-unavailable-attachments-2170)
+- [Coverage summary](#coverage-summary)
 
 ## Bundle and dependency injection
 
@@ -535,6 +574,70 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | `src/Tracking/OwnPixelStripper.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-TRK-002, FR-TRK-006 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
 | `src/Tracking/TrackedBody.php` | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | FR-TRK-004 ([007](../007-mailbox-send-on-behalf-tracking/spec.md)) |
 
+## Raw inbound messages (2.14.0)
+
+| Source file | Spec section | Requirement IDs |
+| --- | --- | --- |
+| `src/Graph/Inbound/OrganizationalDomainInterface.php` | Raw inbound messages (2.14.0) | FR-MIME-003 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Graph/Inbound/SenderVerdict.php` | Raw inbound messages (2.14.0) | FR-MIME-003 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Address/MailboxParser.php` | Raw inbound messages (2.14.0) | FR-MIME-003 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/LoopDetector.php` | Raw inbound messages (2.14.0) | FR-MIME-004 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/LoopMarker.php` | Raw inbound messages (2.14.0) | FR-MIME-004 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/LoopReason.php` | Raw inbound messages (2.14.0) | FR-MIME-004 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeFile.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeLimits.php` | Raw inbound messages (2.14.0) | FR-MIME-002 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeMessage.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeReader.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeReaderInterface.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeRejected.php` | Raw inbound messages (2.14.0) | FR-MIME-002 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeRejection.php` | Raw inbound messages (2.14.0) | FR-MIME-002 ([009](../009-raw-mime-inbound/spec.md)) |
+
+## Internal-sender verdict (2.15.0)
+
+| Source file | Spec section | Requirement IDs |
+| --- | --- | --- |
+| `src/Graph/Inbound/Domain/AcceptedDomains.php` | Internal-sender verdict (2.15.0) | FR-ISV-002 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/Domain/AcceptedDomainsProviderInterface.php` | Internal-sender verdict (2.15.0) | FR-ISV-002 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/Domain/AcceptedDomainsUnavailable.php` | Internal-sender verdict (2.15.0) | FR-ISV-002 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/Domain/CachedAcceptedDomainsProvider.php` | Internal-sender verdict (2.15.0) | FR-ISV-002 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/Domain/GraphAcceptedDomainsProvider.php` | Internal-sender verdict (2.15.0) | FR-ISV-002 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/InboundSenderPolicy.php` | Internal-sender verdict (2.15.0) | FR-ISV-003 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/InternalSenderEvaluator.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/InternalSenderOptions.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/InternalSenderReason.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/InternalSenderResult.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Graph/Inbound/InternalSenderVerdict.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
+| `src/Mailbox/Value/BoundReason.php` | Internal-sender verdict (2.15.0) | FR-MBX-014 |
+
+## Credential health (2.16.0)
+
+| Source file | Spec section | Requirement IDs |
+| --- | --- | --- |
+| `src/CredentialHealth/CredentialHealthKeys.php` | Credential health (2.16.0) | FR-CH-001 |
+| `src/CredentialHealth/CredentialHealthRow.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/CredentialHealth/CredentialHealthSchemaCommand.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/CredentialHealth/CredentialHealthSchemaListener.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/CredentialHealth/CredentialHealthStore.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/CredentialHealth/GraphCredentialHealthRecorder.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/CredentialHealth/IsolatedConnection.php` | Credential health (2.16.0) | FR-CH-003 |
+| `src/CredentialHealth/MailKitCredentialHealthReporter.php` | Credential health (2.16.0) | FR-CH-001 |
+| `src/CredentialHealth/MailboxConnectionHealthReporter.php` | Credential health (2.16.0) | FR-CH-001 |
+| `src/CredentialHealth/RefusalLevel.php` | Credential health (2.16.0) | FR-CH-003 |
+| `src/CredentialHealth/ServerSession.php` | Credential health (2.16.0) | FR-CH-003 |
+| `src/CredentialHealth/TokenEndpointOutcomes.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/CredentialHealth/TokenOutcome.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/DependencyInjection/Compiler/HealthReporterAutoconfigurationPass.php` | Credential health (2.16.0) | FR-CH-001 |
+
+## Mailbox purge hold and unavailable attachments (2.17.0)
+
+| Source file | Spec section | Requirement IDs |
+| --- | --- | --- |
+| `src/Mailbox/Contract/MailboxPurgeHoldInterface.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-012 |
+| `src/Mailbox/Event/MailboxAttachmentUnavailableEvent.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-013 |
+| `src/Mailbox/Infrastructure/Store/MailboxPurgeRun.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-012 |
+| `src/Mailbox/Port/NoMailboxPurgeHold.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-012 |
+| `src/Mailbox/Value/AttachmentUnavailableReason.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-013 |
+
 ## Coverage summary
 
 | Category | Files | Mapped |
@@ -568,4 +671,8 @@ Scope: every file under `src/`. Audit command: `find src -type f | wc -l` → **
 | Stored e-mail templates | 32 | 32 |
 | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | 30 | 30 |
 | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | 14 | 14 |
-| **Total** | **384** | **384** |
+| Raw inbound messages (2.14.0) | 13 | 13 |
+| Internal-sender verdict (2.15.0) | 12 | 12 |
+| Credential health (2.16.0) | 14 | 14 |
+| Mailbox purge hold and unavailable attachments (2.17.0) | 5 | 5 |
+| **Total** | **428** | **428** |

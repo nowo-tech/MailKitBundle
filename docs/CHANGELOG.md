@@ -66,8 +66,8 @@ All notable changes to this project are documented here. The format follows
   - The property is now selected through its type (`microsoft.graph.fileAttachment/contentId`).
   - The Content-ID is optional. If Graph refuses the lookup for good (HTTP 400, a 403 about one attachment and not about
     the mailbox, an answer over the size limit...), the message is delivered and the inline image arrives as an ordinary
-    attachment: `contentId` is null and it stays downloadable. One warning per message is logged (operation, HTTP status, Graph error
-    code).
+    attachment: `contentId` is null and it stays downloadable. One summary warning per message is logged (operation, HTTP
+    status, Graph error code), besides the Graph client's own warning for each refused call.
   - In the mailbox sync, HTTP 404 and 410 still mark the attachment unavailable; HTTP 400 on this lookup no longer does.
   - Unchanged: 429, 5xx and network failures are retried; 401 and a 403 about the consent or the scopes pause the
     mailbox.

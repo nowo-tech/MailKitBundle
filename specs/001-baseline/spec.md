@@ -320,8 +320,9 @@ announced once, without changing the result of the request.
 - **FR-MBX-012** — `MailboxPurgeHoldInterface` (default keeps nothing) is asked once per batch inside the deleting unit
   of work; a failing hook keeps the batch; one `MailboxPurgeRun` per run. For leftover drafts (`--drafts`), deleted
   at the provider outside a transaction, it is asked per batch and again before each draft.
-- **FR-MBX-013** — An attachment answering HTTP 400, 404 or 410 is listed as unavailable with a reason, never read
-  again, and announced by `MailboxAttachmentUnavailableEvent`.
+- **FR-MBX-013** — During the sync, an attachment answering HTTP 404 or 410 is listed as unavailable with a reason,
+  never read again, and announced by `MailboxAttachmentUnavailableEvent`. The Content-ID of an inline file is optional:
+  any other permanent refusal of its lookup, HTTP 400 included, leaves it null and the file downloadable.
 - **FR-MBX-014** — `SyncedMessage::$boundReason` (`BoundReason`) says why a message arrived without body or files.
 
 ---

@@ -109,6 +109,12 @@ No breaking change, no new option, no schema change.
   transport can be retried after the update (`php bin/console messenger:failed:retry`).
 - In the mailbox sync, a refused Content-ID lookup (HTTP 400) no longer sets `AttachmentRef::$unavailable`: the inline
   image arrives as an ordinary, downloadable attachment without a Content-ID. HTTP 404 and 410 still set it.
+- **Rows stored by 2.17.0 and 2.17.1.** An inline attachment that the mailbox sync stored with the reason `refused` may be
+  readable: only the lookup was refused. MailKit does not change stored rows, and syncing again answers `Duplicate`. To
+  offer those files again, clear the reason `refused` of the rows that came from the sync and let `open()` decide. Keep
+  `not_found`, `gone`, and every `refused` you stored after a failed `open()`.
+- Retry failed sync messages while the mailbox is active and its folder is still followed: otherwise the retry ends
+  without fetching anything, and the message leaves the failure transport.
 
 ## To 2.17.1
 

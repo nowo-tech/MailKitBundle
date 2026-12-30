@@ -119,6 +119,7 @@ final readonly class CredentialHealthStore
         private string $tablePrefix = '',
         private ?LoggerInterface $logger = null,
         private ?Closure $open = null,
+        private RefusalLevel $refusal = new RefusalLevel(),
     ) {
     }
 
@@ -360,7 +361,7 @@ final readonly class CredentialHealthStore
 
     private function refuse(): void
     {
-        $this->logger?->warning('Mail Kit credential health outcome not written: the health session is, or could be, the database session of the configured connection.');
+        $this->logger?->log($this->refusal->next(), 'Mail Kit credential health outcome not written: the health session is, or could be, the database session of the configured connection.');
     }
 
     private function writeSuccess(Connection $connection, string $key, #[SensitiveParameter] string $marker, int $now, int $startedAt): bool

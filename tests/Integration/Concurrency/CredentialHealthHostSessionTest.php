@@ -9,14 +9,15 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception as DbalException;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
-use Doctrine\DBAL\Platforms\MariaDBPlatform;
 use Nowo\CredentialHealthContract\FailureCategory;
 use Nowo\MailKitBundle\CredentialHealth\CredentialHealthStore;
+use Nowo\MailKitBundle\CredentialHealth\IsolatedConnection;
 use Nowo\MailKitBundle\CredentialHealth\ServerSession;
 use Nowo\MailKitBundle\CredentialHealth\TokenOutcome;
 use Nowo\MailKitBundle\Tests\Support\Health\HealthDatabase;
 use Nowo\MailKitBundle\Tests\Support\Health\QueryLogMiddleware;
 use Nowo\MailKitBundle\Tests\Support\Health\SharedSessionMiddleware;
+use Nowo\MailKitBundle\Tests\Support\Health\StatementOnConnectMiddleware;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Throwable;
@@ -119,7 +120,63 @@ final class CredentialHealthHostSessionTest extends TestCase
     {
         yield 'PDO' => [false, true];
         yield 'PDO, autocommit off' => [false, false];
+        yield 'mysqli / pgsql' => [true, true];
         yield 'mysqli / pgsql, autocommit off' => [true, false];
+    }
+
+    /**
+     * One outcome after another: each one is stored.
+     */
+    #[DataProvider('applications')]
+    public function testEveryOutcomeInARowIsStored(bool $extension, bool $open, bool $statement): void
+    {
+        $configuration = new Configuration();
+        $configuration->setMiddlewares($statement ? [new StatementOnConnectMiddleware()] : []);
+        $host = DriverManager::getConnection($this->hostParams($extension), $configuration);
+        if ($open) {
+            $host->fetchOne('SELECT 1');
+        }
+        $store = HealthDatabase::store($host, false);
+        for ($i = 0; $i < 12; ++$i) {
+            $store->recordFailure(self::KEY, 'aaaaaaaaaaaaaaaa', TokenOutcome::failure(FailureCategory::Auth, '4xx', 'invalid_client'), 1000 + 61 * $i);
+            self::assertSame(1000 + 61 * $i, $this->store->rows()[0]->lastFailureAt ?? null, 'outcome ' . $i);
+        }
+        self::assertSame($open, $host->isConnected(), 'the connection of the application is as it was');
+        $host->close();
+    }
+
+    /**
+     * @return iterable<string, array{bool, bool, bool}>
+     */
+    public static function applications(): iterable
+    {
+        foreach (['PDO' => false, 'mysqli / pgsql' => true] as $driver => $extension) {
+            yield $driver . ', connection open' => [$extension, true, false];
+            yield $driver . ', connection not open' => [$extension, false, false];
+            yield $driver . ', connection not open, a statement on connect' => [$extension, false, true];
+        }
+    }
+
+    /**
+     * One native connection behind two DBAL connections: the same session, told without a statement.
+     */
+    #[DataProvider('drivers')]
+    public function testTwoConnectionsWithOneNativeConnectionAreTheSameSession(bool $extension): void
+    {
+        $queries       = new QueryLogMiddleware();
+        $configuration = new Configuration();
+        $configuration->setMiddlewares([new SharedSessionMiddleware(), $queries]);
+        $params = $this->hostParams($extension);
+        $host   = DriverManager::getConnection($params, $configuration);
+        $second = DriverManager::getConnection($params, $configuration);
+        $host->getNativeConnection();
+
+        self::assertTrue(ServerSession::same($host, $second));
+        self::assertFalse(ServerSession::same($host, $this->observer));
+        self::assertFalse(IsolatedConnection::separate($host, $second));
+        self::assertSame([], $queries->statements);
+        $second->close();
+        $host->close();
     }
 
     /**
@@ -146,9 +203,9 @@ final class CredentialHealthHostSessionTest extends TestCase
 
         $other = DriverManager::getConnection($this->hostParams($extension));
         self::assertNotSame($id, ServerSession::id($other));
-        self::assertNotTrue(ServerSession::transactionOpen($other));
+        self::assertFalse(ServerSession::transactionOpen($other));
         $other->beginTransaction();
-        self::assertSame($extension && $this->onMySql() && !$this->onMariaDb() ? null : true, ServerSession::transactionOpen($other));
+        self::assertTrue(ServerSession::transactionOpen($other));
         $other->rollBack();
         $other->close();
         $host->close();
@@ -227,11 +284,6 @@ final class CredentialHealthHostSessionTest extends TestCase
     private function onMySql(): bool
     {
         return $this->observer->getDatabasePlatform() instanceof AbstractMySQLPlatform;
-    }
-
-    private function onMariaDb(): bool
-    {
-        return $this->observer->getDatabasePlatform() instanceof MariaDBPlatform;
     }
 
     private function hostRows(): int

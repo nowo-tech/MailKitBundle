@@ -55,10 +55,13 @@ final class CredentialHealthStorePlatformTest extends TestCase
     public function testMySqlLeavesAnUnknownSessionAlone(): void
     {
         $logger = new RecordingLogger();
-        $this->store(new MySQL80Platform(), '50', '0', true, true, $logger)->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
+        $store  = $this->store(new MySQL80Platform(), '50', '0', true, true, $logger);
+        $store->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
+        $store->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
+        self::assertSame(['warning', 'debug'], array_column($logger->records, 'level'), 'once per process, then quiet');
         self::assertSame([], $this->statements);
         self::assertTrue($logger->has('is, or could be, the database session'));
-        self::assertSame(1, $this->closed);
+        self::assertSame(2, $this->closed);
 
         $this->store(new MySQL80Platform(), '50', '1', false, false)->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
         self::assertCount(2, $this->statements, 'autocommit is on: the bound and the insert, no restore');

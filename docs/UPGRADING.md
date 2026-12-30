@@ -119,6 +119,8 @@ No breaking change, no new option, no schema change.
   from the `primary` parameters, so credentials that the subclass computes when it connects are not used there.
 - Tests with a driver that shares one session (`dama/doctrine-test-bundle`): outcomes are not recorded there, now before
   your connection is opened too. Expect one warning in the log.
+- PostgreSQL with a `SET search_path` at run time: the report now reads the schema of the connection parameters, where the
+  outcomes have been written since 2.16.0.
 
 ## To 2.17.0
 

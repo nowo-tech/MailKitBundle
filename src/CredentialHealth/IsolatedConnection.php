@@ -105,7 +105,8 @@ final class IsolatedConnection
     /**
      * Whether the isolated connection is another server session than the host's: null (not checked) when the host
      * connection is not connected (never opened for the check) or is on a replica (another server's ids), or when an id
-     * cannot be read; a matching id counts only when a second read of both still matches (audit ZRF-L2).
+     * cannot be read; false when both use one native connection (nothing is sent) or when the ids match, also in a second
+     * read of both (audit ZRF-L2).
      *
      * @param (Closure(Connection): ?string)|null $sessionId default {@see self::sessionId()}
      */
@@ -113,6 +114,9 @@ final class IsolatedConnection
     {
         if (!($shared instanceof PrimaryReadReplicaConnection ? $shared->isConnectedToPrimary() : $shared->isConnected())) {
             return null;
+        }
+        if (ServerSession::same($shared, $isolated)) {
+            return false;
         }
         $sessionId ??= self::sessionId(...);
         $host = $sessionId($shared);

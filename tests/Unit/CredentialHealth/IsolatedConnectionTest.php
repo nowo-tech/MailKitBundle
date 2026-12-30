@@ -143,4 +143,20 @@ final class IsolatedConnectionTest extends TestCase
         self::assertNull(IsolatedConnection::sessionId($isolated), 'SQLite has no session id');
         $isolated->close();
     }
+
+    /**
+     * One native connection behind both connections is one session: refused before any id is read.
+     */
+    public function testOneNativeConnectionIsNotApart(): void
+    {
+        $configuration = new Configuration();
+        $configuration->setMiddlewares([new SharedSessionMiddleware()]);
+        $shared = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => sys_get_temp_dir() . '/mail-kit-isolated-test.sqlite'], $configuration);
+        $second = DriverManager::getConnection($shared->getParams(), $configuration);
+        $shared->fetchOne('SELECT 1');
+
+        self::assertFalse(IsolatedConnection::separate($shared, $second));
+        $second->close();
+        $shared->close();
+    }
 }

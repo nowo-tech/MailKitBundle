@@ -2197,8 +2197,10 @@ row lock and is closed right after. A host transaction is never joined, blocked 
 fails is logged at warning level (exception class only) and the token request goes on. In-memory SQLite and a wrapped
 PDO cannot open a second session: nothing is recorded there (debug log). The same with a warning when the session is, or
 could be, yours: the ids match, or cannot be compared while a transaction is open in it (a driver that shares one session,
-as `dama/doctrine-test-bundle`; mysqli on MySQL cannot tell, so there an init command with `autocommit=0` is enough).
-The report reads on such a connection too, and on yours only when there can be no other session.
+as `dama/doctrine-test-bundle`); logged once per process, then at debug.
+The report reads on such a connection too, and on yours only when there can be no other session (in-memory SQLite, a wrapped PDO, a driver that shares one session).
+On PostgreSQL that connection starts with the schema of the connection parameters, the database or the role: a
+`SET search_path` of yours at run time is not followed, neither by the writes (as since 2.16.0) nor by the report.
 
 **The event.** When Entra answers expired (`AADSTS7000222`) or application disabled (`AADSTS7000112`),
 `Nowo\CredentialHealthContract\CredentialRevokedEvent` (kit `mail-kit`, the key, provider `microsoft`, kind

@@ -155,4 +155,4 @@ Google provider in HttpLog's outbound metering if you use it; the token endpoint
 | Mailbox paused `revoked` | Google refused the token twice (revoked in the Google account, password change, test-user token expired). Reconnect, then `resume()`. |
 | `MailboxSendFailed` `refused:accessNotConfigured` | The Gmail API is not enabled in the project (step 2). |
 | Mailbox paused `consent_missing` | A Workspace administrator blocked the app or the Gmail API (`domainPolicy`). |
-| `MailboxSendOutcomeUnknown` | Google gave no definite answer (timeout, 5xx). Gmail may have sent it; check the person's *Sent* folder by hand. MailKit never sends that key again. |
+| `MailboxSendOutcomeUnknown` | Google gave no definite answer (timeout, 408, 425, 5xx, or an answer over the size limit). Gmail may have sent it; check the person's *Sent* folder by hand. MailKit never sends that key again. |

@@ -104,6 +104,34 @@
 
 ## Unreleased
 
+No breaking change, no new option, no schema change.
+
+- HTTP 408 and 425 from Microsoft Graph, and a 408, 425, 429 or 5xx with an oversize error page, are now retryable:
+  `GraphException::isRetryable()` answers true and the mailbox sync throws `MailboxProviderFailure` with `transient`
+  instead of `refused` or `too_large`. A mailbox send that failed that way ends `released` or stays `sending` (reconciled
+  later), not `failed`.
+- A send from a **shared mailbox** (`GraphMailSender`) that gets a 408 or 425 can now end with the non-retryable reason
+  `ambiguous`, as it already did for a 5xx: check the *Sent* folder before you send it again.
+- Messages in the Messenger failure transport because of such an answer can be retried
+  (`php bin/console messenger:failed:retry`).
+- Messages already delivered without their body or a file because of such an oversize answer are not repaired by a retry.
+- A followed folder that always answers 408 or 425 now logs a notice on each sweep. It no longer gets a `syncError` or a
+  `MailboxFolderSyncFailedEvent`.
+- **Gmail: a 408 or 425 on the send, and any answer over the size limit, now end `unknown`** (`MailboxSendOutcomeUnknown`)
+  instead of `failed`, and the key is never sent again. Let a person check the *Sent* folder before you send with a new
+  key. A 429 of a normal size still releases the key.
+- **Graph inbound: new rejection reason `unavailable`** (`InboundAttachment::REJECTED_UNAVAILABLE`) for a file that Graph lists
+  but answers HTTP 404 for, and for an inline image it refuses for good.
+  It has no stream, like every rejected attachment. Check your handler if it matches every value of
+  `InboundAttachment::$rejection` without a default.
+- **Messages with only inline images** (Outlook mailbox sync and Graph inbound) now arrive with those images as inline
+  attachments. The sync makes one more request for such a message plus one per image (at most 20); the inbound processor
+  also downloads each accepted image. Other messages cost the same as before.
+- **Messages already stored without their inline images are not changed**, and nothing is imported again. A later sync of
+  the same message answers `Duplicate` and your sink decides: `SyncedMessage::$attachments` then carries the images, so
+  it may add them to a stored message that has none (never add them twice). The inbound processor skips a message it has
+  already processed. The images stay in the mailbox.
+
 ## To 2.17.2
 
 From **2.17.1**:

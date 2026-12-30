@@ -15,8 +15,9 @@ use function rewind;
  * (capped, read-only for the host, deleted when MailKit finishes the message: copy it inside
  * {@see GraphInboundHandlerInterface::handle()}); its content type is the one **detected** from the bytes (finfo),
  * never the declared one. A **rejected** attachment has no stream and a reason: `type` (detected type not allowed),
- * `size`, `count`, `total_size`, `unsupported` (item / reference attachment, e.g. an attached e-mail) or `extension` (a dangerous extension such as `.html`,
- * `.svg`, `.js`, `.exe`, see {@see InboundFileTypes::DANGEROUS_EXTENSIONS}).
+ * `size`, `count`, `total_size`, `unsupported` (item / reference attachment, e.g. an attached e-mail), `extension` (a
+ * dangerous extension such as `.html`, `.svg`, `.js`, `.exe`, see {@see InboundFileTypes::DANGEROUS_EXTENSIONS}) or
+ * `unavailable` (Graph lists the file but does not give it; the message is readable).
  *
  * Store and serve accepted files under {@see $safeFilename} (extension consistent with the detected type), with the
  * detected `Content-Type`, `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff`. ZIP archives and
@@ -43,6 +44,9 @@ final class InboundAttachment
 
     /** Rejection: a dangerous extension (`.html`, `.svg`, `.js`, `.exe`…), whatever the bytes (audit NQ-L3). */
     public const REJECTED_EXTENSION = 'extension';
+
+    /** Rejection: Graph lists the file but answers HTTP 404 for it, or refuses an inline image for good. */
+    public const REJECTED_UNAVAILABLE = 'unavailable';
 
     /**
      * @param string $filename neutralised file name

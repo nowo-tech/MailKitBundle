@@ -36,6 +36,7 @@ use Nowo\MailKitBundle\Sender\MailAddress;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
@@ -137,6 +138,9 @@ final class GraphMailboxGatewayTest extends TestCase
             [new GraphException('x', GraphException::REASON_THROTTLED, 429, null, null, 9), MailboxProviderFailure::TRANSIENT, 9],
             [GraphException::transport('delta'), MailboxProviderFailure::TRANSIENT, null],
             [new GraphException('x', GraphException::REASON_API, 503), MailboxProviderFailure::TRANSIENT, null],
+            [GraphException::status('get_message', 408, null, null), MailboxProviderFailure::TRANSIENT, null],
+            [GraphException::status('get_message', 425, null, null), MailboxProviderFailure::TRANSIENT, null],
+            [GraphException::status('get_message', 409, null, null), MailboxProviderFailure::REFUSED, null],
             [new GraphException('x', GraphException::REASON_TOO_LARGE, 200), MailboxProviderFailure::TOO_LARGE, null],
             [new GraphException('x', GraphException::REASON_API, 404, 'ErrorItemNotFound'), MailboxProviderFailure::NOT_FOUND, null],
             [new GraphException('x', GraphException::REASON_API, 400), MailboxProviderFailure::REFUSED, null],
@@ -467,6 +471,73 @@ final class GraphMailboxGatewayTest extends TestCase
         self::assertSame([], $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false])));
     }
 
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function inlineBodies(): iterable
+    {
+        yield 'quoted' => ['<p>Hi</p><img alt="a > b" src="cid:logo@x.example">'];
+        yield 'as in the Microsoft documentation' => ['<IMG src="cid:image001.jpg@01D26CD8.6C05F070">'];
+        yield 'single quotes and spaces' => ["<img src = ' cid:logo@x.example'>"];
+        yield 'unquoted' => ['<img src=cid:logo@x.example>'];
+        yield 'background attribute' => ['<td background="cid:logo@x.example">'];
+        yield 'style' => ['<div style="background:url(&quot;cid:logo@x.example&quot;)">'];
+    }
+
+    #[DataProvider('inlineBodies')]
+    public function testInlineImagesAreListedThoughGraphReportsNoAttachment(string $html): void
+    {
+        $this->graph->attachments['m1'] = [['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a1', 'name' => 'logo.png', 'contentType' => 'image/png', 'size' => 5, 'isInline' => true, 'contentId' => '<logo@x.example>']];
+        $refs                           = $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false, 'body' => ['contentType' => 'HTML', 'content' => $html]]));
+
+        self::assertCount(1, $refs);
+        self::assertSame(['logo.png', true, 'logo@x.example', true], [$refs[0]->filename, $refs[0]->inline, $refs[0]->contentId, $refs[0]->isDownloadable()]);
+        self::assertCount(3, $this->graph->requests, 'message, list, one Content-ID');
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function bodiesWithoutInlineImages(): iterable
+    {
+        yield 'remote image' => [['contentType' => 'html', 'content' => '<img src="https://cdn.example.net/cid:1.png"><p>cid:logo@x.example</p>']];
+        yield 'link' => [['contentType' => 'html', 'content' => '<a href="cid:logo@x.example">x</a>']];
+        yield 'text body' => [['contentType' => 'text', 'content' => '<img src="cid:logo@x.example">']];
+        yield 'no body' => [[]];
+        yield 'long blanks' => [['contentType' => 'html', 'content' => 'src=' . str_repeat(' ', 60_000)]];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('bodiesWithoutInlineImages')]
+    public function testAMessageWithoutInlineImagesCostsNoExtraRequest(array $body): void
+    {
+        self::assertSame([], $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false, 'body' => $body])));
+        self::assertCount(1, $this->graph->requests);
+    }
+
+    public function testARefusedListOfInlineImagesNeverKeepsTheMessageBack(): void
+    {
+        $log     = new RecordingLogger();
+        $gateway = new GraphMailboxGateway(new GraphApiClient($this->graph->client(), null), new GraphMessageNormalizer(new MailHtmlSanitizer(RemoteImages::Blocked)), 65_536, $log);
+        $inline  = $this->fetch('m1', ['hasAttachments' => false, 'body' => ['contentType' => 'html', 'content' => '<img src="cid:logo@x.example">']]);
+        $flagged = $this->fetch('m2', ['hasAttachments' => true]);
+        foreach ([400 => 'ErrorInvalidRequest', 403 => 'ErrorItemAccessRefused'] as $status => $code) {
+            $log->records          = [];
+            $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments?') ? MailboxGraphFake::json(['error' => ['code' => $code, 'message' => 'secret payload']], $status) : null;
+            self::assertSame([], $gateway->attachments($this->session(), $inline));
+            self::assertSame([['level' => 'warning', 'message' => 'Microsoft Graph refused the attachment list of a message with inline images; the message is delivered without them.', 'context' => ['bundle' => 'NowoMailKitBundle', 'mailbox' => 'mbx-ana', 'operation' => 'list', 'status' => $status, 'code' => $code]]], $log->records);
+            // A message Graph reports with attachments keeps its behaviour.
+            $this->expectFailure(MailboxProviderFailure::REFUSED, fn (): array => $gateway->attachments($this->session(), $flagged));
+        }
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], 408) : null;
+        $this->expectFailure(MailboxProviderFailure::TRANSIENT, fn (): array => $gateway->attachments($this->session(), $inline));
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments?') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorAccessDenied']], 403) : null;
+        $this->expectException(MailboxGrantFailure::class);
+        $gateway->attachments($this->session(), $inline);
+    }
+
     public function testAGoneInlineAttachmentIsUnavailableAndARefusedLookupIsNot(): void
     {
         $this->graph->attachments['m1'] = [
@@ -497,9 +568,26 @@ final class GraphMailboxGatewayTest extends TestCase
     {
         $this->graph->attachments['m1'] = [['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a1', 'name' => 'a.png', 'isInline' => true]];
         $this->graph->messages['m1']    = MailboxGraphFake::message('m1', ['hasAttachments' => true]);
-        foreach ([429, 503] as $status) {
+        foreach ([408, 425, 429, 500, 503] as $status) {
             $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], $status) : null;
             $this->expectFailure(MailboxProviderFailure::TRANSIENT, fn (): array => $this->gateway->attachments($this->session(), $this->fetch('m1')));
+        }
+    }
+
+    public function testAnOversizedTransientAnswerIsRetriedWithItsRetryAfter(): void
+    {
+        $this->graph->messages['m1'] = MailboxGraphFake::message('m1');
+        foreach ([408 => null, 425 => null, 429 => 9, 500 => null, 503 => 9] as $status => $retryAfter) {
+            $this->graph->requests = [];
+            $this->graph->override = static fn (): MockResponse => new MockResponse(str_repeat('x', 300_000), ['http_code' => $status, 'response_headers' => ['retry-after' => '9']]);
+
+            try {
+                $this->fetch('m1');
+                self::fail('Expected a provider failure.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertSame([MailboxProviderFailure::TRANSIENT, $status, $retryAfter], [$failure->reason, $failure->status, $failure->retryAfter]);
+            }
+            self::assertCount(1, $this->graph->requests, 'not read again as an oversized message');
         }
     }
 

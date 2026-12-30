@@ -234,6 +234,28 @@ final class GmailMailboxGatewayTest extends TestCase
         $this->expectFailure(MailboxProviderFailure::REFUSED, fn (): SubmittedMessage => $this->gateway->submit($this->session(), new PreparedMessage('x', 'x@y')), 400);
     }
 
+    public function testAnAnswerOverTheSizeLimitKeepsItsStatusAndRetryAfter(): void
+    {
+        foreach ([400 => MailboxProviderFailure::TOO_LARGE, 408 => MailboxProviderFailure::TRANSIENT, 425 => MailboxProviderFailure::TRANSIENT, 429 => MailboxProviderFailure::TRANSIENT, 503 => MailboxProviderFailure::TRANSIENT] as $status => $reason) {
+            $this->google->override = static fn (): MockResponse => new MockResponse(str_repeat('x', 70_000), ['http_code' => $status, 'response_headers' => ['Retry-After' => '7']]);
+
+            try {
+                $this->gateway->account($this->session());
+                self::fail('Over the size limit.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertSame([$reason, $status, 7], [$failure->reason, $failure->status, $failure->retryAfter]);
+            }
+
+            // After the submit nothing is read into an answer that could not be read.
+            try {
+                $this->gateway->submit($this->session(), new PreparedMessage('x', 'x@y'));
+                self::fail('Over the size limit.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertSame([MailboxProviderFailure::TRANSIENT, null], [$failure->reason, $failure->status]);
+            }
+        }
+    }
+
     /**
      * @return iterable<string, array{int, array<mixed>, string}>
      */
@@ -249,6 +271,8 @@ final class GmailMailboxGatewayTest extends TestCase
         yield 'daily limit' => [403, $error(403, 'dailyLimitExceeded'), 'transient'];
         yield 'rate limit 429' => [429, $error(429, 'rateLimitExceeded', 'RESOURCE_EXHAUSTED'), 'transient'];
         yield '503' => [503, [], 'transient'];
+        yield '408' => [408, [], 'transient'];
+        yield '425' => [425, [], 'transient'];
         yield '404' => [404, $error(404, 'notFound'), 'not_found'];
         yield '413' => [413, [], 'too_large'];
         yield 'api not enabled 403' => [403, $error(403, 'accessNotConfigured', 'PERMISSION_DENIED'), 'refused'];

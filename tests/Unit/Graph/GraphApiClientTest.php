@@ -9,6 +9,7 @@ use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Graph\GraphTokenProvider;
 use Nowo\MailKitBundle\Tests\Support\GraphApiMock;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpClient\Exception\TransportException;
@@ -274,5 +275,59 @@ final class GraphApiClientTest extends TestCase
             self::assertSame('ErrorItemNotFound', $e->graphCode);
         }
         self::assertSame($before, ftell($sink));
+    }
+
+    /**
+     * @return iterable<string, array{int, string, int|null}>
+     */
+    public static function transientStatuses(): iterable
+    {
+        yield 'request timeout' => [408, GraphException::REASON_API, null];
+        yield 'too early' => [425, GraphException::REASON_API, null];
+        yield 'throttled' => [429, GraphException::REASON_THROTTLED, 7];
+        yield 'internal error' => [500, GraphException::REASON_API, null];
+        yield 'unavailable' => [503, GraphException::REASON_THROTTLED, 7];
+        yield 'gateway timeout' => [504, GraphException::REASON_API, null];
+        yield 'bandwidth' => [509, GraphException::REASON_API, null];
+    }
+
+    #[DataProvider('transientStatuses')]
+    public function testATransientAnswerIsRetryableWhateverItsSize(int $status, string $reason, ?int $retryAfter): void
+    {
+        foreach ([10, 5000] as $bytes) {
+            $this->mock->override = static fn (string $method, string $url): ?MockResponse => str_contains($url, 'graph.microsoft.com')
+                ? new MockResponse(str_repeat('secret-body', $bytes), ['http_code' => $status, 'response_headers' => ['Retry-After' => '7']])
+                : null;
+            $sink = fopen('php://memory', 'w+');
+            self::assertIsResource($sink);
+            foreach (['call', 'download'] as $kind) {
+                try {
+                    $kind === 'call'
+                        ? $this->api()->call(GraphApiMock::mailboxA(), 'GET', '/users/x/messages/1', [], [200], 'read message', 1000)
+                        : $this->api()->download(GraphApiMock::mailboxA(), '/users/x/messages/1/attachments/a/$value', $sink, 1000, 'read message');
+                    self::fail('Expected a Graph failure.');
+                } catch (GraphException $failure) {
+                    self::assertTrue($failure->isRetryable(), $kind . ' ' . $bytes);
+                    self::assertSame([$reason, $status, $retryAfter], [$failure->reason, $failure->status, $failure->retryAfter]);
+                    self::assertStringNotContainsString('secret-body', $failure->getMessage());
+                }
+            }
+            self::assertSame(0, ftell($sink), 'an error body never reaches the sink');
+        }
+        self::assertStringNotContainsString('secret-body', print_r($this->logger->records, true));
+    }
+
+    public function testAnOversizedPermanentAnswerIsStillTooLarge(): void
+    {
+        foreach ([200, 400, 403, 404, 409] as $status) {
+            $this->mock->override = static fn (string $method, string $url): ?MockResponse => str_contains($url, 'graph.microsoft.com') ? new MockResponse(str_repeat('x', 5000), ['http_code' => $status]) : null;
+
+            try {
+                $this->api()->call(GraphApiMock::mailboxA(), 'GET', '/users/x/messages/1', [], [200], 'read message', 1000);
+                self::fail('Expected a Graph failure.');
+            } catch (GraphException $failure) {
+                self::assertSame([GraphException::REASON_TOO_LARGE, $status, false], [$failure->reason, $failure->status, $failure->isRetryable()]);
+            }
+        }
     }
 }

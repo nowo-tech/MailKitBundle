@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\Graph;
 
 use RuntimeException;
 
+use function in_array;
 use function preg_match;
 use function sprintf;
 
@@ -135,13 +136,24 @@ final class GraphException extends RuntimeException
     }
 
     /**
-     * True when retrying later may succeed (throttling, transient network failure, 5xx).
+     * HTTP statuses that say nothing about the request itself: 408, 425, 429 and every 5xx. Retried later, never kept as
+     * a permanent refusal.
+     *
+     * @internal
+     */
+    public static function isTransientStatus(int $status): bool
+    {
+        return in_array($status, [408, 425, 429], true) || $status >= 500;
+    }
+
+    /**
+     * True when retrying later may succeed (throttling, transient network failure, 408, 425, 5xx).
      */
     public function isRetryable(): bool
     {
         return $this->reason === self::REASON_THROTTLED
             || $this->reason === self::REASON_TRANSPORT
-            || ($this->reason === self::REASON_API && $this->status !== null && $this->status >= 500);
+            || ($this->reason === self::REASON_API && $this->status !== null && self::isTransientStatus($this->status));
     }
 
     /**

@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use InvalidArgumentException;
 use LogicException;
 use Nowo\MailKitBundle\Concurrency\StorageConflicts;
+use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxGrantFailure;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxNotActive;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
@@ -430,14 +431,15 @@ final readonly class MailboxSender implements MailboxSenderInterface
     }
 
     /**
-     * A failed submit of a send-only provider: a provider answer in 4xx (or a failure before the request) sent nothing:
-     * `released` for a grant, token or rate-limit failure, `failed` for another refusal; anything else is `unknown`.
+     * A failed submit of a send-only provider: a definite 4xx answer (or a failure before the request) sent nothing:
+     * `released` for a grant, token or rate-limit failure (429 included), `failed` for another refusal. Anything else is
+     * `unknown`, also 408 and 425, which prove nothing about the message, and an answer that could not be read.
      *
      * @throws Throwable
      */
     private function afterDirectFailure(MailboxSettings $settings, string $key, string $token, Throwable $failure, bool $submitted): SentMessage
     {
-        $answered = $failure instanceof MailboxProviderFailure && $failure->status !== null && $failure->status >= 400 && $failure->status < 500;
+        $answered = $failure instanceof MailboxProviderFailure && $failure->status !== null && $failure->status >= 400 && ($failure->status === 429 || !GraphException::isTransientStatus($failure->status));
         if ($submitted && !$answered && !$failure instanceof MailboxGrantFailure) {
             if (!$this->store->updateSend($settings->id, $key, $token, SendState::Sending, SendState::Unknown, ['reason' => 'submit_unconfirmed'])) {
                 return $this->lostOutcome($settings->id, $key, $settings->provider);

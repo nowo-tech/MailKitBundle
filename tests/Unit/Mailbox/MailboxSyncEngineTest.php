@@ -450,7 +450,7 @@ final class MailboxSyncEngineTest extends TestCase
     public function testATransientContentIdLookupFailureIsRetried(): void
     {
         $this->messageWithInlineImages();
-        foreach ([429, 503, 500, 0] as $status) {
+        foreach ([408, 425, 429, 503, 500, 0] as $status) {
             $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-') ? ($status === 0 ? new MockResponse('', ['error' => 'connection reset']) : MailboxGraphFake::json(['error' => ['code' => 'x']], $status)) : null;
             $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
             $failures = $this->drain();
@@ -464,6 +464,39 @@ final class MailboxSyncEngineTest extends TestCase
         $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
         self::assertSame([], $this->drain());
         self::assertCount(1, $this->ports->stored);
+    }
+
+    public function testAMessageWithOnlyInlineImagesIsStoredOnceWithThem(): void
+    {
+        $this->messageWithInlineImages();
+        $this->graph->messages['m1']    = MailboxGraphFake::message('m1', ['hasAttachments' => false, 'body' => ['contentType' => 'html', 'content' => '<img src="cid:one@x.example"><img src="cid:two@x.example">']]);
+        $this->graph->messages['plain'] = MailboxGraphFake::message('plain');
+        foreach (['m1', 'm1', 'plain'] as $id) {
+            $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', $id));
+        }
+        self::assertSame([], $this->drain());
+
+        self::assertSame(["mbx-ana\nm1", "mbx-ana\nplain"], array_keys($this->ports->stored));
+        self::assertSame(["mbx-ana\nm1"], $this->ports->duplicates, 'the second sync of the same message adds nothing');
+        self::assertSame(['one@x.example', 'two@x.example'], array_map(static fn (AttachmentRef $a): ?string => $a->contentId, $this->ports->stored["mbx-ana\nm1"]->attachments));
+        self::assertCount(1, $this->graph->matching('/me/messages/plain'), 'no attachment request without cid: images');
+    }
+
+    public function testATransientAnswerNeverMarksAFolderRefused(): void
+    {
+        $this->engine->start($this->ana);
+        $this->drain();
+        foreach ([408, 425, 429, 502] as $status) {
+            $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/delta') ? MailboxGraphFake::json(['error' => ['code' => 'x']], $status) : null;
+
+            try {
+                $this->engine->sweepFolder($this->ana, 'inbox');
+                self::fail('Expected a provider failure.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertTrue($failure->isRetryable());
+            }
+            self::assertNull($this->engine->status($this->ana)->folders[0]->syncError);
+        }
     }
 
     /**

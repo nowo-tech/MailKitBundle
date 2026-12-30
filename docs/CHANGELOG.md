@@ -58,6 +58,47 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `InboundAttachment::REJECTED_UNAVAILABLE` (`unavailable`): rejection reason of a file that Graph lists but does not give.
+
+### Fixed
+
+- **A transient answer of Microsoft Graph is always transient.** HTTP 408 and 425 were taken for a definite refusal, and
+  so was a 408, 425, 429 or 5xx whose error page was larger than the size limit of the call. They now behave like any
+  429 or 5xx: the call is retried later and `Retry-After` is kept (429 / 503).
+  - Graph inbound: such an answer no longer hands a message over without its body, a file or a Content-ID.
+  - Mailbox sync: it no longer ends a fetch for good, records a refused folder or leaves a folder without subscription.
+  - Send from a mailbox: it no longer sets the key to `failed`. Before the submit the key is released; after the submit
+    the state of the draft decides, as for a timeout.
+  - Send from a shared mailbox (`GraphMailSender`): HTTP 408 and 425 are ambiguous like a 5xx, so the state of the draft
+    decides.
+  - Unchanged: any other 4xx, and an answer over the size limit with another status.
+- **Gmail: HTTP 408 and 425 on the send end `unknown`,** like a 5xx or a timeout, and so does any answer over the size
+  limit, whatever its status: `MailboxSendOutcomeUnknown`, and the key is never sent again. Before, such a 4xx ended `failed`.
+  Unchanged: a 429 of a normal size, and a 403 with a rate or sending limit, release the key. To the account check, before
+  the message is handed over, a 408, 425, 429 or 5xx releases the key, whatever its size.
+- **A message with only inline images keeps them (Microsoft Graph).** Graph's `hasAttachments` does not count inline
+  attachments, so the mailbox sync and the Graph inbound processor stored such a message without its images and without
+  a warning. They now ask for the attachments too when the HTML body refers to a `cid:` image.
+  - A message without such a reference costs no extra request. The attachment limits are the same as before.
+  - If Graph refuses the list for good, the message is delivered without them, as before, now with one warning. If it
+    refuses one image, the inbound processor rejects that image as `unavailable` and keeps the others.
+- **Graph inbound: an attachment that is gone no longer blocks its message.** When Graph lists a file but answers HTTP 404
+  for it, the message is handed over with that attachment rejected as `unavailable`
+  (`InboundAttachment::REJECTED_UNAVAILABLE`) and one warning.
+  - Only after proof: the message is read again with the same credentials, then the file once more, then the list of
+    attachments, which must still have the file. A file that left the list may have been replaced, so the call fails and
+    the retry takes the new list. If the message cannot be read (mailbox gone, permission withdrawn, throttling) or the
+    code names the mailbox, the call fails and is retried, as before.
+  - Unchanged: HTTP 400 and any 403 on a file still fail the message, except on an inline image of a message that Graph
+    reports without attachments (see above).
+
+### Documentation
+
+- One summary warning per message is logged when Content-ID lookups are refused, **besides** the Graph client's own
+  warning for each refused call: N refused inline images give N + 1 warnings.
+
 ## [2.17.2] - 2026-12-30
 
 ### Fixed

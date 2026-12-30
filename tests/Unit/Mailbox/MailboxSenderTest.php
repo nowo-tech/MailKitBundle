@@ -37,6 +37,7 @@ use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RecordingPurgeHold;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -320,6 +321,41 @@ final class MailboxSenderTest extends TestCase
         self::assertSame(['DRAFT-1'], $this->graph->drafts, 'no second draft');
         self::assertSame('sent', $this->row()['status']);
         self::assertTrue($this->sender->send($this->ana, $this->mail())->replayed);
+    }
+
+    /**
+     * @return iterable<string, array{int, string}>
+     */
+    public static function transientSubmits(): iterable
+    {
+        yield 'request timeout' => [408, '{}'];
+        yield 'too early' => [425, '{}'];
+        yield 'throttled' => [429, '{}'];
+        yield 'throttled, answer over the size limit' => [429, str_repeat('x', 17_000_000)];
+    }
+
+    #[DataProvider('transientSubmits')]
+    public function testATransientAnswerOfTheSubmitIsReconciledNotRefusedForGood(int $status, string $body): void
+    {
+        $calls                 = 0;
+        $this->graph->override = static function (string $method, string $path) use (&$calls, $status, $body): ?MockResponse {
+            return $method === 'POST' && str_contains($path, '/send') && ++$calls === 1 ? new MockResponse($body, ['http_code' => $status]) : null;
+        };
+
+        try {
+            $this->sender->send($this->ana, $this->mail());
+            self::fail('The submit timed out.');
+        } catch (MailboxSendInProgress $pending) {
+            self::assertTrue($pending->reconciling);
+        }
+        self::assertSame('sending', $this->row()['status']);
+        self::assertSame([], $this->graph->deleted);
+
+        $this->clock->modify('+122 seconds');
+        self::assertSame([], $this->drain());
+        self::assertSame(['DRAFT-1'], $this->graph->drafts, 'no second draft');
+        self::assertSame(['DRAFT-1'], $this->graph->delivered);
+        self::assertSame('sent', $this->row()['status']);
     }
 
     public function testAnAmbiguousSubmitThatWasDeliveredIsMarkedSent(): void

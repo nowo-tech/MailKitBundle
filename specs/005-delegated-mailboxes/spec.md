@@ -64,7 +64,7 @@ same `SyncedMessage` shape as for Outlook.
 
 **Given** a person connected Gmail with `openid email gmail.send` only, **When** the host sends a new message with an
 idempotency key, **Then** it leaves from that address once, `send()` returns the Gmail ids and thread key, a retry with
-the key replays them, a timeout or 5xx is reported unknown and never resent, and the mailbox shows as send-only (no
+the key replays them, a timeout, 408, 425, 5xx or an answer over the size limit is reported unknown and never resent, and the mailbox shows as send-only (no
 inbox, nothing synced).
 
 ## Requirements
@@ -109,7 +109,7 @@ inbox, nothing synced).
   transaction, 409 `CONFLICT_001` / `CONFLICT_002` on MailKit's routes. Design §9.
 - **FR-013** Grant failure: one conditional transition to `PausedGrant`, one `MailboxGrantFailedEvent` after commit,
   unrecoverable Messenger failure, no retry until `resume()`; only grant, consent and account errors pause. Transient
-  errors (429, 5xx, timeouts) retry with backoff (Q-MB-12).
+  errors (408, 425, 429, 5xx, timeouts) retry with backoff (Q-MB-12).
 - **FR-014** Metering: `MailboxCallObserverInterface::called(ProviderCall)` after every provider call (mailbox id,
   operation label, status, duration, bytes, retry-after, quota units; never URLs, ids of messages, addresses or
   bodies) **and** the `mailboxes.http_client` option for HttpLog (Q-MB-13).

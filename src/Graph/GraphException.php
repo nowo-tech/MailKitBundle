@@ -6,6 +6,7 @@ namespace Nowo\MailKitBundle\Graph;
 
 use RuntimeException;
 
+use function in_array;
 use function preg_match;
 use function sprintf;
 
@@ -142,7 +143,7 @@ final class GraphException extends RuntimeException
      */
     public static function isTransientStatus(int $status): bool
     {
-        return $status === 408 || $status === 425 || $status === 429 || $status >= 500;
+        return in_array($status, [408, 425, 429], true) || $status >= 500;
     }
 
     /**

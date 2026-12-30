@@ -37,7 +37,7 @@
   - [Gmail send-only (2.6.0, opt-in)](#gmail-send-only-260-opt-in)
   - [Behaviour change: `MailboxSettings` refuses folders for Gmail](#behaviour-change-mailboxsettings-refuses-folders-for-gmail)
   - [For code that used internal classes (2.6.0)](#for-code-that-used-internal-classes-260)
-  - [Owner / Beacon checklist before enabling Gmail](#owner--beacon-checklist-before-enabling-gmail)
+  - [Owner / host checklist before enabling Gmail](#owner--host-checklist-before-enabling-gmail)
 - [To 2.5.0](#to-250)
   - [Delegated mailboxes (2.5.0, opt-in)](#delegated-mailboxes-250-opt-in)
 - [To 2.2.2](#to-222)
@@ -98,7 +98,7 @@
 - [To 1.0.0 (initial release)](#to-100-initial-release)
   - [Requirements](#requirements)
   - [Enable and configure](#enable-and-configure)
-  - [Migrating from an in-app mailer (Beacon-style)](#migrating-from-an-in-app-mailer-beacon-style)
+  - [Migrating from an in-app mailer](#migrating-from-an-in-app-mailer)
   - [Template contract](#template-contract)
   - [Breaking changes](#breaking-changes)
 
@@ -297,7 +297,7 @@ composer update nowo-tech/mail-kit-bundle
 No schema change, no new dependency. Everything is additive and the default behaviour is unchanged (no extra Graph
 call, no extra permission).
 
-- **Internal-sender verdict** (opt-in, Beacon spec 294): `GraphInboundMessage::$internalSender`
+- **Internal-sender verdict** (opt-in, host application spec 294): `GraphInboundMessage::$internalSender`
   (`InternalSenderResult`: `internal`, or `none` with an `InternalSenderReason`), `InboundSenderPolicy::accepts()` and
   the config `nowo_mail_kit.graph.inbound.internal_sender` ([CONFIGURATION](CONFIGURATION.md#graphinboundinternal_sender-2150),
   [USAGE](USAGE.md#internal-senders-2150)). To turn it on:
@@ -323,7 +323,7 @@ call, no extra permission).
   read whole. Map it to your own drop / quarantine reason instead of a generic `oversized`
   ([USAGE](USAGE.md#read-only-imap-mailboxes-2120)). A message with more than `ImapMessageParser::MAX_HEADERS` (1000)
   header fields is **not** bounded: the fields after the 1000th are dropped silently, the body is still read, and
-  `boundReason` stays null (agreed with Beacon: no reason for that truncation).
+  `boundReason` stays null (agreed with the host application: no reason for that truncation).
 - **Residual risk (probe P-3 waived by the owner).** No live probe was run for `X-MS-Exchange-Organization-*` headers
   forged by an external sender: the verdict relies on Exchange Online's header firewall, which strips and re-stamps
   them on inbound mail (Microsoft's documentation; the P-2 and P-4 headers show `Anonymous` / `Incoming`). Remaining
@@ -345,11 +345,11 @@ No schema change, no new dependency and nothing to configure: everything is addi
 - **Raw inbound messages**: a bounded raw-MIME reader (`Mailbox\Mime\RawMimeReaderInterface`, public service), a From
   parser (`Mailbox\Address\MailboxParser`), a host-agnostic sender verdict (`AuthenticationResults::fromTrusted()` →
   `SenderVerdict`) and a loop detector (`Mailbox\Mime\LoopDetector`). See
-  [USAGE — Raw inbound messages](USAGE.md#raw-inbound-messages-2140). If you ship your own reader or policies (Beacon:
+  [USAGE — Raw inbound messages](USAGE.md#raw-inbound-messages-2140). If you ship your own reader or policies (the host application:
   `NativeMimeMessageReader`, `MailAddressParser`, `InboundAuthenticationPolicy`, `InboundLoopPolicy`), make them
   adapters over these and keep your tests as the contract; then delete the copies. Mapping of the differences:
 
-  | Your copy (Beacon) | MailKit 2.14.0 |
+  | Your copy (the host application) | MailKit 2.14.0 |
   |---|---|
   | `InboundDropReason::Unparsable` for a header block too large / too many fields | `RawMimeRejection::HeadersTooLarge` / `TooManyHeaders` (map both to your `unparsable` if you keep one reason) |
   | A file over the limit: empty `bytes` | Empty `bytes` **and** `RawMimeFile::$oversized = true` |
@@ -369,7 +369,7 @@ No schema change, no new dependency and nothing to configure: everything is addi
 - `InboundFileTypes::dangerous()` and `DANGEROUS_EXTENSIONS` are now a stable public contract; `extension()` ignores
   trailing dots, white space and invisible characters.
 - `AuthenticationResults::fromTrusted()` / `fromPassingDomains()` / `domainsAligned()` (new in 2.14.0) align strictly
-  unless you pass an `OrganizationalDomainInterface`; Beacon's `InboundAuthenticationPolicy::aligned()` was relaxed
+  unless you pass an `OrganizationalDomainInterface`; the host application's `InboundAuthenticationPolicy::aligned()` was relaxed
   (subdomains): give the port if you relied on that.
 
 ## To 2.13.0
@@ -673,7 +673,7 @@ Contract: [TEMPLATES — Stored e-mail templates](TEMPLATES.md#stored-e-mail-tem
 
 1. Require `symfony/html-sanitizer` (the build fails without it when templates are on) and keep doctrine/doctrine-bundle.
 2. Implement `Template\Port\TemplatePermissionInterface` and set `templates.permission` (without it everything is
-   denied). Beacon: `ManageShared` ⇐ `crm.manage`; `Personal` / `UseShared` ⇐ CRM members of the organisation; check
+   denied). The host application: `ManageShared` ⇐ `crm.manage`; `Personal` / `UseShared` ⇐ CRM members of the organisation; check
    that the person belongs to the actor's tenant (required: MailKit trusts the tenant it is given).
 3. With `personal_data.enabled` and UserKit: implement `Template\Port\TemplateOwnerResolverInterface` and set
    `templates.owner_resolver` (the build fails otherwise). The new `email_templates` eraser deletes a person's personal
@@ -751,7 +751,7 @@ gains a trailing optional `$provider` argument (no break).
 `Mailbox\Engine\SubmitTokenRejected` takes an optional provider name; new internal `SendOnlyMailboxGatewayInterface`,
 `PreparedMessage`, `SubmittedMessage`, `Mailbox\Gmail\GmailApiClient` and `GmailMailboxGateway`.
 
-### Owner / Beacon checklist before enabling Gmail
+### Owner / host checklist before enabling Gmail
 
 1. In Google Cloud, on the consent screen's Data access, re-add exactly `openid`, `email` and
    `https://www.googleapis.com/auth/gmail.send`, and remove any leftover `gmail.readonly` from an earlier plan.
@@ -1862,7 +1862,7 @@ Nothing to do: the branded e-mail layout (spec 220 S7) is opt-in.
   `BrandAssetReaderInterface`). `brand-contracts` stays optional (`suggest`; versions outside 1.x conflict). Without it,
   or with `nowo_mail_kit.brand: off`, the layout prints `brand.name` / `brand.colors`.
 - **Images are CID parts**, PNG / JPEG / WebP only: an SVG logo (also a committed default asset) is not sent. Give
-  e-mails a raster `logo_light` or `mark`. Hosts that embedded their logo by path (Beacon's `EmailTemplateRenderer`
+  e-mails a raster `logo_light` or `mark`. Hosts that embedded their logo by path (the host application's `EmailTemplateRenderer`
   LOGO / MASCOT paths) can switch to `embed($email, 'mark')` / `embed($email, 'extra.email_mascot')`.
 - **Messenger:** call `apply()` where the e-mail is built; the brand view and image parts are serialised with the
   message, so each queued e-mail carries up to `brand.max_total_bytes` (1 MiB by default, 5 MiB at most) in the
@@ -2051,7 +2051,7 @@ No code change is required. Review two defaults:
 4. Add `access_control` rules for `/admin/mail` and `/admin/settings`.
 5. Schedule `nowo:mail-kit:log:purge`.
 
-### Migrating from an in-app mailer (Beacon-style)
+### Migrating from an in-app mailer
 
 Apps that kept the mailer DSN, sender and Resend key in their own settings entity and wrapped the mailer themselves:
 

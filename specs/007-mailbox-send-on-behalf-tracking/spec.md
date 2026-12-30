@@ -8,7 +8,7 @@
 **Baseline**: [`../001-baseline/spec.md`](../001-baseline/spec.md) · builds on [spec 005](../005-delegated-mailboxes/spec.md)
 and the 1.10 open / click tracking  
 **Contract**: [`docs/USAGE.md` — Sending on behalf, signature and tracking](../../docs/USAGE.md#sending-on-behalf-signature-and-tracking-2110)  
-**Requested by**: Beacon requests 2026-11-29 "mailbox send tracking" (spec 254 block B FR-022, D-20261112-19) and
+**Requested by**: host application requests 2026-11-29 "mailbox send tracking" (spec 254 block B FR-022, D-20261112-19) and
 "sent on behalf" (D-20261129-15 point 2: send() records the writer id + name, a signature hook for the host, and send()
 returns the provider message id). Respects Q-MB-1..22 and the Gmail send-only scope (`gmail.send`).
 
@@ -24,7 +24,7 @@ rewriter, table, events and GDPR port as Mailer sends. Both are opt-in; nothing 
 
 ### US-1 — A reply written on the owner's behalf (P1)
 
-**Given** `signature_provider` and `send.on_behalf_header: X-Sent-On-Behalf-Of`, **When** Beacon sends a reply from
+**Given** `signature_provider` and `send.on_behalf_header: X-Sent-On-Behalf-Of`, **When** the host application sends a reply from
 soporte@ with `onBehalfOf: (u-1, "Ana Ruiz")`, **Then** the From is soporte@ (no `Sender`), the text ends with a blank
 line and Ana's signature, the HTML with the escaped signature in a `<p>`, the draft carries `X-Sent-On-Behalf-Of: Ana Ruiz`
 (set when Graph creates the reply draft), a writer row is stored, `send()` answers `SentMessage` with the provider id and
@@ -112,6 +112,6 @@ longer name the writer. Purge and disconnect delete writer rows with their send 
 
 ## Out of scope / open
 
-- A live-tenant check that Graph accepts `internetMessageHeaders` on `createReply` (Beacon checks it; gated by
+- A live-tenant check that Graph accepts `internetMessageHeaders` on `createReply` (the host application checks it; gated by
   `on_behalf_header_on_replies`, off by default).
 - Tracking of messages with more than one recipient (as for Mailer sends).

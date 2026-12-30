@@ -201,12 +201,12 @@ Every Nowo bundle with Spec Kit must ship:
 **Audit command (maintainers):**
 
 ```bash
-find src config -type f | wc -l
+find src -type f | wc -l
 ```
 
 The **Total production sources** row in `code-inventory.md` must match this count.
 
-In **MailKitBundle**, the baseline inventory covers **35/35** files (33 under `src/` + 2 route imports under `config/routes/`) — see [`specs/001-baseline/code-inventory.md`](../specs/001-baseline/code-inventory.md).
+In **MailKitBundle**, the baseline inventory covers **428/428** files under `src/` — see [`specs/001-baseline/code-inventory.md`](../specs/001-baseline/code-inventory.md).
 
 ---
 

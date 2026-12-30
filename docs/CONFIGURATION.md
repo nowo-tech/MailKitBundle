@@ -312,7 +312,7 @@ that do not use them.
 
 ## graph
 
-Since 1.8 (Beacon spec 229). Opt-in: with `enabled: false` (default) no Graph service is registered and nothing
+Since 1.8 (host application spec 229). Opt-in: with `enabled: false` (default) no Graph service is registered and nothing
 changes. Microsoft 365 setup: [MICROSOFT-GRAPH-SETUP.md](MICROSOFT-GRAPH-SETUP.md); code:
 [USAGE — Microsoft Graph](USAGE.md#microsoft-graph-shared-mailbox).
 
@@ -347,7 +347,7 @@ Profile names: letters, digits, `_`, `.`, `-` (at most 64 characters). The conta
 
 ### graph.inbound
 
-Since 1.9 (Beacon spec 229 block B). Opt-in; needs `graph.enabled`, symfony/messenger and doctrine/doctrine-bundle
+Since 1.9 (host application spec 229 block B). Opt-in; needs `graph.enabled`, symfony/messenger and doctrine/doctrine-bundle
 (DBAL), plus symfony/html-sanitizer and the PHP fileinfo extension. Usage: [USAGE — Inbound mail](USAGE.md#inbound-mail-from-a-graph-mailbox).
 
 | Key | Default | Description |
@@ -389,7 +389,7 @@ Opt-in internal-sender verdict of Graph inbound messages (`GraphInboundMessage::
 | `failure_backoff` | `60` | Seconds without a new Graph refresh after a failure (10 – 900); verdicts stay `domains_unavailable`. |
 | `require_originating` | `true` | Also require `X-MS-Exchange-Organization-MessageDirectionality: Originating`. Literal boolean. |
 | `auth_source_suffixes` | `['.prod.outlook.com']` | `AuthSource` must end with one (leading dot required: a label boundary; at least one). A sanity check, not proof: external and cross-tenant mail has such an AuthSource too. |
-| `auth_mechanisms` | `[]` | Optional allow-list of `AuthMechanism` values (2 hex digits; `04` was seen on internal mail of Beacon's tenant); empty = any. |
+| `auth_mechanisms` | `[]` | Optional allow-list of `AuthMechanism` values (2 hex digits; `04` was seen on internal mail of the host application's tenant); empty = any. |
 | `require_email_service` | `true` | Keep only domains whose `supportedServices` contains `Email`. Literal boolean. |
 | `max_domains` | `1000` | Most `/domains` entries read (1 – 10000); more = `too_many`, fail closed. |
 
@@ -582,7 +582,7 @@ doctrine/doctrine-bundle (DBAL; the ORM only adds the `postGenerateSchema` liste
 
 ## tracking
 
-Since 1.10 (Beacon spec 230 block B). Opt-in: with `enabled: false` (default) no service, route, table, command or
+Since 1.10 (host application spec 230 block B). Opt-in: with `enabled: false` (default) no service, route, table, command or
 handler is added and every e-mail goes out exactly as in 1.9. Needs doctrine/doctrine-bundle (DBAL). Usage:
 [USAGE — Open and click tracking](USAGE.md#open-and-click-tracking); privacy notes: [SECURITY](SECURITY.md#e-mail-open-and-click-tracking-110).
 

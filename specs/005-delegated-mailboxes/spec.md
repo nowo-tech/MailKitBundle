@@ -9,7 +9,7 @@
 **Package**: `nowo-tech/mail-kit-bundle`  
 **Baseline**: [`../001-baseline/spec.md`](../001-baseline/spec.md)  
 **Design**: [`../../docs/design/DELEGATED_MAILBOXES.md`](../../docs/design/DELEGATED_MAILBOXES.md)  
-**Requested by**: symfony-beacon spec 255 "Mail inbox" (D-20261123-14, T001), spec 236, spec 254 block B  
+**Requested by**: host application spec 255 "Mail inbox" (D-20261123-14, T001), spec 236, spec 254 block B  
 **Depends on**: nothing new for 2.5.0 (`symfony/html-sanitizer`, `symfony/messenger`, `doctrine/dbal`,
 `nowo-tech/transaction-doctrine` as today); 2.6.0 adds `firebase/php-jwt` to `suggest` (Gmail push only) *(superseded by FR-019, send-only, owner decision D-20261124-09: Gmail has no sync or push and 2.6.0 adds no dependency)*
 
@@ -118,7 +118,7 @@ inbox, nothing synced).
   (Q-MB-14).
 - **FR-016** Worker mode (kernel reset off): no per-mailbox state in services; only JWKS cached (PSR-6).
 - **FR-017** Gmail (2.6.0) is off by default (`gmail.enabled: false`, no extra "verified" flag) and needs topic and push
-  settings to build; Beacon's Google phase-2 checklist (verification + CASA) gates production (Q-MB-18). *Superseded by FR-019 (send-only, owner decision D-20261124-09): no topic, push or CASA; only `gmail.send` verification is needed.*
+  settings to build; the host application's Google phase-2 checklist (verification + CASA) gates production (Q-MB-18). *Superseded by FR-019 (send-only, owner decision D-20261124-09): no topic, push or CASA; only `gmail.send` verification is needed.*
 - **FR-018** Versions (Q-MB-19): 2.5.0 = ports + Graph (sync and attachments, then send: two PRs, one tag); 2.6.0 =
   Gmail. *Amended by D-20261124-09*: Gmail is phase B2, send-only (FR-019), after the 2.5.0 tag.
 - **FR-019** (phase B2, D-20261124-09) Gmail is **send-only**: scopes exactly `openid email gmail.send`; no

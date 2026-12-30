@@ -96,7 +96,7 @@ transports and provider bridges, or the content of the messages your application
 | **Oversized messages** (1.9) | Over `limits.max_message_bytes` the message is handed over without body or headers (`oversized`), so it is neither lost nor retried forever. |
 | **Duplicate processing / lost messages** (1.9) | Claims by SHA-256(profile, internetMessageId) in the bundle table (unique key; savepoint in an open host transaction); a host exception releases the claim; a crashed claim is taken over after `stale_claim_seconds`. |
 | **Tracking a security e-mail** (1.10) | Four independent layers: the `X-Mail-Kit-No-Track` header, the built-in security template patterns (always applied, plus `tracking.extra_never_track_templates`, before the host is asked), `skip_redacted` (any declared one-time value), and the host policy; credential-bearing links are never rewritten even inside a tracked e-mail. |
-| **Open redirect / link tampering through tracking** (1.10) | MailKit never redirects: it only replaces an allowed `href` with the URL the host rewriter returns (absolute http(s), ≤ 2048 characters, no white space or control characters, HTML-escaped). The redirect and its target checks belong to the rewriter's short-link service (Beacon: OutboundUrlGuard). |
+| **Open redirect / link tampering through tracking** (1.10) | MailKit never redirects: it only replaces an allowed `href` with the URL the host rewriter returns (absolute http(s), ≤ 2048 characters, no white space or control characters, HTML-escaped). The redirect and its target checks belong to the rewriter's short-link service (the host application: OutboundUrlGuard). |
 | **Pixel token forgery / enumeration** (1.10) | 128-bit random send ids, HMAC-SHA256 tokens (truncated to 128 bits), constant-time verification against every configured key, expiry; every outcome answers the same GIF. |
 | **Cross-request state leaks (FrankenPHP worker)** | Only the transport for the last DSN is kept, reset on `kernel.reset` and on settings changes; see [FRANKENPHP-WORKER-AUDIT.md](FRANKENPHP-WORKER-AUDIT.md). |
 
@@ -173,7 +173,7 @@ when not every admin may change the transport.
 
 Opt-in (`tracking.enabled`, default `false`: nothing registered). Opens and clicks are personal data about the
 recipient's behaviour: enable it only with a legal basis, an opt-out for recipients, a privacy-policy entry and a
-processing-register entry (Beacon spec 230: on by default with opt-out, 90-day retention).
+processing-register entry (host application spec 230: on by default with opt-out, 90-day retention).
 
 - **What is stored** (`<prefix>mail_kit_tracking_send`): the opaque send id, template id, host recipient id, tenant, log
   id, when it was sent, human and machine open counters with first / last time, the **truncated** address (IPv4 /24,
@@ -497,7 +497,7 @@ never gates it) and **not** a user authentication. Decision table: [USAGE — In
   `not_delivered`; so does a device submitting through SMTP AUTH (a scanner, a printer) that writes an odd Message-ID
   (no `<>`, white space, two `@`). Both only withhold `internal` (verdict `none`); they never produce a wrong
   `internal`, and the check is not relaxed for them.
-- **Moves and mark-read (Beacon's delegated token marks read, moves, runs rules)**: row 3 reads only properties a move
+- **Moves and mark-read (the host application's delegated token marks read, moves, runs rules)**: row 3 reads only properties a move
   (`POST /messages/{id}/move`) or a mark-read leaves unchanged. A delivered message keeps its verdict in any folder; a
   created item gains no trust from a move (still `not_delivered`); the processor evaluates every item it reads, never
   only the Inbox.
@@ -515,7 +515,7 @@ never gates it) and **not** a user authentication. Decision table: [USAGE — In
   the token cache): use a dedicated pool, not shared with untrusted applications.
 - **What `internal` does not exclude**: (a) a tenant member with Send As rights; (b) mail relayed by an OnPremises
   inbound connector or `TreatMessagesAsInternal` — any application behind it can write an accepted-domain From; pin
-  `auth_mechanisms` (`04` was seen on Beacon's tenant, probe P-1) if your tenant has such connectors; (c) hybrid tenants
+  `auth_mechanisms` (`04` was seen on the host application's tenant, probe P-1) if your tenant has such connectors; (c) hybrid tenants
   (on-premises headers promoted to `Organization-*`): unsupported by default (AuthSource suffix); (d) a Microsoft-side
   connector mis-attribution to another tenant; (e) **anyone who can create or modify items in the mailbox** — its
   delegates (Full Access, `Mail.ReadWrite.Shared`), apps with `Mail.ReadWrite` on it (MailKit's own credential

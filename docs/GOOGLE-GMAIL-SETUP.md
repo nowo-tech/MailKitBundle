@@ -1,7 +1,7 @@
 # Google Cloud setup for send-only Gmail mailboxes (owner guide)
 
 MailKit 2.6.0 sends e-mail from a person's own **Gmail** (or Google Workspace) address with a delegated OAuth grant
-the host application obtains. The grant is **send-only** (owner decision D-20261124-09): MailKit never reads the
+The host application obtains. The grant is **send-only** (owner decision D-20261124-09): MailKit never reads the
 mailbox, so the only Gmail scope is `gmail.send`. This guide covers the Google Cloud steps done once per application.
 Bundle configuration is in [CONFIGURATION.md](CONFIGURATION.md#mailboxesgmail-260-send-only), code in
 [USAGE.md](USAGE.md#send-only-gmail-mailboxes-260).
@@ -27,7 +27,7 @@ variables, a secret store or your application's encrypted settings.
 
 - A Google Cloud project you administer (one per application and environment is simplest).
 - The public HTTPS origin of the application (for the redirect URI), e.g. `https://app.example.com`.
-- The application's OAuth connection code (MailKit runs no OAuth flow; Beacon reuses its PKCE helpers).
+- The application's OAuth connection code (MailKit runs no OAuth flow; the host application reuses its PKCE helpers).
 
 ## 1. Create or pick the Google Cloud project
 

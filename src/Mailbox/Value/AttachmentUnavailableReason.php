@@ -13,7 +13,10 @@ use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
  */
 enum AttachmentUnavailableReason: string
 {
-    /** HTTP 400: the provider refuses to read this attachment (a corrupt or unsupported part). */
+    /**
+     * HTTP 400: the provider refuses to read this attachment (a corrupt or unsupported part). Only an on-demand `open()`
+     * reports it; the sync no longer does since 2.17.2.
+     */
     case Refused = 'refused';
 
     /** HTTP 404: the attachment no longer exists. */

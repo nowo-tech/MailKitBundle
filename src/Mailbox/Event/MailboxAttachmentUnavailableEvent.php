@@ -16,7 +16,7 @@ use function substr;
 
 /**
  * An attachment of a message the sink has just stored is unavailable at the provider (2.17.0): its read answered a
- * permanent error (HTTP 400, 404 or 410), so it is listed with {@see AttachmentRef::$unavailable} and never read again.
+ * permanent error (HTTP 404 or 410), so it is listed with {@see AttachmentRef::$unavailable} and never read again.
  * Dispatched once per attachment, when the sink answers `stored` (a duplicate delivery dispatches nothing). Ids only:
  * no provider answer, file name or address.
  *

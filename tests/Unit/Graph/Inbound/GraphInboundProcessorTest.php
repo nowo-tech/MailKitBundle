@@ -28,12 +28,16 @@ use Nowo\MailKitBundle\Tests\Support\RecordingInboundHandler;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
 use Nowo\MailKitBundle\Tests\Support\StatementHookMiddleware;
 use Nowo\MailKitBundle\Tests\Support\StorageFailures;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Throwable;
 
+use function array_filter;
+use function array_map;
+use function array_values;
 use function is_string;
 use function print_r;
 use function rawurldecode;
@@ -90,6 +94,75 @@ final class GraphInboundProcessorTest extends TestCase
     private function file(string $id, string $name, string $bytes, string $declared = 'application/pdf', ?int $size = null, bool $inline = false, ?string $contentId = null): array
     {
         return ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => $id, 'name' => $name, 'contentType' => $declared, 'size' => $size ?? strlen($bytes), 'isInline' => $inline, '_bytes' => $bytes] + ($contentId !== null ? ['contentId' => $contentId] : []);
+    }
+
+    /**
+     * Answers the Content-ID lookup of every attachment with an error (0: a network failure).
+     */
+    private function refuseLookups(int $status, string $code): void
+    {
+        $this->mock->override = static fn (string $method, string $url): ?MockResponse => str_contains($url, 'fileAttachment/contentId') ? ($status === 0 ? new MockResponse('', ['error' => 'connection reset']) : GraphApiMock::json(['error' => ['code' => $code, 'message' => 'secret payload']], $status)) : null;
+    }
+
+    /**
+     * @return iterable<string, array{int, string}>
+     */
+    public static function refusedLookups(): iterable
+    {
+        yield 'bad request' => [400, 'BadRequest'];
+        yield 'one attachment forbidden, not the mailbox' => [403, 'ErrorItemAccessRefused'];
+        yield 'not found' => [404, 'ErrorItemNotFound'];
+    }
+
+    #[DataProvider('refusedLookups')]
+    public function testARefusedContentIdLookupStillHandsTheMessageOver(int $status, string $code): void
+    {
+        $this->deliver('m1', [
+            $this->file('a1', 'logo.png', GraphInboundFixtures::PNG, 'image/png', null, true, '<logo@client>'),
+            $this->file('a2', 'plan.png', GraphInboundFixtures::PNG, 'image/png', null, true, '<plan@client>'),
+        ]);
+        $this->refuseLookups($status, $code);
+        self::assertSame(InboundAction::Route, $this->processor()->process('acme', 'm1')?->action);
+
+        self::assertCount(1, $this->handler->messages);
+        self::assertSame([[null, true, true], [null, true, true]], array_map(static fn (InboundAttachment $a): array => [$a->contentId, $a->inline, $a->isAccepted()], $this->handler->messages[0]->attachments));
+        self::assertSame(['logo.png' => GraphInboundFixtures::PNG, 'plan.png' => GraphInboundFixtures::PNG], $this->handler->bytes[0]);
+        self::assertCount(2, $this->mock->matching('$select=id,isInline,microsoft.graph.fileAttachment/contentId'), 'one lookup per image');
+        $warnings = array_values(array_filter($this->logger->records, static fn (array $r): bool => $r['level'] === 'warning'));
+        self::assertSame([['level' => 'warning', 'message' => 'Microsoft Graph refused the Content-ID lookup of an inline attachment; the message is delivered without it.', 'context' => ['bundle' => 'NowoMailKitBundle', 'profile' => 'acme', 'operation' => 'read attachment', 'status' => $status, 'code' => $code]]], $warnings);
+    }
+
+    /**
+     * @return iterable<string, array{int, string, bool}>
+     */
+    public static function failedLookups(): iterable
+    {
+        yield 'throttled' => [429, 'TooManyRequests', true];
+        yield 'unavailable' => [503, 'ServiceUnavailable', true];
+        yield 'network' => [0, '', true];
+        yield 'token refused' => [401, 'InvalidAuthenticationToken', false];
+        yield 'permission missing' => [403, 'ErrorAccessDenied', false];
+    }
+
+    #[DataProvider('failedLookups')]
+    public function testAnyOtherContentIdLookupFailureIsStillThrown(int $status, string $code, bool $retryable): void
+    {
+        $this->deliver('m1', [$this->file('a1', 'logo.png', GraphInboundFixtures::PNG, 'image/png', null, true, '<logo@client>')]);
+        $this->refuseLookups($status, $code);
+        $processor = $this->processor();
+
+        try {
+            $processor->process('acme', 'm1');
+            self::fail('Expected a Graph failure.');
+        } catch (GraphException $failure) {
+            self::assertSame([$status === 0 ? null : $status, $retryable], [$failure->status, $failure->isRetryable()]);
+        }
+
+        // The claim was released and nothing was handed over: the retry hands the message over, once.
+        $this->mock->override = null;
+        self::assertSame(InboundAction::Route, $processor->process('acme', 'm1')?->action);
+        self::assertCount(1, $this->handler->messages);
+        self::assertSame('logo@client', $this->handler->messages[0]->attachments[0]->contentId);
     }
 
     public function testRoutesAMessageWithItsAttachmentsOnce(): void
@@ -183,7 +256,7 @@ final class GraphInboundProcessorTest extends TestCase
         self::assertCount(0, $this->mock->matching('/attachments/a3/$value'));
         self::assertSame(['image/png', 'photo.png'], [$photo->contentType, $photo->safeFilename]);
         self::assertSame('noext.pdf', $noext->safeFilename);
-        self::assertCount(1, $this->mock->matching('/attachments/a1?$select=id,contentId,isInline'));
+        self::assertCount(1, $this->mock->matching('/attachments/a1?$select=id,isInline,microsoft.graph.fileAttachment/contentId'));
 
         // Over the message cap: handed over without body or headers, flagged oversized (no endless retry).
         $this->handler->messages = [];

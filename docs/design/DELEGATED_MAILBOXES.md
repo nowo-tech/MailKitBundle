@@ -2,7 +2,7 @@
 
 Status 2026-11-25: **accepted; 2.5.0 part 1 (ports, sync, attachments) and part 2 (send) built; Gmail reduced to
 send-only (phase B2, owner decision D-20261124-09) and built.** The owner accepted every recommendation (Q-MB-1 – Q-MB-22 as
-recommended, 2026-11-23). For symfony-beacon spec `255-mail-inbox` (owner decision D-20261123-14,
+recommended, 2026-11-23). For host application spec `255-mail-inbox` (owner decision D-20261123-14,
 task T001), spec `236` (personal Microsoft 365 mailboxes) and spec `254` block B (CRM mailboxes, FR-020 – FR-023). It
 widens the roadmap rows 2.5.0 "Personal Outlook mailboxes" and 2.6.0 "Gmail provider". The contract revision is
 [`specs/005-delegated-mailboxes/spec.md`](../../specs/005-delegated-mailboxes/spec.md). Nothing here is code yet; the
@@ -23,14 +23,14 @@ owner's decisions are in [section 19](#19-questions-for-the-owner-q-mb) and the 
 - [11. HTML sanitiser](#11-html-sanitiser)
 - [12. Thread key](#12-thread-key)
 - [13. Grant failure and pause](#13-grant-failure-and-pause)
-- [14. Metering hook (Beacon spec 223)](#14-metering-hook-beacon-spec-223)
+- [14. Metering hook (host application spec 223)](#14-metering-hook-host-application-spec-223)
 - [15. Configuration](#15-configuration)
 - [16. Tables](#16-tables)
 - [17. Threat model](#17-threat-model)
 - [18. Personal data (GDPR)](#18-personal-data-gdpr)
 - [19. Questions for the owner (Q-MB)](#19-questions-for-the-owner-q-mb)
 - [20. Test plan](#20-test-plan)
-- [21. Beacon side (for reference)](#21-beacon-side-for-reference)
+- [21. The host application side (for reference)](#21-the-host-application-side-for-reference)
 - [22. Phase B2: Gmail send-only (D-20261124-09)](#22-phase-b2-gmail-send-only-d-20261124-09)
 
 ## 1. Summary
@@ -54,7 +54,7 @@ The 1.9 shared-mailbox inbound pipeline (`graph.inbound`, app-only) stays as it 
 ## 2. Fixed points
 
 - **Q-254-15 = (b), owner 2026-11-23**: MailKit has **no OAuth flow, consent page or callback**. The host owns the
-  connection (Beacon obtains it through TimeTrack's PKCE helpers, keeps the refresh token encrypted with
+  connection (the host application obtains it through TimeTrack's PKCE helpers, keeps the refresh token encrypted with
   DoctrineEncrypt) and MailKit reads current access tokens through `MailboxTokenProviderInterface`.
 - **Reuse before new bundles** (owner 2026-11-23): everything lives in MailKit; no new package. The Graph pieces of 1.8
   / 1.9 are reused, not copied.
@@ -62,7 +62,7 @@ The 1.9 shared-mailbox inbound pipeline (`graph.inbound`, app-only) stays as it 
   *Superseded 2026-11-24 by D-20261124-09*: Gmail is **send-only** (scopes exactly `openid email gmail.send`, a
   sensitive scope: verification, no CASA). No `gmail.readonly`, no watch, no Pub/Sub push, no history cursor, no sync,
   no attachment download, no sent copy. See [section 22](#22-phase-b2-gmail-send-only-d-20261124-09).
-- **The host owns storage, encryption and retention** of messages (Beacon spec 255 FR-003, FR-006). MailKit keeps only
+- **The host owns storage, encryption and retention** of messages (host application spec 255 FR-003, FR-006). MailKit keeps only
   sync state: cursors, subscriptions, the mailbox status and send idempotency rows.
 - **MailKit never deletes or edits provider mail.** The only provider writes are the drafts it creates to send, the
   send itself, and subscriptions / watches.
@@ -78,7 +78,7 @@ move up; the order does not change. Each version gets a REQ-SEC-004 audit before
 | Version | Content | Notes |
 | --- | --- | --- |
 | **2.5.0** Outlook | Provider-neutral ports, VOs, events, tables and commands (sections 5, 15, 16); Graph delegated provider: per-folder subscriptions on a new webhook route, per-folder delta sweep, fetch and normalise, exclusion, sink, thread key, on-demand attachments, sanitiser modes (section 11), send (new, reply, reply all, forward) with idempotency and the sent copy, grant-failure pause, call observer, disconnect | Two PRs (sync + attachments, then send), tagged together as one minor (Q-MB-19). Needs nothing new in composer. |
-| ~~**2.6.0** Gmail~~ (superseded by phase B2, send-only) | Gmail provider behind the same ports: `users.watch` / `users.stop` with Pub/Sub push (OIDC JWT verified), `history.list` cursor per mailbox, `messages.get` normalised to the same VO, attachments, `messages.send` with threading and idempotency, Gmail quota units in the observer | `gmail.enabled: false` by default; `firebase/php-jwt` in `suggest` (Q-MB-16). Built and tested with fakes before Google's review; switched on in Beacon after it. |
+| ~~**2.6.0** Gmail~~ (superseded by phase B2, send-only) | Gmail provider behind the same ports: `users.watch` / `users.stop` with Pub/Sub push (OIDC JWT verified), `history.list` cursor per mailbox, `messages.get` normalised to the same VO, attachments, `messages.send` with threading and idempotency, Gmail quota units in the observer | `gmail.enabled: false` by default; `firebase/php-jwt` in `suggest` (Q-MB-16). Built and tested with fakes before Google's review; switched on in the host application after it. |
 
 Later candidates (not in either version): app-only shared mailboxes behind the same sink (Q-MB-15), rich
 notifications with encrypted resource data, IMAP.
@@ -86,7 +86,7 @@ notifications with encrypted resource data, IMAP.
 ## 4. Shape
 
 ```
-Host (Beacon)                                   MailKit (2.5.0 / 2.6.0)                         Provider
+Host application                                MailKit (2.5.0 / 2.6.0)                         Provider
 ─────────────                                   ───────────────────────                         ────────
 MailboxTokenProviderInterface ◄── access token ── Mailbox\Graph\GraphMailboxClient ──────────► graph.microsoft.com /me/…
 MailboxDirectoryInterface ◄── folders, paused ─── Mailbox\Gmail\GmailMailboxClient ──────────► gmail.googleapis.com /users/me/…
@@ -391,7 +391,7 @@ was sent (immutable id) and is marked `sent`. As built (2.5.0 part 2) the states
 `released` (abandoned before the submit; taken over at once), `failed` and `unknown`, and the key is unique per
 mailbox; see `Mailbox\Engine\MailboxSender`. Gmail has no draft step: the Message-ID is derived from the key, and a
 takeover first searches `rfc822msgid:` in the mailbox before sending again. A failed send keeps the row `failed` with
-the provider's reason (the host keeps its draft, Beacon FR-041). Rows are purged after `send.retention` (`P7D`).
+the provider's reason (the host keeps its draft, the host application FR-041). Rows are purged after `send.retention` (`P7D`).
 
 ### 9.5 Lost cursor → resync
 
@@ -416,7 +416,7 @@ live documentation and a test tenant / Google project in the first build task of
 
 | Scope | Why | Notes |
 | --- | --- | --- |
-| `Mail.ReadWrite` | Read messages and attachments, delta, subscriptions; create the drafts of the send path (`createReply`, MIME draft, upload sessions) | Beacon spec 236 already requests it. Without drafts (`sendMail` / `reply` actions) `Mail.Read` would do, but no ids, no idempotent retry and no large attachments (Q-MB-1, Q-MB-2) |
+| `Mail.ReadWrite` | Read messages and attachments, delta, subscriptions; create the drafts of the send path (`createReply`, MIME draft, upload sessions) | host application spec 236 already requests it. Without drafts (`sendMail` / `reply` actions) `Mail.Read` would do, but no ids, no idempotent retry and no large attachments (Q-MB-1, Q-MB-2) |
 | `Mail.Send` | `POST /me/messages/{id}/send` | |
 | `offline_access` | Refresh token, used by the host only | MailKit never sees it |
 | `User.Read` | `GET /me` for the account check (section 6.1) | Could be replaced by reading the token's `oid` claim, but MailKit treats tokens as opaque |
@@ -455,7 +455,7 @@ adds one mode:
 | --- | --- |
 | `blocked` (default) | `<img src="https://…">` loses its `src`; the URL (absolute `https`, no user info, ≤ 2 048 characters, re-validated) is kept in `data-mail-kit-remote-src` so the host's *Show images* can load it, preferably through its own image proxy (Q-MB-8). `SyncedMessage::$remoteImagesBlocked` counts them. |
 | `dropped` | The image is removed with its URL (1.9 default behaviour). |
-| `allowed` | `http(s)` sources kept (tracking pixels reach the sender). Not for Beacon. |
+| `allowed` | `http(s)` sources kept (tracking pixels reach the sender). Not for the host application. |
 
 Why it is safe for a strict CSP: the output has no inline script, no event handler, no `style` attribute or element
 (so `style-src` without `'unsafe-inline'` holds; Q-MB-9) and no URL that loads without a click. `cid:` images need the
@@ -489,19 +489,19 @@ is the host's (Q-MB-10).
 | 429, 5xx, timeouts, `MailboxTokenUnavailable` | Transient | Messenger retry with `Retry-After` / backoff; never a pause |
 
 Pause = the conditional `UPDATE … WHERE status = 'active'` (section 9.6); only the winner dispatches
-`MailboxGrantFailedEvent` after commit (one bell notice in Beacon). The failing Messenger message ends with an
+`MailboxGrantFailedEvent` after commit (one bell notice in the host application). The failing Messenger message ends with an
 unrecoverable exception (no retry), every queued message of the mailbox is dropped on its status check, the scheduled
 sweep and renewal skip it, and its notifications are acknowledged without work. Nothing retries until the host calls
 `resume()`.
 
-## 14. Metering hook (Beacon spec 223)
+## 14. Metering hook (host application spec 223)
 
 Two complementary pieces:
 
 1. **`mailboxes.http_client`** (default `http_client`): HttpLog's outbound decorator sees every call and counts it
    under the provider the host declares for `graph.microsoft.com` / `gmail.googleapis.com` (no bodies, query strings or
    headers recorded). Token endpoints are the host's, so they are metered there.
-2. **`MailboxCallObserverInterface::called(ProviderCall)`**: after every provider call, with the mailbox id (Beacon maps
+2. **`MailboxCallObserverInterface::called(ProviderCall)`**: after every provider call, with the mailbox id (the host application maps
    it to the person and organisation), a fixed operation label (`account`, `subscribe`, `renew`, `unsubscribe`,
    `watch`, `stop`, `delta`, `history`, `list`, `get_message`, `get_attachment`, `create_draft`, `update_draft`,
    `upload`, `send`), status, duration, bytes, `Retry-After`, Gmail quota units and the attempt number. Never a URL,
@@ -549,7 +549,7 @@ nowo_mail_kit:
                 rate_limit: { limit: 600, interval: '1 minute' }
                 client_rate_limit: { limit: 60, interval: '1 minute' }
         gmail:
-            enabled: false             # off until Google's verification + CASA (Beacon switches it on)
+            enabled: false             # off until Google's verification + CASA (the host switches it on)
             topic: ~                   # projects/<project>/topics/<topic>
             renew_before: P6D
             push:
@@ -597,13 +597,13 @@ that is useless without the bearer token; it is never logged.
 | Exclusion bypass | The policy runs before the sink on every path (sync, resync, sent copy is exempt only for the mailbox's own sends); a policy exception fails the message (Messenger retry), never stores it |
 | Retry storm on a dead grant | One transition, unrecoverable message, status checks everywhere (section 13) |
 | Notification floods / quota exhaustion | Enqueue-only endpoints, buckets, lease + `rerun` coalescing, page and run caps, `Retry-After` honoured |
-| Data left behind after disconnect | `disconnect()` deletes remote subscriptions / watch and all MailKit rows; host deletes its stored mail (Beacon FR-001) |
+| Data left behind after disconnect | `disconnect()` deletes remote subscriptions / watch and all MailKit rows; host deletes its stored mail (the host application FR-001) |
 | Worker-mode state bleed | No per-mailbox state in services; immutable sanitiser config; JWKS and nothing else cached (PSR-6) |
 
 ## 18. Personal data (GDPR)
 
 - **MailKit stores no message content and no address** for delegated mailboxes (section 16); the host is the
-  controller of the stored mail, its encryption, export, erasure and retention (Beacon FR-006, FR-051).
+  controller of the stored mail, its encryption, export, erasure and retention (the host application FR-006, FR-051).
 - **Disconnect** (`disconnect()`) is the erasure of a mailbox on MailKit's side; erasing a person = the host
   disconnects each of their mailboxes. MailKit's personal-data bridge declares no export for this layer.
 - **Third parties** (senders, recipients): only in the host's storage; the exclusion port lets a person keep senders,
@@ -624,28 +624,28 @@ All 22 decided by the owner on 2026-11-23, each as recommended.
 
 | # | Question | Decision |
 | --- | --- | --- |
-| Q-MB-1 | Graph send path: draft + send (`createReply` / `createReplyAll` / `createForward`, MIME draft for new) or the one-shot `sendMail` / `reply` actions Beacon's spec names? | Decided 2026-11-23: **Draft + send**: it returns the ids of the sent copy, makes retries idempotent (draft state check) and supports attachments up to 150 MB through upload sessions; `sendMail` answers 202 with no id |
+| Q-MB-1 | Graph send path: draft + send (`createReply` / `createReplyAll` / `createForward`, MIME draft for new) or the one-shot `sendMail` / `reply` actions the host application's spec names? | Decided 2026-11-23: **Draft + send**: it returns the ids of the sent copy, makes retries idempotent (draft state check) and supports attachments up to 150 MB through upload sessions; `sendMail` answers 202 with no id |
 | Q-MB-2 | Graph scopes: `Mail.ReadWrite`, `Mail.Send`, `offline_access`, `User.Read`? | Decided 2026-11-23: **Yes** (same as spec 236); `Mail.Read` alone cannot create drafts (Q-MB-1) |
 | Q-MB-3 | When does the exclusion policy run? | Decided 2026-11-23: **Before any fetch** when the delta page gives sender and folder (Graph), otherwise after the **single** full fetch, with the body dropped in memory; no second "headers first" call (it doubles API calls and Gmail quota) |
 | Q-MB-4 | Idempotency: rely on the host sink's unique key (no MailKit claim table)? | Decided 2026-11-23: **Yes**: one control, no extra write per message; the sink contract requires `Duplicate` |
-| Q-MB-5 | Report messages deleted or moved out of a followed folder in the mailbox? | Decided 2026-11-23: **Report** through `removed()`; Beacon keeps its copy and may mark it "deleted in mailbox" (it is a register) |
+| Q-MB-5 | Report messages deleted or moved out of a followed folder in the mailbox? | Decided 2026-11-23: **Report** through `removed()`; the host application keeps its copy and may mark it "deleted in mailbox" (it is a register) |
 | Q-MB-6 | Sent copy: return ids at once and deliver the full copy through the sink, even when Sent Items is not followed? | Decided 2026-11-23: **Yes** |
-| Q-MB-7 | Reply / forward body: the host's body replaces the draft body Outlook generates (with its quote)? | Decided 2026-11-23: **Yes, the host's body wins** (Beacon composes the quote; same behaviour as Gmail, which has no server-side quote) |
-| Q-MB-8 | Remote images: keep the blocked URL in `data-mail-kit-remote-src` for *Show images*? | Decided 2026-11-23: **Yes, mode `blocked` by default**; Beacon loads them through its own image proxy so the CSP stays `img-src 'self'` |
+| Q-MB-7 | Reply / forward body: the host's body replaces the draft body Outlook generates (with its quote)? | Decided 2026-11-23: **Yes, the host's body wins** (the host application composes the quote; same behaviour as Gmail, which has no server-side quote) |
+| Q-MB-8 | Remote images: keep the blocked URL in `data-mail-kit-remote-src` for *Show images*? | Decided 2026-11-23: **Yes, mode `blocked` by default**; the host application loads them through its own image proxy so the CSP stays `img-src 'self'` |
 | Q-MB-9 | Inline `style` attributes: drop all, or allow a closed list of properties? | Decided 2026-11-23: **Drop all in 2.5.0** (a strict `style-src` would block them anyway); revisit with a sandboxed render if fidelity is a problem |
 | Q-MB-10 | Thread key: provider thread id first, header fallback; cross-provider joins by header ids left to the host? | Decided 2026-11-23: **Yes** |
-| Q-MB-11 | First sweep and resync window? | Decided 2026-11-23: **`P7D` default, per mailbox up to `P90D`** (Beacon can offer 30 days on connect) |
+| Q-MB-11 | First sweep and resync window? | Decided 2026-11-23: **`P7D` default, per mailbox up to `P90D`** (the host application can offer 30 days on connect) |
 | Q-MB-12 | Grant-failure signals (section 13): pause only on grant / consent / account errors, transient errors retried? | Decided 2026-11-23: **Yes**; one event per transition, resume only by the host |
 | Q-MB-13 | Metering: observer port with the mailbox id **and** the `http_client` option for HttpLog? | Decided 2026-11-23: **Both** |
 | Q-MB-14 | Write delegated sends to MailKit's sent-mail log? | Decided 2026-11-23: **No** (host stores the thread); if yes, the 2026-11-11 unlink rule applies |
 | Q-MB-15 | Shared mailboxes (soporte@) through delegated `Mail.*.Shared` scopes in 2.5.0? | Decided 2026-11-23: **No**: in 2.5.0 the shared address is connected as its own account; a later minor can put the 1.9 app-only profiles behind the same sink |
 | Q-MB-16 | Gmail push authentication: OIDC JWT verified with `firebase/php-jwt` (already used by WalletQrBundle, `suggest` only)? | Decided 2026-11-23: **Yes**, plus the subscription name check; no secret in the URL |
 | Q-MB-17 | Gmail scopes: `gmail.readonly` + `gmail.send`, not `gmail.modify`? | Decided 2026-11-23: **Yes** (least privilege; MailKit never changes labels) |
-| Q-MB-18 | Gmail gate: `gmail.enabled: false` by default and no extra "verified" flag (Google's testing mode allows test users before verification)? | Decided 2026-11-23: **Yes**; Beacon's Google phase-2 checklist gates production |
+| Q-MB-18 | Gmail gate: `gmail.enabled: false` by default and no extra "verified" flag (Google's testing mode allows test users before verification)? | Decided 2026-11-23: **Yes**; the host application's Google phase-2 checklist gates production |
 | Q-MB-19 | Version split: 2.5.0 Outlook (sync, attachments, send; two PRs, one tag), 2.6.0 Gmail? | Decided 2026-11-23: **Yes** |
 | Q-MB-20 | Make the send idempotency key mandatory? | Decided 2026-11-23: **Yes** (a double click or a Messenger retry must never send twice) |
 | Q-MB-21 | Personal Outlook.com accounts in 2.5.0? | Decided 2026-11-23: **Yes if** subscriptions and immutable ids work for them in the first build task; otherwise sweep-only for those accounts, documented |
-| Q-MB-22 | Item attachments (attached e-mails) and OneDrive reference attachments in 2.5.0? | Decided 2026-11-23: **Listed, not downloadable** in 2.5.0; a later minor if Beacon asks |
+| Q-MB-22 | Item attachments (attached e-mails) and OneDrive reference attachments in 2.5.0? | Decided 2026-11-23: **Listed, not downloadable** in 2.5.0; a later minor if the host application asks |
 
 ## 20. Test plan
 
@@ -664,9 +664,9 @@ All 22 decided by the owner on 2026-11-23, each as recommended.
 - Load: 1 000 messages through the engine with an in-memory sink: provider calls per message ≤ 2 (fetch + optional
   attachment list), no DB write per message on MailKit's side except per page.
 
-## 21. Beacon side (for reference)
+## 21. The host application side (for reference)
 
-Beacon implements the four ports: tokens from its encrypted connection (spec 236 FR-003), the directory from its
+The host application implements the four ports: tokens from its encrypted connection (spec 236 FR-003), the directory from its
 mailbox records (followed folders, pause), the sink in `App\Mail` (encrypted bodies, threads, retention, unique key on
 mailbox + provider id), the exclusion policy from the person's rules (with per-rule counters), and the observer into
 spec 223's counters. It listens to `MailboxGrantFailedEvent` for the bell notice, calls `disconnect()` on FR-001

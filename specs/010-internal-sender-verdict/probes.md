@@ -37,7 +37,7 @@ code change is needed.
   `00000000-0000-0000-0000-000000000000`. Keep the server names and the header shapes. The test fails on any other
   address domain or GUID.
 
-## Results (Beacon's tenant, 2026-12-24)
+## Results (the host application's tenant, 2026-12-24)
 
 | Probe | Shape | Verdict | DMARC |
 | --- | --- | --- | --- |

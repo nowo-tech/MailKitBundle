@@ -103,7 +103,7 @@ never literals of the layout but the `mail_brand.colors.*` values (`#rrggbb`, fr
 ## Stored e-mail templates (2.7.0)
 
 Not a page: an API. Since 2.7.0 MailKit stores editable e-mail **templates** and **snippets** and renders them with a
-closed placeholder registry. It is this roadmap's "Phase 2" plus the CrmKit A-2 request (Beacon spec 254 T003,
+closed placeholder registry. It is this roadmap's "Phase 2" plus the CrmKit A-2 request (host application spec 254 T003,
 FR-015 / FR-016, owner reuse rule 2026-11-23: the template store, `TemplateScope` and snippets live in MailKit; CrmKit
 adds its `contact.*`, `company.*`, `deal.*`, `me.*` placeholder provider, the consent purpose per template and the
 *Write e-mail* insert). Opt-in: `templates.enabled: false` (default) registers no table, service, command or route.
@@ -115,7 +115,7 @@ it. Owner decisions in force: reuse rule 2026-11-23, Q-254 answers as recommende
 dependency) and opt-in.
 
 **C1 — Scope of 2.7.0.** API-first: a store, a library service, a renderer, a GDPR port, a schema command and the
-UserKit bridge. **No admin UI** in 2.7.0: Beacon builds its own screens (CrmKit A-2 owns the *Templates* list and the
+UserKit bridge. **No admin UI** in 2.7.0: the host application builds its own screens (CrmKit A-2 owns the *Templates* list and the
 insert dialog); a MailKit UiKit page is a later candidate. No Twig, no tagged *definitions* of system templates (the
 Phase 2 "default subject / HTML / text per key" catalogue and the AuthKit notifiers stay later).
 
@@ -149,7 +149,7 @@ MariaDB, `TEXT` elsewhere.
 - `Template\Port\TemplatePermissionInterface::isGranted(TemplatePermission, TemplateActor): bool`
   (`templates.permission`). `TemplatePermission::Personal` = create / edit / delete / list / render one's own personal
   rows; `UseShared` = list / read / render the tenant's shared rows; `ManageShared` = create / edit / delete them (it
-  also allows reading them). Without a host service MailKit uses `DenyAllTemplatePermission`. Beacon maps
+  also allows reading them). Without a host service MailKit uses `DenyAllTemplatePermission`. The host application maps
   `ManageShared` to `crm.manage`, `UseShared` / `Personal` to its CRM members.
 - `Template\Port\TemplateOwnerResolverInterface::ownerIdsFor(object $user): list<string>`
   (`templates.owner_resolver`): the owner references of a user for the UserKit bridge; required when

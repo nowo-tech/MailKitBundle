@@ -7,7 +7,7 @@
 **Package**: `nowo-tech/mail-kit-bundle`  
 **Baseline**: [`../001-baseline/spec.md`](../001-baseline/spec.md)  
 **Contract**: [`docs/TEMPLATES.md` — Stored e-mail templates](../../docs/TEMPLATES.md#stored-e-mail-templates-270) (C1–C12)  
-**Requested by**: CrmKit A-2 (Beacon spec 254 T003, FR-015 / FR-016); owner reuse rule 2026-11-23; Q-254 answers as
+**Requested by**: CrmKit A-2 (host application spec 254 T003, FR-015 / FR-016); owner reuse rule 2026-11-23; Q-254 answers as
 recommended. **Depends on**: symfony/html-sanitizer and doctrine/doctrine-bundle when enabled.
 
 ## Summary

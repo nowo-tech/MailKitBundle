@@ -10,7 +10,7 @@
 **Contract**: [`docs/USAGE.md` — Raw inbound messages](../../docs/USAGE.md#raw-inbound-messages-2140),
 [Two pollers and worker mode](../../docs/USAGE.md#two-pollers-and-worker-mode-2140),
 [`docs/CONFIGURATION.md` — inbound_mime](../../docs/CONFIGURATION.md#inbound_mime-2140)  
-**Requested by**: Beacon spec 294 (T009, blocks A / C), requests MK-IMAP and MK-RAW-MIME (2026-12-15); owner order
+**Requested by**: host application spec 294 (T009, blocks A / C), requests MK-IMAP and MK-RAW-MIME (2026-12-15); owner order
 2026-12-24: before the Outlook write groups.
 
 ## Summary
@@ -20,7 +20,7 @@ UIDVALIDITY cursor, move to a processed folder, readiness probe, size and time b
 **2.12.0**. 2.14.0 closes what the two requests still ask for:
 
 1. **MK-RAW-MIME** — the inbound pieces every raw source needs, host-agnostic and pure PHP: a bounded raw-MIME reader,
-   a From parser, a sender verdict from a trusted receiver, and a loop detector. Hosts (Beacon) replace their own copies
+   a From parser, a sender verdict from a trusted receiver, and a loop detector. Hosts (the host application) replace their own copies
    with adapters over them.
 2. **Proof on a real server** — the gateway against GreenMail with a test CA (TLS verified, STARTTLS, XOAUTH2, probe,
    sweep and move), and a database race test showing two pollers never process one UID twice.
@@ -119,7 +119,7 @@ once; two workers polling at once never list or move a UID twice.
 
 ## Success Criteria
 
-- **SC-001** Beacon's `NativeMimeMessageReaderTest`, `MimeInboundParserTest` and `InboundMailPoliciesTest` cases hold
+- **SC-001** the host application's `NativeMimeMessageReaderTest`, `MimeInboundParserTest` and `InboundMailPoliciesTest` cases hold
   through adapters over the kit (mapping in UPGRADING "To 2.14.0").
 - **SC-002** A million boundaries are refused in well under two seconds with less than 16 MB of extra memory.
 - **SC-003** The GreenMail suite passes locally; the race test passes on MySQL 8.4, MariaDB 11 and PostgreSQL 17.
@@ -142,6 +142,6 @@ once; two workers polling at once never list or move a UID twice.
 
 ## Out of scope / open
 
-- A shipped fake gateway / test kit for hosts (Beacon's `InboundImapAdapterTest` uses its own fake of the port).
+- A shipped fake gateway / test kit for hosts (the host application's `InboundImapAdapterTest` uses its own fake of the port).
 - A `zbateson/mail-mime-parser` backed reader (the port allows one; no dependency added).
 - A configurable CA file for IMAP servers with a private CA (verification uses the system trust store).

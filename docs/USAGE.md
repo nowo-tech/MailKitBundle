@@ -81,7 +81,7 @@
   - [What happens to a tracked e-mail](#what-happens-to-a-tracked-e-mail)
   - [What is never tracked](#what-is-never-tracked)
   - [Standard Symfony host](#standard-symfony-host-1)
-  - [Beacon example: policy and short-link rewriter](#beacon-example-policy-and-short-link-rewriter)
+  - [the host application example: policy and short-link rewriter](#the-host-application-example-policy-and-short-link-rewriter)
   - [The pixel endpoint](#the-pixel-endpoint)
   - [Reading the results](#reading-the-results)
   - [Retention, GDPR and worker mode](#retention-gdpr-and-worker-mode)
@@ -1259,7 +1259,7 @@ so the verdict is about the exact address you read.
 
 - The decision rests on `AuthAs: Internal` + `Originating` and the exact From / Sender domains. The AuthSource suffix is
   **not** proof: external and cross-tenant mail also carries a `.prod.outlook.com` AuthSource (live probes P-2, P-4).
-  `AuthMechanism` is an optional pin: `04` was seen on Beacon's tenant (P-1); pin it only if your tenant has
+  `AuthMechanism` is an optional pin: `04` was seen on the host application's tenant (P-1); pin it only if your tenant has
   OnPremises / relay connectors.
 - **Mailbox writers are inside the trust boundary** (exclusion (e)): `internetMessageHeaders` is a stored property of
   the item, not proof of delivery. A delegate of the mailbox, any app with `Mail.ReadWrite` on it (MailKit's own
@@ -1647,7 +1647,7 @@ What MailKit does with the writer:
   ids of your `MailboxWriterResolverInterface` (`mailboxes.writer_resolver`, default `getId()`).
   What was sent stays in the mailbox and at the recipients (the signature and the header are part of the message).
 
-**Tracking** (off by default; Beacon spec 254 FR-022). With `tracking.enabled: true` (see
+**Tracking** (off by default; host application spec 254 FR-022). With `tracking.enabled: true` (see
 [Open and click tracking](#open-and-click-tracking)) and `mailboxes.tracking_policy`, MailKit asks your
 `MailboxTrackingPolicyInterface` about a message with an HTML body and exactly one recipient (To + Cc + Bcc) whose
 `templateId` matches no never-track pattern (the security templates are never tracked):
@@ -1679,7 +1679,7 @@ longer tracks removes it; a key that fails for good removes it too. A policy exc
 exceed `send.max_html_bytes` / `max_text_bytes` is sent untracked; the signature counts towards the limits. The
 signature is appended after MailKit's sanitiser output, so the host's markup cannot hide it.
 
-**The team never counts as the recipient** (audit ZFX-M2 / V-M1, Beacon request item 4): with
+**The team never counts as the recipient** (audit ZFX-M2 / V-M1, host application request item 4): with
 `mailboxes.tracking_policy`, **every** message MailKit delivers to your sink, whatever its folder or origin (the sent
 copy, a Sent Items sweep, the recipient's reply quoting the message, a copy filed in another folder), loses MailKit's
 own pixel (in every `html.remote_images` mode, also `allowed`) and gets the original URL back for each tracked link a
@@ -2327,7 +2327,7 @@ A host side table keyed by the template id listens to `TemplateDeletedEvent`.
 
 ## Open and click tracking
 
-Since 1.10 (Beacon spec 230 block B). **Off by default** (`nowo_mail_kit.tracking.enabled: false`): nothing is
+Since 1.10 (host application spec 230 block B). **Off by default** (`nowo_mail_kit.tracking.enabled: false`): nothing is
 registered and every e-mail goes out exactly as in 1.9. Configuration: [CONFIGURATION — tracking](CONFIGURATION.md#tracking);
 privacy and security notes: [SECURITY](SECURITY.md#e-mail-open-and-click-tracking-110).
 
@@ -2423,7 +2423,7 @@ security:
 Create the table with `doctrine:migrations:diff` (ORM hosts; schema listener) or `nowo:mail-kit:tracking:schema`
 (prints the SQL; `--force` runs it). Schedule `nowo:mail-kit:tracking:purge` daily.
 
-### Beacon example: policy and short-link rewriter
+### The host application example: policy and short-link rewriter
 
 ```php
 namespace App\Mail;
@@ -2480,7 +2480,7 @@ final readonly class ShortLinkEmailRewriter implements EmailLinkRewriterInterfac
 ```
 
 ```yaml
-# Beacon: config/packages/nowo_mail_kit.yaml
+# Host application: config/packages/nowo_mail_kit.yaml
 nowo_mail_kit:
     tracking:
         enabled: true

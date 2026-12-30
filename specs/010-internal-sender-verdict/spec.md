@@ -7,7 +7,7 @@
 **Package**: `nowo-tech/mail-kit-bundle`  
 **Baseline**: [`../001-baseline/spec.md`](../001-baseline/spec.md) · builds on the Graph inbound pipeline (1.9) and the
 sender verdicts of 2.14.0 ([spec 009](../009-raw-mime-inbound/spec.md))  
-**Contract**: agreed with Beacon (spec 294, owner decision D-20261224-12; all 12 recommended answers accepted);
+**Contract**: agreed with the host application (spec 294, owner decision D-20261224-12; all 12 recommended answers accepted);
 [`docs/USAGE.md` — Internal senders](../../docs/USAGE.md#internal-senders-2150),
 [`docs/CONFIGURATION.md` — graph.inbound.internal_sender](../../docs/CONFIGURATION.md#graphinboundinternal_sender-2150),
 [`docs/SECURITY.md` — Internal-sender verdict](../../docs/SECURITY.md#internal-sender-verdict-2150)  

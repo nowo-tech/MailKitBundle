@@ -8,15 +8,11 @@ use Closure;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\DriverManager;
-use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
-use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use PDO;
-use Throwable;
 
 use function in_array;
 use function is_a;
 use function is_array;
-use function is_int;
 use function is_string;
 use function str_starts_with;
 use function strtolower;
@@ -34,9 +30,10 @@ use function substr;
  *   DBAL, public in 3.8 and 4; pinned by a test).
  * - Always in auto-commit mode ({@see Connection::setAutoCommit()} on the connection itself), also when the host's
  *   Configuration turns auto-commit off; the shared Configuration is untouched.
- * - When the host connection is connected, the new session's id (MySQL / MariaDB `CONNECTION_ID()`, PostgreSQL
- *   `pg_backend_pid()`) must differ from the host's; a match is read a second time before it counts, and then the
- *   connection is refused (closed). Behind PgBouncer in transaction pooling, ProxySQL or a primary / replica
+ * - When the host connection is connected, the new session's id must differ from the host's; a match is read a second
+ *   time before it counts, and then the connection is refused (closed). The ids are read on the native connections
+ *   ({@see ServerSession}, 2.17.1), never through the host's DBAL connection. Nothing to compare (the host connection is
+ *   not open or is on a replica, an id cannot be read): refused when a transaction is already open in the session. Behind PgBouncer in transaction pooling, ProxySQL or a primary / replica
  *   connection two sessions can report the same id by coincidence: the check is a guard, not a proof.
  * - None for an in-memory SQLite database or a wrapped PDO (no second session can reach it / it is the same session).
  *
@@ -51,7 +48,7 @@ final class IsolatedConnection
 {
     /**
      * A connection of its own, ready for the outcome writes; null when there can be none (in-memory SQLite, a wrapped
-     * PDO) or when it turned out to be the host's session (closed again).
+     * PDO) or when it turned out to be, or could be, the host's session (closed again).
      *
      * @param (Closure(Connection): ?string)|null $sessionId server session id of a connection (tests; default
      *                                                       {@see self::sessionId()})
@@ -66,7 +63,10 @@ final class IsolatedConnection
         // Each write commits on its own, whatever the host's auto_commit (audit ZRF-M1).
         // @igor-ignore - Connection created here, before its first use, and closed by the caller after the writes.
         $isolated->setAutoCommit(true);
-        if (!self::separate($shared, $isolated, $sessionId ?? self::sessionId(...))) {
+        // Opened here, outside any swallowed read: a failure to connect is the caller's to log.
+        $isolated->getNativeConnection();
+        $separate = self::separate($shared, $isolated, $sessionId);
+        if ($separate === false || ($separate === null && ServerSession::transactionOpen($isolated) === true)) {
             $isolated->close();
 
             return null;
@@ -103,44 +103,34 @@ final class IsolatedConnection
     }
 
     /**
-     * Whether the isolated connection is another server session than the host's: true when the host connection is not
-     * connected (never opened for the check) or an id cannot be read; a matching id counts only when a second read of
-     * both still matches (audit ZRF-L2).
+     * Whether the isolated connection is another server session than the host's: null (not checked) when the host
+     * connection is not connected (never opened for the check) or is on a replica (another server's ids), or when an id
+     * cannot be read; a matching id counts only when a second read of both still matches (audit ZRF-L2).
      *
-     * @param Closure(Connection): ?string $sessionId
+     * @param (Closure(Connection): ?string)|null $sessionId default {@see self::sessionId()}
      */
-    public static function separate(Connection $shared, Connection $isolated, Closure $sessionId): bool
+    public static function separate(Connection $shared, Connection $isolated, ?Closure $sessionId = null): ?bool
     {
-        if (!$shared->isConnected()) {
-            return true;
+        if (!($shared instanceof PrimaryReadReplicaConnection ? $shared->isConnectedToPrimary() : $shared->isConnected())) {
+            return null;
         }
-        $id = $sessionId($shared);
-        if ($id === null || $sessionId($isolated) !== $id) {
-            return true;
-        }
-
-        return $sessionId($shared) !== $sessionId($isolated);
-    }
-
-    /**
-     * The server session id of a connection (MySQL / MariaDB `CONNECTION_ID()`, PostgreSQL `pg_backend_pid()`), null
-     * for other platforms or when it cannot be read.
-     */
-    public static function sessionId(Connection $connection): ?string
-    {
-        try {
-            $platform = $connection->getDatabasePlatform();
-            $sql      = match (true) {
-                $platform instanceof AbstractMySQLPlatform => 'SELECT CONNECTION_ID()',
-                $platform instanceof PostgreSQLPlatform    => 'SELECT pg_backend_pid()',
-                default                                    => null,
-            };
-            $id = $sql !== null ? $connection->fetchOne($sql) : null;
-        } catch (Throwable) {
+        $sessionId ??= self::sessionId(...);
+        $host = $sessionId($shared);
+        $own  = $host !== null ? $sessionId($isolated) : null;
+        if ($host === null || $own === null) {
             return null;
         }
 
-        return is_int($id) || (is_string($id) && $id !== '') ? (string) $id : null;
+        return $own !== $host || $sessionId($shared) !== $sessionId($isolated);
+    }
+
+    /**
+     * The server session id of an open connection, read on its native connection ({@see ServerSession::id()}); null for
+     * other platforms or when it cannot be read.
+     */
+    public static function sessionId(Connection $connection): ?string
+    {
+        return ServerSession::id($connection);
     }
 
     /**

@@ -15,6 +15,8 @@ use Nowo\CredentialHealthContract\FailureCategory;
 use Nowo\MailKitBundle\CredentialHealth\CredentialHealthStore;
 use Nowo\MailKitBundle\CredentialHealth\TokenOutcome;
 use Nowo\MailKitBundle\Tests\Support\Health\SingleConnectionRegistry;
+use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
+use PDO;
 use PHPUnit\Framework\TestCase;
 
 use function str_starts_with;
@@ -36,22 +38,38 @@ final class CredentialHealthStorePlatformTest extends TestCase
 
     public function testMySqlBoundsTheLockWaitForTheRequestAndRestoresIt(): void
     {
-        $this->store(new MySQL80Platform(), '50')->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
+        $this->store(new MySQL80Platform(), '50', '0')->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
 
         self::assertSame('SET SESSION autocommit = 1', $this->statements[0], 'audit ZRI-L3: an init command cannot turn it off');
         self::assertSame('SET SESSION innodb_lock_wait_timeout = 2', $this->statements[1]);
         self::assertStringStartsWith('INSERT INTO mail_kit_credential_health', $this->statements[2]);
         self::assertSame('SET SESSION innodb_lock_wait_timeout = 50', $this->statements[3]);
+        self::assertSame('SET SESSION autocommit = 0', $this->statements[4], 'both values are given back');
         self::assertSame(1, $this->closed);
         self::assertSame(0, $this->transactions);
+    }
+
+    /**
+     * 2.17.1: autocommit is never turned on where a transaction may be open, and nothing runs after a lost connection.
+     */
+    public function testMySqlLeavesAnUnknownSessionAlone(): void
+    {
+        $logger = new RecordingLogger();
+        $this->store(new MySQL80Platform(), '50', '0', true, true, $logger)->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
+        self::assertSame([], $this->statements);
+        self::assertTrue($logger->has('is, or could be, the database session'));
+        self::assertSame(1, $this->closed);
+
+        $this->store(new MySQL80Platform(), '50', '1', false, false)->recordSuccess('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', 1000, 1000);
+        self::assertCount(2, $this->statements, 'autocommit is on: the bound and the insert, no restore');
     }
 
     public function testMariaDbRestoresTheDefaultWhenTheSavedValueIsUnreadable(): void
     {
         self::assertTrue($this->store(new MariaDBPlatform(), false)->recordFailure('graph.app.client_secret.default', 'aaaaaaaaaaaaaaaa', TokenOutcome::failure(FailureCategory::Revoked), 1000));
 
-        self::assertStringStartsWith('UPDATE mail_kit_credential_health SET event_marker = ?', $this->statements[3], 'the event claim');
-        self::assertSame('SET SESSION innodb_lock_wait_timeout = DEFAULT', $this->statements[4]);
+        self::assertStringStartsWith('UPDATE mail_kit_credential_health SET event_marker = ?', $this->statements[2], 'the event claim');
+        self::assertSame('SET SESSION innodb_lock_wait_timeout = DEFAULT', $this->statements[3]);
         self::assertSame(1, $this->closed);
     }
 
@@ -65,11 +83,15 @@ final class CredentialHealthStorePlatformTest extends TestCase
         self::assertSame(1, $this->closed);
     }
 
-    private function store(AbstractPlatform $platform, string|false|null $saved): CredentialHealthStore
+    private function store(AbstractPlatform $platform, string|false|null $saved, string $autocommit = '1', bool $inTransaction = false, bool $connected = true, ?RecordingLogger $logger = null): CredentialHealthStore
     {
         $isolated = $this->createStub(Connection::class);
         $isolated->method('getDatabasePlatform')->willReturn($platform);
-        $isolated->method('fetchOne')->willReturn($saved);
+        $isolated->method('fetchOne')->willReturnCallback(static fn (string $sql): string|false|null => $sql === 'SELECT @@SESSION.autocommit' ? $autocommit : $saved);
+        $isolated->method('isConnected')->willReturn($connected);
+        $native = $this->createStub(PDO::class);
+        $native->method('inTransaction')->willReturn($inTransaction);
+        $isolated->method('getNativeConnection')->willReturn($native);
         $isolated->method('fetchAssociative')->willReturn(false);
         $isolated->method('executeStatement')->willReturnCallback(function (string $sql): int {
             $this->statements[] = $sql;
@@ -86,6 +108,6 @@ final class CredentialHealthStorePlatformTest extends TestCase
         });
         $shared = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'path' => sys_get_temp_dir() . '/mail-kit-health-platform.sqlite']);
 
-        return new CredentialHealthStore(new SingleConnectionRegistry($shared), null, '', null, static fn (Connection $c): Connection => $isolated);
+        return new CredentialHealthStore(new SingleConnectionRegistry($shared), null, '', $logger, static fn (Connection $c): Connection => $isolated);
     }
 }

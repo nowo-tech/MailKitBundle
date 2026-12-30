@@ -56,6 +56,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Credential health: the session check reads the session ids on the native connections and runs nothing through the
+  application's DBAL connection, whose state and errors stay the application's. An id that cannot be read counts as not
+  checked. With a primary / replica connection on a replica nothing is compared.
+- Credential health: the report reads the recorded outcomes on a connection of its own (the primary of a primary /
+  replica connection), as the writes do. The configured connection is used only when there can be no other session.
+- Credential health: a session that is not checked and has a transaction open is left alone; the outcome is not written
+  (logged). A changed `autocommit` is given back with the lock wait.
+
 ## [2.17.0] - 2026-12-29
 
 ### Added

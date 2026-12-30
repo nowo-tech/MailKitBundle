@@ -22,6 +22,7 @@ use Throwable;
 use function array_diff;
 use function array_fill;
 use function array_keys;
+use function array_map;
 use function array_values;
 use function assert;
 use function count;
@@ -38,9 +39,9 @@ use function strtolower;
  * Writes (REQ-RUNTIME-003; rules of the SlackKit / AuthKit audits ZRB, ZRC, ZRD, ZRF):
  * - **Never in the host's transaction or session**: every recorded token request opens its own connection
  *   ({@see IsolatedConnection}: non-persistent, the primary of a primary / replica connection, auto-commit on, on
- *   MySQL / MariaDB also `SET SESSION autocommit = 1`, another server session than the host's) and closes it
+ *   MySQL / MariaDB also the server session's `autocommit`, another server session than the host's) and closes it
  *   afterwards. When there can be none (an in-memory SQLite database, a wrapped PDO) or it turns out to be the host's
- *   session, nothing is written (logged).
+ *   session (2.17.1: or cannot be told from it while a transaction is open there), nothing is written (logged).
  * - **Read, decide in PHP, conditional write**: one plain (non-locking) `SELECT` of the row; PHP decides whether a write
  *   is due; the write is a conditional `UPDATE` carrying the same conditions (so concurrent writers stay correct), or
  *   for a first outcome an `INSERT` whose duplicate-key failure (a concurrent first write) reads the row again. No
@@ -68,8 +69,8 @@ use function strtolower;
  *   ({@see self::LOCK_TIMEOUT}); MySQL / MariaDB save the session's `innodb_lock_wait_timeout`, set
  *   {@see self::MYSQL_LOCK_WAIT_TIMEOUT} s for the recorded request and restore the saved value.
  *
- * Reads ({@see self::rows()}) run on the configured connection, in a savepoint inside a host transaction, so a failure
- * never aborts it. Failures are thrown to the recorder, which logs them. Dates are Unix seconds (BIGINT) on every
+ * Reads ({@see self::rows()}) run on a connection of their own too (2.17.1), so a failed read never changes the host's
+ * connection; on the configured one only when there can be no other session, in a savepoint inside a host transaction. Failures are thrown to the recorder, which logs them. Dates are Unix seconds (BIGINT) on every
  * platform. Stateless: the connection is resolved per call.
  *
  * @author Héctor Franco Aceituno <hectorfranco@nowo.tech>
@@ -230,14 +231,24 @@ final readonly class CredentialHealthStore
     }
 
     /**
-     * Every row, in one `SELECT` (in a savepoint inside a host transaction, so a failure never aborts it).
+     * Every row, in one `SELECT` on a connection of its own (2.17.1). When there can be none (in-memory SQLite, a wrapped
+     * PDO, a driver that shares one session), on the configured one, in a savepoint inside a host transaction, so a
+     * failure never aborts it.
      *
      * @return list<CredentialHealthRow>
      */
     public function rows(): array
     {
-        $connection = $this->connection();
         $sql        = 'SELECT ' . self::COLUMNS . ' FROM ' . $this->table() . ' ORDER BY credential_key';
+        $connection = $this->connection();
+        $own        = $this->open($connection);
+        if ($own instanceof Connection) {
+            try {
+                return array_map(self::row(...), $own->fetchAllAssociative($sql));
+            } finally {
+                $own->close();
+            }
+        }
         if (!$connection->isTransactionActive()) {
             $rows = $connection->fetchAllAssociative($sql);
         } else {
@@ -251,12 +262,8 @@ final readonly class CredentialHealthStore
             }
             $connection->releaseSavepoint(self::SAVEPOINT);
         }
-        $result = [];
-        foreach ($rows as $row) {
-            $result[] = self::row($row);
-        }
 
-        return $result;
+        return array_map(self::row(...), $rows);
     }
 
     /**
@@ -301,9 +308,9 @@ final readonly class CredentialHealthStore
 
             return null;
         }
-        $connection = $this->open instanceof Closure ? ($this->open)($shared) : IsolatedConnection::open($shared);
+        $connection = $this->open($shared);
         if (!$connection instanceof Connection) {
-            $this->logger?->warning('Mail Kit credential health outcome not written: the health session reported the same database session as the configured connection.');
+            $this->refuse();
 
             return null;
         }
@@ -313,18 +320,47 @@ final readonly class CredentialHealthStore
             }
             // Audit ZRI-L3: the server session commits each statement, also when an init command (PDO
             // MYSQL_ATTR_INIT_COMMAND, mysqli init) turned autocommit off, which DBAL's auto-commit mode cannot see.
-            $connection->executeStatement('SET SESSION autocommit = 1');
+            // 2.17.1: never in a session that could be the host's with a transaction open (turning it on commits it).
+            $autocommit = $connection->fetchOne('SELECT @@SESSION.autocommit');
+            $off        = is_numeric($autocommit) && (int) $autocommit === 0;
+            if ($off) {
+                if (ServerSession::transactionOpen($connection) !== false && IsolatedConnection::separate($shared, $connection) !== true) {
+                    $this->refuse();
+
+                    return null;
+                }
+                $connection->executeStatement('SET SESSION autocommit = 1');
+            }
             // A scoped change of the lock wait: saved, bounded for this request's writes, restored.
             $saved = $connection->fetchOne('SELECT @@SESSION.innodb_lock_wait_timeout');
             $connection->executeStatement('SET SESSION innodb_lock_wait_timeout = ' . self::MYSQL_LOCK_WAIT_TIMEOUT);
             try {
                 return $work($connection);
             } finally {
-                $connection->executeStatement('SET SESSION innodb_lock_wait_timeout = ' . (is_numeric($saved) ? (string) (int) $saved : 'DEFAULT'));
+                // Unless the connection was lost: its session is gone, never reconnect for it.
+                if ($connection->isConnected()) {
+                    $connection->executeStatement('SET SESSION innodb_lock_wait_timeout = ' . (is_numeric($saved) ? (string) (int) $saved : 'DEFAULT'));
+                    if ($off) {
+                        $connection->executeStatement('SET SESSION autocommit = 0');
+                    }
+                }
             }
         } finally {
             $connection->close();
         }
+    }
+
+    /**
+     * A connection of its own from the configured one's parameters; null when there can be none.
+     */
+    private function open(Connection $shared): ?Connection
+    {
+        return $this->open instanceof Closure ? ($this->open)($shared) : IsolatedConnection::open($shared);
+    }
+
+    private function refuse(): void
+    {
+        $this->logger?->warning('Mail Kit credential health outcome not written: the health session is, or could be, the database session of the configured connection.');
     }
 
     private function writeSuccess(Connection $connection, string $key, #[SensitiveParameter] string $marker, int $now, int $startedAt): bool

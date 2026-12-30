@@ -8,6 +8,7 @@ use Closure;
 use Doctrine\DBAL\Configuration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\TableNotFoundException;
 use Doctrine\DBAL\Schema\Schema;
 use Doctrine\ORM\EntityManagerInterface;
 use Doctrine\ORM\Tools\Event\GenerateSchemaEventArgs;
@@ -350,7 +351,7 @@ final class CredentialHealthStoreTest extends TestCase
         self::assertSame('expired', $this->store->rows()[0]->failureCategory);
     }
 
-    public function testReadsInsideAHostTransactionUseASavepoint(): void
+    public function testReadsInsideAHostTransactionLeaveItUsable(): void
     {
         $this->store->recordSuccess(self::KEY, self::A, 1000, 1000);
         $this->store->recordSuccess('graph.app.client_secret.other', self::A, 1000, 1000);
@@ -363,11 +364,37 @@ final class CredentialHealthStoreTest extends TestCase
 
         $this->connection->executeStatement('DROP TABLE ' . $this->store->table());
         $this->connection->beginTransaction();
+        $failure = null;
         try {
             $this->store->rows();
-            self::fail('A missing table must throw.');
-        } catch (Throwable) {
+        } catch (Throwable $failure) {
         }
+        self::assertInstanceOf(TableNotFoundException::class, $failure);
+        self::assertTrue($this->connection->isTransactionActive(), 'the host transaction is still usable');
+        self::assertSame(1, (int) $this->connection->fetchOne('SELECT 1'));
+        $this->connection->rollBack();
+    }
+
+    public function testReadsInsideAHostTransactionWithoutAnotherSessionUseASavepoint(): void
+    {
+        $this->store->recordSuccess(self::KEY, self::A, 1000, 1000);
+        $this->store->recordSuccess('graph.app.client_secret.other', self::A, 1000, 1000);
+
+        $store = HealthDatabase::store($this->connection, false, null, static fn (Connection $shared): ?Connection => null);
+        $this->connection->beginTransaction();
+        $rows = $store->rows();
+        self::assertSame(['graph.app.client_secret.default', 'graph.app.client_secret.other'], [$rows[0]->key, $rows[1]->key]);
+        self::assertTrue($this->connection->isTransactionActive());
+        $this->connection->rollBack();
+
+        $this->connection->executeStatement('DROP TABLE ' . $this->store->table());
+        $this->connection->beginTransaction();
+        $failure = null;
+        try {
+            $store->rows();
+        } catch (Throwable $failure) {
+        }
+        self::assertInstanceOf(TableNotFoundException::class, $failure);
         self::assertTrue($this->connection->isTransactionActive(), 'the host transaction is still usable');
         self::assertSame(1, (int) $this->connection->fetchOne('SELECT 1'));
         $this->connection->rollBack();
@@ -415,7 +442,7 @@ final class CredentialHealthStoreTest extends TestCase
         $logger = new RecordingLogger();
         $same   = HealthDatabase::store($this->connection, false, $logger, static fn (Connection $shared): ?Connection => null);
         self::assertFalse($same->recordFailure(self::KEY, self::A, TokenOutcome::failure(FailureCategory::Revoked), 1000));
-        self::assertTrue($logger->has('reported the same database session'));
+        self::assertTrue($logger->has('is, or could be, the database session'));
         self::assertSame('warning', $logger->records[0]['level']);
         self::assertSame([], $this->store->rows());
     }

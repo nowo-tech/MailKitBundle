@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.17.1](#to-2171)
 - [To 2.17.0](#to-2170)
   - [Credential health table: three new columns (ZRI-L2)](#credential-health-table-three-new-columns-zri-l2)
   - [Unavailable attachments (no schema change)](#unavailable-attachments-no-schema-change)
@@ -101,6 +102,23 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.17.1
+
+From **2.17.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
+
+No breaking change, no new option, no schema change.
+
+- The credential health report opens one short connection of its own per call, as each recorded token request does. Count
+  it in `max_connections` and poolers.
+- A subclass of DBAL's `PrimaryReadReplicaConnection` as `wrapper_class`: the health session is a plain connection built
+  from the `primary` parameters, so credentials that the subclass computes when it connects are not used there.
+- Tests with a driver that shares one session (`dama/doctrine-test-bundle`): outcomes are not recorded there, now before
+  your connection is opened too. Expect one warning in the log.
 
 ## To 2.17.0
 

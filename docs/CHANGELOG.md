@@ -74,10 +74,10 @@ All notable changes to this project are documented here. The format follows
   - Send from a shared mailbox (`GraphMailSender`): HTTP 408 and 425 are ambiguous like a 5xx, so the state of the draft
     decides.
   - Unchanged: any other 4xx, and an answer over the size limit with another status.
-- **Gmail: HTTP 408, 425 and 429 on the send end `unknown`,** like a 5xx or a timeout, also when the answer is over the size
-  limit: `MailboxSendOutcomeUnknown`, and the key is never sent again. Before, 408 and 425 ended `failed` and a 429
-  released the key. A 403 with a rate or sending limit still releases it. The same answers to the account check, before
-  the message is handed over, release the key.
+- **Gmail: HTTP 408 and 425 on the send end `unknown`,** like a 5xx or a timeout, and so does any answer over the size
+  limit, whatever its status: `MailboxSendOutcomeUnknown`, and the key is never sent again. Before, such a 4xx ended `failed`.
+  Unchanged: a 429 of a normal size, and a 403 with a rate or sending limit, release the key. To the account check, before
+  the message is handed over, a 408, 425, 429 or 5xx releases the key, whatever its size.
 - **A message with only inline images keeps them (Microsoft Graph).** Graph's `hasAttachments` does not count inline
   attachments, so the mailbox sync and the Graph inbound processor stored such a message without its images and without
   a warning. They now ask for the attachments too when the HTML body refers to a `cid:` image.

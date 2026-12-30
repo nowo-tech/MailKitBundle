@@ -1857,9 +1857,9 @@ form `name@domain`; at most 35 MB encoded) with a Message-ID derived from the id
 | 200 with a message id | `sent` | `SentMessage` (Gmail id, Message-ID, `threadId`, thread key `provider:gmail:<threadId>`); the same key later replays it |
 | 401 | retried once with a fresh token; a second 401 → `released` | `MailboxGrantFailure` `Revoked`, mailbox paused |
 | 403 scope / Workspace policy, 400 Gmail not enabled | `released` | `MailboxGrantFailure` (`ScopeMissing`, `ConsentMissing`, `MailboxNotFound`), mailbox paused |
-| 403 rate or sending limit | `released` | `MailboxProviderFailure` (retryable, with `retryAfter`): call again later with the same key |
+| 429, 403 rate or sending limit | `released` | `MailboxProviderFailure` (retryable, with `retryAfter`): call again later with the same key |
 | another 4xx | `failed` | `MailboxSendFailed` (`refused:<reason>`), the same for every retry; e.g. `refused:accessNotConfigured` (Gmail API off in the Google project): enable it, then send again with a **new** key |
-| timeout, network error, 408, 425, 429, 5xx, 2xx without an id | `unknown` | `MailboxSendOutcomeUnknown`: Gmail may have sent it; **it is never sent again** |
+| timeout, network error, 408, 425, 5xx, 2xx without an id, any answer over the size limit | `unknown` | `MailboxSendOutcomeUnknown`: Gmail may have sent it; **it is never sent again** |
 | (a worker died during the submit) | `unknown` once stale | `MailboxSendInProgress` while fresh, then `MailboxSendOutcomeUnknown`; `resume()` also enqueues its reconcile |
 | 200, but the `sent` row cannot be written | `unknown` once stale | `MailboxSendOutcomeUnknown` (the message went out; never send it again with a new key) |
 

@@ -237,7 +237,8 @@ reaches the sink with that attachment listed as unavailable, and it is never rea
   `retryAfter`); stateless (worker mode).
 - **FR-GRS-006** — Transient answers: no answer, HTTP 408, 425, 429 and every 5xx, also when the error body is over the size
   limit of the call. They are retried later. After the submit of a message they prove nothing: the state of the draft
-  decides (Graph), or the outcome is unknown and never sent again (Gmail). Any other 4xx is a definite refusal.
+  decides (Graph), or the outcome is unknown and never sent again (Gmail). On Gmail a readable 429 releases the key instead,
+  and any answer over the size limit is unknown. Any other 4xx is a definite refusal.
 
 ### Microsoft Graph inbound (1.9)
 

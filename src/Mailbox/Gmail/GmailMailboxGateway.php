@@ -223,7 +223,13 @@ final class GmailMailboxGateway implements MailboxGatewayInterface, SendOnlyMail
      */
     public function submit(MailboxSession $session, #[SensitiveParameter] PreparedMessage $message): SubmittedMessage
     {
-        $answer = $this->api->request($session, 'POST', GmailApiClient::SEND_URL, ['headers' => ['Content-Type' => 'message/rfc822'], 'body' => $message->mime], 'send', self::SEND_QUOTA_UNITS, self::MAX_SMALL_BYTES);
+        try {
+            $answer = $this->api->request($session, 'POST', GmailApiClient::SEND_URL, ['headers' => ['Content-Type' => 'message/rfc822'], 'body' => $message->mime], 'send', self::SEND_QUOTA_UNITS, self::MAX_SMALL_BYTES);
+        } catch (MailboxProviderFailure $failure) {
+            // No answer, or one over the size limit: it could not be read, so its status decides nothing (no status here:
+            // the sender reports the outcome as unknown).
+            throw new MailboxProviderFailure($failure->getMessage(), MailboxProviderFailure::TRANSIENT, operation: 'send');
+        }
         if ($answer['status'] === 401) {
             // Google took nothing; the host refreshes the token before the sender's one retry.
             $session->rejected();

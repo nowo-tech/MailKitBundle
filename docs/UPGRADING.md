@@ -115,9 +115,9 @@ No breaking change, no new option, no schema change.
 - Messages already delivered without their body or a file because of such an oversize answer are not repaired by a retry.
 - A followed folder that always answers 408 or 425 now logs a notice on each sweep. It no longer gets a `syncError` or a
   `MailboxFolderSyncFailedEvent`.
-- **Gmail: a 429 on the send now ends `unknown`** (`MailboxSendOutcomeUnknown`), as 408 and 425 do, and the key is never sent
-  again. Before, the 429 released the key. If your code sends again after a 429, let a person check the *Sent* folder
-  first. A 403 with a rate or sending limit still releases the key.
+- **Gmail: a 408 or 425 on the send, and any answer over the size limit, now end `unknown`** (`MailboxSendOutcomeUnknown`)
+  instead of `failed`, and the key is never sent again. Let a person check the *Sent* folder before you send with a new
+  key. A 429 of a normal size still releases the key.
 - **Graph inbound: new rejection reason `unavailable`** (`InboundAttachment::REJECTED_UNAVAILABLE`) for a file that Graph lists
   but answers HTTP 404 for, and for an inline image it refuses for good.
   It has no stream, like every rejected attachment. Check your handler if it matches every value of

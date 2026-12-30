@@ -266,17 +266,19 @@ final class GmailMailboxSenderTest extends TestCase
         self::assertSame(SendState::Released, $this->store->sendRow($this->ana, self::KEY)['status'] ?? null);
         $this->engine->resume($this->ana);
 
-        $this->google->override = static fn (string $method, string $url): ?MockResponse => $url === GmailApiClient::SEND_URL ? MailboxGmailFake::error(403, 'rateLimitExceeded', 'RESOURCE_EXHAUSTED') : null;
+        foreach ([429, 403] as $status) {
+            $this->google->override = static fn (string $method, string $url): ?MockResponse => $url === GmailApiClient::SEND_URL ? MailboxGmailFake::error($status, 'rateLimitExceeded', 'RESOURCE_EXHAUSTED') : null;
 
-        try {
-            $this->sender->send($this->ana, $this->mail());
-            self::fail('Rate limit.');
-        } catch (MailboxProviderFailure $failure) {
-            self::assertTrue($failure->isRetryable());
-            self::assertSame(403, $failure->status);
+            try {
+                $this->sender->send($this->ana, $this->mail());
+                self::fail('Rate limit.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertTrue($failure->isRetryable());
+                self::assertSame($status, $failure->status);
+            }
+            self::assertSame(SendState::Released, $this->store->sendRow($this->ana, self::KEY)['status'] ?? null);
+            self::assertSame(MailboxStatus::Active, $this->engine->status($this->ana)->status);
         }
-        self::assertSame(SendState::Released, $this->store->sendRow($this->ana, self::KEY)['status'] ?? null);
-        self::assertSame(MailboxStatus::Active, $this->engine->status($this->ana)->status);
 
         $this->google->override = null;
         self::assertFalse($this->sender->send($this->ana, $this->mail())->replayed);
@@ -306,7 +308,8 @@ final class GmailMailboxSenderTest extends TestCase
             'unconfirmed-key-0003' => MailboxGmailFake::json(['labelIds' => ['SENT']]),
             'unconfirmed-key-0408' => MailboxGmailFake::json([], 408),
             'unconfirmed-key-0425' => MailboxGmailFake::json([], 425),
-            'unconfirmed-key-0429' => MailboxGmailFake::error(429, 'rateLimitExceeded', 'RESOURCE_EXHAUSTED'),
+            'oversize-key-0000400' => new MockResponse(str_repeat('x', 70_000), ['http_code' => 400]),
+            'oversize-key-0000401' => new MockResponse(str_repeat('x', 70_000), ['http_code' => 401]),
             'oversize-key-0000408' => new MockResponse(str_repeat('x', 70_000), ['http_code' => 408]),
             'oversize-key-0000425' => new MockResponse(str_repeat('x', 70_000), ['http_code' => 425]),
             'oversize-key-0000429' => new MockResponse(str_repeat('x', 70_000), ['http_code' => 429]),
@@ -462,7 +465,7 @@ final class GmailMailboxSenderTest extends TestCase
         self::assertSame(['18cfeed', 'provider:gmail:18cfeed'], [$replay->id->value, $replay->threadKey->value]);
 
         // Lost before recording a failure, an unknown outcome or a release: the holder's state is answered.
-        $answers = ['lost-key-00000002' => MailboxGmailFake::error(400, 'invalidArgument'), 'lost-key-00000003' => MailboxGmailFake::json([], 503), 'lost-key-00000004' => MailboxGmailFake::error(403, 'rateLimitExceeded')];
+        $answers = ['lost-key-00000002' => MailboxGmailFake::error(400, 'invalidArgument'), 'lost-key-00000003' => MailboxGmailFake::json([], 503), 'lost-key-00000004' => MailboxGmailFake::error(429, 'rateLimitExceeded')];
         foreach ($answers as $key => $answer) {
             $this->google->override = static function (string $method, string $url) use ($connection, $key, $answer): ?MockResponse {
                 if ($url !== GmailApiClient::SEND_URL) {
@@ -484,13 +487,13 @@ final class GmailMailboxSenderTest extends TestCase
     public function testAReleaseThatCannotBeWrittenStillReportsTheFailure(): void
     {
         $this->connection->executeStatement("CREATE TRIGGER no_release BEFORE UPDATE ON mail_kit_mailbox_send WHEN NEW.status = 'released' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
-        $this->google->override = static fn (string $method, string $url): ?MockResponse => $url === GmailApiClient::SEND_URL ? MailboxGmailFake::error(403, 'rateLimitExceeded') : null;
+        $this->google->override = static fn (string $method, string $url): ?MockResponse => $url === GmailApiClient::SEND_URL ? MailboxGmailFake::error(429, 'rateLimitExceeded') : null;
 
         try {
             $this->sender->send($this->ana, $this->mail());
             self::fail('Rate limit.');
         } catch (MailboxProviderFailure $failure) {
-            self::assertSame(403, $failure->status);
+            self::assertSame(429, $failure->status);
         }
         self::assertTrue($this->log->has('the released claim could not be recorded'));
         self::assertSame(SendState::Sending, $this->store->sendRow($this->ana, self::KEY)['status'] ?? null);

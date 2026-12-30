@@ -330,6 +330,7 @@ final class MailboxSenderTest extends TestCase
     {
         yield 'request timeout' => [408, '{}'];
         yield 'too early' => [425, '{}'];
+        yield 'throttled' => [429, '{}'];
         yield 'throttled, answer over the size limit' => [429, str_repeat('x', 17_000_000)];
     }
 

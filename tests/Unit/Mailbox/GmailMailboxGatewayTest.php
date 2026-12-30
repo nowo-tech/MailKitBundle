@@ -240,10 +240,18 @@ final class GmailMailboxGatewayTest extends TestCase
             $this->google->override = static fn (): MockResponse => new MockResponse(str_repeat('x', 70_000), ['http_code' => $status, 'response_headers' => ['Retry-After' => '7']]);
 
             try {
-                $this->gateway->submit($this->session(), new PreparedMessage('x', 'x@y'));
+                $this->gateway->account($this->session());
                 self::fail('Over the size limit.');
             } catch (MailboxProviderFailure $failure) {
                 self::assertSame([$reason, $status, 7], [$failure->reason, $failure->status, $failure->retryAfter]);
+            }
+
+            // After the submit nothing is read into an answer that could not be read.
+            try {
+                $this->gateway->submit($this->session(), new PreparedMessage('x', 'x@y'));
+                self::fail('Over the size limit.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertSame([MailboxProviderFailure::TRANSIENT, null], [$failure->reason, $failure->status]);
             }
         }
     }

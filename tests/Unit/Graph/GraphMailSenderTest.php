@@ -254,6 +254,7 @@ final class GraphMailSenderTest extends TestCase
             'http 500'                             => static fn (string $method, string $url): ?MockResponse => str_contains($url, '/send') ? GraphApiMock::json(['error' => ['code' => 'ErrorInternalServerError']], 500) : null,
             'http 408'                             => static fn (string $method, string $url): ?MockResponse => str_contains($url, '/send') ? GraphApiMock::json(['error' => ['code' => 'RequestTimeout']], 408) : null,
             'http 425'                             => static fn (string $method, string $url): ?MockResponse => str_contains($url, '/send') ? GraphApiMock::json(['error' => ['code' => 'TooEarly']], 425) : null,
+            'http 429'                             => static fn (string $method, string $url): ?MockResponse => str_contains($url, '/send') ? GraphApiMock::json(['error' => ['code' => 'TooManyRequests']], 429) : null,
             'http 429, answer over the size limit' => static fn (string $method, string $url): ?MockResponse => str_contains($url, '/send') ? new MockResponse(str_repeat('x', 17_000_000), ['http_code' => 429]) : null,
         ];
         foreach ($ambiguous as $case => $override) {

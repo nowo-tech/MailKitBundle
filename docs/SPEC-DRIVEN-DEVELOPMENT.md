@@ -38,6 +38,8 @@ The sections below state **behavior**; this subsection states **intent** in back
 | US-09 | **As a** support engineer, **I want** a sent-mail log with status, recipients and errors (bodies only when enabled) and a retention / erasure command **so that** I can answer "was it sent?" within privacy rules. |
 | US-10 | **As an** AuthKit integrator, **I want** magic-login and password-reset to appear only when mail can be delivered **so that** users are never sent to a dead end. |
 | US-11 | **As a** host application, **I want** the folders a person follows in their own Outlook mailbox delivered to my storage once each, and to send replies from that mailbox at most once per idempotency key, **so that** people work their mail inside the platform. |
+| US-12 | **As an** operator, **I want** expired or withdrawn Microsoft Graph app secrets reported **so that** I can replace them. |
+| US-13 | **As a** host application, **I want** to hold mailboxes out of the purge **so that** their rows survive a legal hold. |
 
 **Out of scope for these stories:** guarantees outside the stated public API and outside dependency limits (PHP, Symfony, third-party libraries).
 

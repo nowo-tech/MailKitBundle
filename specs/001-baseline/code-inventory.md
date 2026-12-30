@@ -2,7 +2,7 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/mail-kit-bundle`  
-**Last audited**: 2026-12-30 (2.17.1)
+**Last audited**: 2026-12-30 (2.17.2 and the unreleased changes after it)
 
 Scope: every file under `src/`. Audit command: `git ls-files src | wc -l` → **428** (compared with the rows below: no
 unmapped file, no stale row). Requirement IDs are defined in [`spec.md`](spec.md#functional-requirements) or in the
@@ -42,7 +42,7 @@ linked feature specification.
 - [Raw inbound messages (2.14.0)](#raw-inbound-messages-2140)
 - [Internal-sender verdict (2.15.0)](#internal-sender-verdict-2150)
 - [Credential health (2.16.0)](#credential-health-2160)
-- [Mailbox purge hold and unavailable attachments (2.17.0)](#mailbox-purge-hold-and-unavailable-attachments-2170)
+- [Mailbox purge and synced message details (2.15.0 – 2.17.0)](#mailbox-purge-and-synced-message-details-2150--2170)
 - [Coverage summary](#coverage-summary)
 
 ## Bundle and dependency injection
@@ -222,17 +222,17 @@ linked feature specification.
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
 | `src/Graph/ConfiguredGraphMailboxProvider.php` | Microsoft Graph sending | FR-GRS-001 |
-| `src/Graph/GraphApiClient.php` | Microsoft Graph sending | FR-GRS-001 |
-| `src/Graph/GraphException.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-005 |
+| `src/Graph/GraphApiClient.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-006 |
+| `src/Graph/GraphException.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-005, FR-GRS-006 |
 | `src/Graph/GraphMailbox.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphMailboxProviderInterface.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphSecret.php` | Microsoft Graph sending | FR-GRS-001 |
-| `src/Graph/GraphTokenProvider.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-005 |
+| `src/Graph/GraphTokenProvider.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-005, FR-CH-002 |
 | `src/Graph/Send/AttachmentFilename.php` | Microsoft Graph sending | FR-GRS-002 |
 | `src/Graph/Send/DeleteGraphDraft.php` | Microsoft Graph sending | FR-GRS-003 |
 | `src/Graph/Send/DeleteGraphDraftHandler.php` | Microsoft Graph sending | FR-GRS-003 |
 | `src/Graph/Send/GraphAttachment.php` | Microsoft Graph sending | FR-GRS-002 |
-| `src/Graph/Send/GraphMailSender.php` | Microsoft Graph sending | FR-GRS-002 |
+| `src/Graph/Send/GraphMailSender.php` | Microsoft Graph sending | FR-GRS-002, FR-GRS-006 |
 | `src/Graph/Send/GraphOutgoingMail.php` | Microsoft Graph sending | FR-GRS-002 |
 | `src/Graph/Send/GraphRecipient.php` | Microsoft Graph sending | FR-GRS-002 |
 | `src/Graph/Send/GraphSendLimits.php` | Microsoft Graph sending | FR-GRS-002 |
@@ -255,21 +255,21 @@ linked feature specification.
 
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
-| `src/Graph/Inbound/AuthenticationResults.php` | Microsoft Graph inbound | FR-GRI-003 |
+| `src/Graph/Inbound/AuthenticationResults.php` | Microsoft Graph inbound | FR-GRI-003, FR-MIME-003 |
 | `src/Graph/Inbound/Command/GraphSchemaCommand.php` | Microsoft Graph inbound | FR-GRI-005 |
 | `src/Graph/Inbound/Command/GraphSubscriptionsCommand.php` | Microsoft Graph inbound | FR-GRI-005 |
 | `src/Graph/Inbound/Command/GraphSweepCommand.php` | Microsoft Graph inbound | FR-GRI-005 |
 | `src/Graph/Inbound/ConfiguredInboundProfiles.php` | Microsoft Graph inbound | FR-GRI-004 |
 | `src/Graph/Inbound/GraphDeltaSweeper.php` | Microsoft Graph inbound | FR-GRI-002 |
 | `src/Graph/Inbound/GraphInboundHandlerInterface.php` | Microsoft Graph inbound | FR-GRI-004 |
-| `src/Graph/Inbound/GraphInboundMessage.php` | Microsoft Graph inbound | FR-GRI-003 |
-| `src/Graph/Inbound/GraphInboundProcessor.php` | Microsoft Graph inbound | FR-GRI-004 |
+| `src/Graph/Inbound/GraphInboundMessage.php` | Microsoft Graph inbound | FR-GRI-003, FR-ISV-001 |
+| `src/Graph/Inbound/GraphInboundProcessor.php` | Microsoft Graph inbound | FR-GRI-004, FR-ISV-001 |
 | `src/Graph/Inbound/GraphInboundProfilesProviderInterface.php` | Microsoft Graph inbound | FR-GRI-004 |
 | `src/Graph/Inbound/GraphMessageNormalizer.php` | Microsoft Graph inbound | FR-GRI-003 |
 | `src/Graph/Inbound/GraphSubscriptionManager.php` | Microsoft Graph inbound | FR-GRI-002 |
 | `src/Graph/Inbound/InboundAction.php` | Microsoft Graph inbound | FR-GRI-004 |
 | `src/Graph/Inbound/InboundAddress.php` | Microsoft Graph inbound | FR-GRI-003 |
-| `src/Graph/Inbound/InboundAttachment.php` | Microsoft Graph inbound | FR-GRI-003 |
+| `src/Graph/Inbound/InboundAttachment.php` | Microsoft Graph inbound | FR-GRI-003, FR-GRI-004 |
 | `src/Graph/Inbound/InboundDecision.php` | Microsoft Graph inbound | FR-GRI-004 |
 | `src/Graph/Inbound/InboundFileTypes.php` | Microsoft Graph inbound | FR-GRI-003 |
 | `src/Graph/Inbound/InboundHtmlSanitizer.php` | Microsoft Graph inbound | FR-GRI-003 |
@@ -339,7 +339,7 @@ linked feature specification.
 | `src/Mailbox/Port/MailboxMessageSinkInterface.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Port/MailboxTokenProviderInterface.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Port/NullMailboxCallObserver.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Service/MailboxAttachmentReaderInterface.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Service/MailboxAttachmentReaderInterface.php` | Host ports and services (2.5.0) | FR-MBX-001, FR-MBX-013; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Service/MailboxFolderReaderInterface.php` | Host ports and services (2.13.0) | FR-MBX-001; FR-FLD-001 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Service/MailboxSyncInterface.php` | Host ports and services (2.5.0) | FR-MBX-001; FR-001, FR-002, FR-005, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 
@@ -357,7 +357,7 @@ linked feature specification.
 | `src/Mailbox/Engine/MailboxFolderReader.php` | Sync engine (2.13.0) | FR-MBX-002; FR-FLD-001, FR-FLD-008 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Engine/MailboxGatewayInterface.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSession.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Engine/MailboxSyncEngine.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Engine/MailboxSyncEngine.php` | Sync engine (2.5.0) | FR-MBX-002, FR-MBX-013; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSyncOptions.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/ProviderAccount.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/RemoteSubscription.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -369,7 +369,7 @@ linked feature specification.
 | `src/Mailbox/Engine/DraftRef.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/DraftState.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSendOptions.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Engine/MailboxSender.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Engine/MailboxSender.php` | Send (2.5.0) | FR-MBX-009, FR-MBX-011, FR-MBX-012; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/SendState.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/SubmitTokenRejected.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/SendOnlyMailboxGatewayInterface.php` | Send (phase B2) | FR-MBX-011; FR-019 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -379,7 +379,7 @@ linked feature specification.
 | `src/Mailbox/Exception/MailboxSendInProgress.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Exception/MailboxSendKeyConflict.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Exception/MailboxSendOutcomeUnknown.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Infrastructure/Command/MailboxPurgeCommand.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Infrastructure/Command/MailboxPurgeCommand.php` | Send (2.5.0) | FR-MBX-009, FR-MBX-012; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Infrastructure/Messenger/DeliverSentCopy.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Infrastructure/Messenger/ReconcileMailboxSend.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Service/MailboxSenderInterface.php` | Send (2.5.0) | FR-MBX-009; FR-008, FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -393,7 +393,7 @@ linked feature specification.
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
 | `src/Mailbox/Value/AttachmentKind.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Value/AttachmentRef.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Value/AttachmentRef.php` | Value objects (2.5.0) | FR-MBX-003, FR-MBX-013; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/DisconnectResult.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/ExclusionDecision.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/FetchedAttachment.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -415,7 +415,7 @@ linked feature specification.
 | `src/Mailbox/Value/ProviderMessageId.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/RemovalReason.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/StoreOutcome.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Value/SyncedMessage.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Value/SyncedMessage.php` | Value objects (2.5.0) | FR-MBX-003, FR-MBX-014; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Value/ThreadKey.php` | Value objects (2.5.0) | FR-MBX-003; FR-001, FR-006, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 
 ## Delegated mailboxes: Microsoft Graph provider
@@ -426,7 +426,7 @@ linked feature specification.
 | `src/Mailbox/Graph/FolderTreeBudget.php` | Microsoft graph provider (2.13.0) | FR-MBX-004; FR-FLD-003 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Graph/GraphFolderTreeReader.php` | Microsoft graph provider (2.13.0) | FR-MBX-004; FR-FLD-002 – FR-FLD-007 ([008](../008-mailbox-folder-tree/spec.md)) |
 | `src/Mailbox/Graph/GraphMailboxLinks.php` | Microsoft graph provider (2.13.0) | FR-MBX-004; FR-FLD-007 ([008](../008-mailbox-folder-tree/spec.md)) |
-| `src/Mailbox/Graph/GraphMailboxGateway.php` | Microsoft graph provider (2.5.0) | FR-MBX-004; FR-003, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Graph/GraphMailboxGateway.php` | Microsoft graph provider (2.5.0) | FR-MBX-004, FR-MBX-013, FR-MBX-014; FR-003, FR-014 ([005](../005-delegated-mailboxes/spec.md)) |
 
 ## Delegated mailboxes: Gmail provider (send-only, phase B2)
 
@@ -468,7 +468,7 @@ linked feature specification.
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
 | `src/Mailbox/Infrastructure/Store/MailboxSchemaListener.php` | Store (2.5.0) | FR-MBX-008; FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Infrastructure/Store/MailboxStore.php` | Store (2.5.0) | FR-MBX-008; FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Infrastructure/Store/MailboxStore.php` | Store (2.5.0) | FR-MBX-008, FR-MBX-012, FR-CH-001; FR-012, FR-015 ([005](../005-delegated-mailboxes/spec.md)) |
 
 ## Delegated mailboxes: events and exceptions
 
@@ -480,7 +480,7 @@ linked feature specification.
 | `src/Mailbox/Exception/MailboxException.php` | Events and exceptions (2.5.0) | FR-MBX-010; FR-013 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Exception/MailboxGrantFailure.php` | Events and exceptions (2.5.0) | FR-MBX-010; FR-013 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Exception/MailboxNotActive.php` | Events and exceptions (2.5.0) | FR-MBX-010; FR-013 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Exception/MailboxProviderFailure.php` | Events and exceptions (2.5.0) | FR-MBX-010; FR-013 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Exception/MailboxProviderFailure.php` | Events and exceptions (2.5.0) | FR-MBX-010, FR-MBX-013; FR-013 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Exception/MailboxTokenUnavailable.php` | Events and exceptions (2.5.0) | FR-MBX-010; FR-013 ([005](../005-delegated-mailboxes/spec.md)) |
 
 ## Stored e-mail templates
@@ -539,10 +539,10 @@ linked feature specification.
 | `src/Mailbox/Imap/ImapConnectionProbeInterface.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Imap/ImapEncryption.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Imap/ImapHostGuard.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Imap/ImapMailboxGateway.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Imap/ImapMessageParser.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapMailboxGateway.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-MBX-014; FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapMessageParser.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-MBX-014; FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Imap/ImapParsedAttachment.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
-| `src/Mailbox/Imap/ImapParsedMessage.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Imap/ImapParsedMessage.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-MBX-014; FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Imap/ImapParsedMessageMemo.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Imap/ImapProbeResult.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Imap/Mime/ImapMimeAborted.php` | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | FR-020 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -587,7 +587,7 @@ linked feature specification.
 | `src/Mailbox/Mime/RawMimeFile.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
 | `src/Mailbox/Mime/RawMimeLimits.php` | Raw inbound messages (2.14.0) | FR-MIME-002 ([009](../009-raw-mime-inbound/spec.md)) |
 | `src/Mailbox/Mime/RawMimeMessage.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
-| `src/Mailbox/Mime/RawMimeReader.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
+| `src/Mailbox/Mime/RawMimeReader.php` | Raw inbound messages (2.14.0) | FR-MIME-001, FR-MIME-002 ([009](../009-raw-mime-inbound/spec.md)) |
 | `src/Mailbox/Mime/RawMimeReaderInterface.php` | Raw inbound messages (2.14.0) | FR-MIME-001 ([009](../009-raw-mime-inbound/spec.md)) |
 | `src/Mailbox/Mime/RawMimeRejected.php` | Raw inbound messages (2.14.0) | FR-MIME-002 ([009](../009-raw-mime-inbound/spec.md)) |
 | `src/Mailbox/Mime/RawMimeRejection.php` | Raw inbound messages (2.14.0) | FR-MIME-002 ([009](../009-raw-mime-inbound/spec.md)) |
@@ -607,7 +607,6 @@ linked feature specification.
 | `src/Graph/Inbound/InternalSenderReason.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
 | `src/Graph/Inbound/InternalSenderResult.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
 | `src/Graph/Inbound/InternalSenderVerdict.php` | Internal-sender verdict (2.15.0) | FR-ISV-001 ([010](../010-internal-sender-verdict/spec.md)) |
-| `src/Mailbox/Value/BoundReason.php` | Internal-sender verdict (2.15.0) | FR-MBX-014 |
 
 ## Credential health (2.16.0)
 
@@ -617,7 +616,7 @@ linked feature specification.
 | `src/CredentialHealth/CredentialHealthRow.php` | Credential health (2.16.0) | FR-CH-002 |
 | `src/CredentialHealth/CredentialHealthSchemaCommand.php` | Credential health (2.16.0) | FR-CH-002 |
 | `src/CredentialHealth/CredentialHealthSchemaListener.php` | Credential health (2.16.0) | FR-CH-002 |
-| `src/CredentialHealth/CredentialHealthStore.php` | Credential health (2.16.0) | FR-CH-002 |
+| `src/CredentialHealth/CredentialHealthStore.php` | Credential health (2.16.0) | FR-CH-002, FR-CH-003 |
 | `src/CredentialHealth/GraphCredentialHealthRecorder.php` | Credential health (2.16.0) | FR-CH-002 |
 | `src/CredentialHealth/IsolatedConnection.php` | Credential health (2.16.0) | FR-CH-003 |
 | `src/CredentialHealth/MailKitCredentialHealthReporter.php` | Credential health (2.16.0) | FR-CH-001 |
@@ -628,15 +627,16 @@ linked feature specification.
 | `src/CredentialHealth/TokenOutcome.php` | Credential health (2.16.0) | FR-CH-002 |
 | `src/DependencyInjection/Compiler/HealthReporterAutoconfigurationPass.php` | Credential health (2.16.0) | FR-CH-001 |
 
-## Mailbox purge hold and unavailable attachments (2.17.0)
+## Mailbox purge and synced message details (2.15.0 – 2.17.0)
 
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
-| `src/Mailbox/Contract/MailboxPurgeHoldInterface.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-012 |
-| `src/Mailbox/Event/MailboxAttachmentUnavailableEvent.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-013 |
-| `src/Mailbox/Infrastructure/Store/MailboxPurgeRun.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-012 |
-| `src/Mailbox/Port/NoMailboxPurgeHold.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-012 |
-| `src/Mailbox/Value/AttachmentUnavailableReason.php` | Mailbox purge hold and unavailable attachments (2.17.0) | FR-MBX-013 |
+| `src/Mailbox/Contract/MailboxPurgeHoldInterface.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-012 |
+| `src/Mailbox/Event/MailboxAttachmentUnavailableEvent.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-013 |
+| `src/Mailbox/Infrastructure/Store/MailboxPurgeRun.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-012 |
+| `src/Mailbox/Port/NoMailboxPurgeHold.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-012 |
+| `src/Mailbox/Value/AttachmentUnavailableReason.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-013 |
+| `src/Mailbox/Value/BoundReason.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-014 |
 
 ## Coverage summary
 
@@ -672,7 +672,7 @@ linked feature specification.
 | Delegated mailboxes: IMAP provider (read-only, 2.12.0) | 30 | 30 |
 | Delegated mailboxes: send on behalf, signature and tracking (2.11.0) | 14 | 14 |
 | Raw inbound messages (2.14.0) | 13 | 13 |
-| Internal-sender verdict (2.15.0) | 12 | 12 |
+| Internal-sender verdict (2.15.0) | 11 | 11 |
 | Credential health (2.16.0) | 14 | 14 |
-| Mailbox purge hold and unavailable attachments (2.17.0) | 5 | 5 |
+| Mailbox purge and synced message details (2.15.0 – 2.17.0) | 6 | 6 |
 | **Total** | **428** | **428** |

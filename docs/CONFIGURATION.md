@@ -131,6 +131,17 @@ nowo_mail_kit:
                 initial_window: P2D    # first sweep reads back this long only
                 page_size: 50
                 max_pages: 20          # per run; the next run resumes
+            internal_sender:           # 2.15.0: internal-sender verdict (needs Domain.Read.All) — opt-in
+                enabled: false
+                accepted_domains_provider: null  # service id implementing AcceptedDomainsProviderInterface; null = Graph /domains
+                cache_pool: cache.app  # PSR-6 pool of the domain lists, one entry per tenant
+                cache_ttl: 3600        # seconds (300 … 86400)
+                failure_backoff: 60    # seconds without a new refresh after a failure (10 … 900)
+                require_originating: true
+                auth_source_suffixes: ['.prod.outlook.com']
+                auth_mechanisms: []    # 2 hex digits each; [] = any
+                require_email_service: true
+                max_domains: 1000      # 1 … 10000
             allow_remote_images: false # keep http(s) <img> sources (tracking) in the sanitised HTML
             retention_days: 30         # idempotency records kept
             stale_claim_seconds: 900   # an unfinished claim older than this is taken over
@@ -187,6 +198,14 @@ nowo_mail_kit:
             max_headers: 500           # fields in one header block (too_many_headers)
             max_file_bytes: 15728640   # larger files come out oversized, not decoded
             max_text_bytes: 1048576    # text and HTML bodies are cut here
+    health:                            # 2.16.0 — credential health reporters; on by default
+        enabled: true
+        connection: null               # DBAL connection of the outcome table (null = default)
+        graph_profiles: null           # profiles to report; null = all configured, or the host provider's default
+        graph_source: null             # db | env; null = env for graph.profiles, db for graph.mailbox_provider
+        manage_route: null             # host route name of the page that fixes a credential
+        manage_route_parameters: {}    # its static parameters
+        manage_route_parameter: null   # profile: also pass the profile name
     doctrine:
         table_prefix: ''               # 'app_' => app_mail_kit_sent_mail
         entity_manager: null           # ORM entity manager name (null = default)
@@ -211,7 +230,7 @@ nowo_mail_kit:
         retry_after: 1                 # seconds, CONFLICT_001 answers only (0 … 3600)
 ```
 
-Unknown keys are rejected. Switches (`mailer.decorate`, `dsn.allow_private_hosts`, `dsn.allow_insecure_tls`, `resend.enabled`, `log.enabled`, `log.map_entities`, `log.store_bodies`, `personal_data.enabled`, `graph.enabled`, `graph.inbound.enabled`, `graph.inbound.allow_remote_images`, `graph.inbound.internal_sender.enabled` / `.require_originating` / `.require_email_service`, `tracking.enabled`, `tracking.skip_redacted`, `web_ui.enabled`, `web_ui.export.enabled`, `web_ui.export.include_bodies`, `security.allow_unauthenticated`) must be literal booleans: `%env(bool:…)%` placeholders are refused because they would read as `true` while the container is built.
+Unknown keys are rejected. Switches (`mailer.decorate`, `dsn.allow_private_hosts`, `dsn.allow_insecure_tls`, `resend.enabled`, `log.enabled`, `log.map_entities`, `log.store_bodies`, `personal_data.enabled`, `graph.enabled`, `graph.inbound.enabled`, `graph.inbound.allow_remote_images`, `graph.inbound.internal_sender.enabled` / `.require_originating` / `.require_email_service`, `tracking.enabled`, `tracking.skip_redacted`, `templates.enabled`, `web_ui.enabled`, `web_ui.export.enabled`, `web_ui.export.include_bodies`, `security.allow_unauthenticated`) must be literal booleans: `%env(bool:…)%` placeholders are refused because they would read as `true` while the container is built.
 
 ## mailer
 
@@ -617,13 +636,13 @@ stateless). Usage: [USAGE — Raw inbound messages](USAGE.md#raw-inbound-message
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `limits.max_raw_bytes` | `31457280` (30 MB) | Largest raw message, checked before anything is read (`too_large`). 1 KB … 200 MB. |
-| `limits.max_parts` | `100` | MIME entities, multiparts included, counted while the parts are found (`too_many_parts`). |
-| `limits.max_depth` | `10` | Multipart nesting; the top level is 1 (`too_deep`). |
-| `limits.max_header_bytes` | `262144` | Bytes of one header block, top level or of a part (`headers_too_large`). |
-| `limits.max_headers` | `500` | Fields of one header block after unfolding (`too_many_headers`). |
-| `limits.max_file_bytes` | `15728640` (15 MB) | Largest decoded file; a larger one is estimated from its encoded size, not decoded, and comes out `oversized` with no bytes. |
-| `limits.max_text_bytes` | `1048576` | Text body and HTML body kept, each in all (several parts joined); longer bodies are cut, never refused. |
+| `limits.max_raw_bytes` | `31457280` (30 MiB) | Largest raw message, checked before anything is read (`too_large`). 1 KiB … 200 MiB. |
+| `limits.max_parts` | `100` | MIME entities, multiparts included, counted while the parts are found (`too_many_parts`). 1 … 10 000. |
+| `limits.max_depth` | `10` | Multipart nesting; the top level is 1 (`too_deep`). 1 … 50. |
+| `limits.max_header_bytes` | `262144` | Bytes of one header block, top level or of a part (`headers_too_large`). 1 KiB … 4 MiB. |
+| `limits.max_headers` | `500` | Fields of one header block after unfolding (`too_many_headers`). 10 … 10 000. |
+| `limits.max_file_bytes` | `15728640` (15 MiB) | Largest decoded file; a larger one is estimated from its encoded size, not decoded, and comes out `oversized` with no bytes. 1 byte … 200 MiB. |
+| `limits.max_text_bytes` | `1048576` | Text body and HTML body kept, each in all (several parts joined); longer bodies are cut, never refused. 1 KiB … 50 MiB. |
 
 Peak memory is about three times the raw message (the input, its line-ending-normalised copy and the decoded parts).
 
@@ -651,8 +670,8 @@ when@test:
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `enabled` | `true` | Register the reporters (tags `nowo.credential_health_reporter`, `nowo.connection_health_reporter`, by autoconfiguration) and record Graph token request outcomes. `false`: nothing is registered or recorded. |
-| `connection` | `null` | DBAL connection name of `<prefix>mail_kit_credential_health`. Each recorded request opens its own non-persistent session from this connection's parameters. |
+| `enabled` | `true` | Register the reporters (tags `nowo.credential_health_reporter`, `nowo.connection_health_reporter`, by autoconfiguration) and record Graph token request outcomes. `false`: nothing is registered or recorded. Write a literal `true` or `false`, not an `%env()%` placeholder. |
+| `connection` | `null` | DBAL connection name of `<prefix>mail_kit_credential_health`. Each recorded request opens its own non-persistent session from this connection's parameters; since 2.17.1 the report reads on a session of its own too, and on this connection only when there can be no other. |
 | `graph_profiles` | `null` | Profiles to report. `null`: every `graph.profiles` entry, or the default profile of a host `graph.mailbox_provider` (read per report). Names as in `graph.profiles`. |
 | `graph_source` | `null` | Source reported for a profile that can be built: `null` = `env` for `graph.profiles`, `db` for a host provider. The contract shows `env` as a warning. |
 | `manage_route` | `null` | Host route name of the page where an administrator fixes the Graph credential (route name, never a path or URL). |

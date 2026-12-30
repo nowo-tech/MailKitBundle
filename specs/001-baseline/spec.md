@@ -106,6 +106,17 @@ Details: [spec 010](../010-internal-sender-verdict/spec.md).
 **Given** an expired app client secret, **When** a token request fails, **Then** the outcome is recorded, reported and
 announced once, without changing the result of the request.
 
+### US-13 — Mailbox purge with a hold (P2, 2.17.0)
+
+**Given** a host hook that holds a mailbox, **When** `nowo:mail-kit:mailbox:purge` runs, **Then** the rows and leftover
+drafts of that mailbox stay, the run counts them as kept, and the next run asks again; **Given** the hook throws,
+**Then** the whole batch is kept.
+
+### US-14 — Attachment that is gone (P2, 2.17.0)
+
+**Given** a followed mailbox, **When** the lookup of an attachment answers HTTP 404 or 410, **Then** the message still
+reaches the sink with that attachment listed as unavailable, and it is never read again.
+
 ---
 
 ## Functional requirements
@@ -224,6 +235,9 @@ announced once, without changing the result of the request.
   no message is read (`ok` does not prove `Mail.Send`); results, logs and exceptions carry no secret, token, body or
   address; rate limits per mailbox and per app registration (`graph.mailbox_check.*`, `rate_limited` with
   `retryAfter`); stateless (worker mode).
+- **FR-GRS-006** — Transient answers: no answer, HTTP 408, 425, 429 and every 5xx, also when the error body is over the size
+  limit of the call. They are retried later. After the submit of a message they prove nothing: the state of the draft
+  decides (Graph), or the outcome is unknown and never sent again (Gmail). Any other 4xx is a definite refusal.
 
 ### Microsoft Graph inbound (1.9)
 
@@ -328,9 +342,68 @@ announced once, without changing the result of the request.
   asked for when Graph reports them or the HTML body refers to a `cid:` image; no other message costs a request.
 - **FR-MBX-014** — `SyncedMessage::$boundReason` (`BoundReason`) says why a message arrived without body or files.
 
+### Requirements kept in a feature specification
+
+Their ids are used in the inventory next to the ids above.
+
+| Domain | Ids | Specification |
+| --- | --- | --- |
+| DB-only mode and seed | `FR-DBO-*` | [002](../002-db-only-seed/spec.md) |
+| Provider choice and fields | `FR-PRV-*` | [003](../003-provider-fields/spec.md) |
+| Delegated mailboxes, Gmail (`FR-019`) and IMAP (`FR-020`) | `FR-001` – `FR-020` | [005](../005-delegated-mailboxes/spec.md) |
+| Stored e-mail templates | `FR-TPL-*` | [006](../006-stored-templates/spec.md) |
+| Send on behalf and send tracking | `FR-OBH-*`, `FR-TRK-*` | [007](../007-mailbox-send-on-behalf-tracking/spec.md) |
+| Folder tree and missing folders | `FR-FLD-*`, `FR-MIS-*` | [008](../008-mailbox-folder-tree/spec.md) |
+
+---
+
+## Key entities
+
+Every table name takes the configured prefix (`doctrine.table_prefix`).
+
+| Entity | Tables | Holds |
+| --- | --- | --- |
+| Sent mail | `mail_kit_sent_mail`, `mail_kit_sent_mail_body` | One row per message; bodies only with `log.store_bodies` |
+| Graph inbound record | `mail_kit_graph_inbound`, `mail_kit_graph_delta`, `mail_kit_graph_subscription` | Idempotency, delta links, subscriptions |
+| Tracked send | `mail_kit_tracking_send` | Opens per send id |
+| Delegated mailbox | `mail_kit_mailbox`, `mail_kit_mailbox_cursor`, `mail_kit_mailbox_subscription` | Status, cursors, subscriptions |
+| Mailbox send | `mail_kit_mailbox_send`, `mail_kit_mailbox_send_writer`, `mail_kit_mailbox_send_link` | One row per idempotency key, its writer and its tracked links |
+| Stored template | `mail_kit_template` | Templates and snippets per tenant |
+| Credential outcome | `mail_kit_credential_health` | Last token outcome per app client secret, never the secret |
+
 ---
 
 ## Success criteria
 
-- 100% statement and element coverage of `src/` (CI gate), PHPStan max with empty `ignoreErrors`, Igor clean.
-- Every file of `src/` listed in [`code-inventory.md`](code-inventory.md): **428 / 428** mapped (2.17.1, audited 2026-12-30).
+- **SC-001** — Every file of `src/` is listed in [`code-inventory.md`](code-inventory.md): **428 / 428** mapped (2.17.2 and
+  the unreleased changes after it, audited 2026-12-30), with no stale row.
+- **SC-002** — 100% statement and element coverage of `src/` (CI gate).
+- **SC-003** — PHPStan level 8 with the FrankenPHP worker rules and an empty `ignoreErrors`; Igor clean.
+
+---
+
+## Assumptions
+
+- The host provides Instance Settings and the framework mailer.
+- The host owns the OAuth flow, the tokens and the message storage of delegated mailboxes.
+- The kernel may live across requests (FrankenPHP worker mode), so services keep no request state.
+
+## Non-goals
+
+- Storing settings (Instance Settings), SMS, bulk or marketing mail, bounce processing.
+- OAuth flows and token storage for delegated mailboxes, and storing their messages.
+- Sending from IMAP mailboxes (read-only) and reading Gmail mailboxes (send-only).
+- The expiry date of an app client secret: the health report says what the last token requests answered.
+- `demo/`: examples, not a contract.
+
+## Validation commands
+
+| Command | Checks |
+| --- | --- |
+| `git ls-files src \| wc -l` | SC-001: the total of the inventory |
+| `make test-coverage-100` | SC-002 |
+| `make phpstan`, `make igor` | SC-003 |
+| `make qa` | The quality checks of `composer qa` |
+| `make test-race-db` | Concurrency on MySQL, MariaDB and PostgreSQL |
+| `make test-imap` | The IMAP gateway against a real server |
+| `make release-check` | The whole pre-release chain |

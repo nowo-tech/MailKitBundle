@@ -16,7 +16,6 @@ use Nowo\MailKitBundle\Graph\Inbound\GraphMessageNormalizer;
 use Nowo\MailKitBundle\Graph\Inbound\InboundAddress;
 use Nowo\MailKitBundle\Graph\Inbound\InboundFileTypes;
 use Nowo\MailKitBundle\Graph\Send\AttachmentFilename;
-use Nowo\MailKitBundle\Graph\Send\GraphAttachment;
 use Nowo\MailKitBundle\Graph\Send\GraphMailSender;
 use Nowo\MailKitBundle\Mailbox\Engine\ChangeItem;
 use Nowo\MailKitBundle\Mailbox\Engine\ChangePage;
@@ -493,6 +492,7 @@ final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListin
         $list    = $this->call($session, 'GET', $path . '?$select=id,name,contentType,size,isInline', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'list', self::MAX_PAGE_BYTES);
         $refs    = [];
         $lookups = 0;
+        $refused = false;
         foreach (array_slice(is_array($list['value'] ?? null) ? array_values($list['value']) : [], 0, self::MAX_ATTACHMENT_REFS) as $item) {
             if (!is_array($item) || !is_string($item['id'] ?? null) || preg_match(ProviderAttachmentId::PATTERN, $item['id']) !== 1) {
                 continue;
@@ -510,9 +510,20 @@ final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListin
             $contentId = null;
             if ($inline && $kind === AttachmentKind::File && $lookups < self::MAX_INLINE_LOOKUPS) {
                 ++$lookups;
-                $meta      = $this->call($session, 'GET', $path . '/' . rawurlencode($item['id']) . '?$select=id,contentId,isInline', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'get_attachment', self::MAX_SMALL_BYTES);
-                $cid       = is_string($meta['contentId'] ?? null) ? trim($meta['contentId'], '<> ') : '';
-                $contentId = preg_match(GraphAttachment::CONTENT_ID_PATTERN, $cid) === 1 ? $cid : null;
+
+                try {
+                    $contentId = GraphInboundProcessor::contentIdOf($this->call($session, 'GET', $path . '/' . rawurlencode($item['id']) . '?$select=' . GraphInboundProcessor::SELECT_CONTENT_ID, ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'get_attachment', self::MAX_SMALL_BYTES));
+                } catch (MailboxProviderFailure $failure) {
+                    // The Content-ID is optional: a refusal never keeps the message from the sink. Transient failures are
+                    // retried and grant failures (401, 403 of a withdrawn consent or scope) pause the mailbox, as always.
+                    if ($failure->isRetryable()) {
+                        throw $failure;
+                    }
+                    if (!$refused) {
+                        $refused = true;
+                        $this->logger?->warning('Microsoft Graph refused the Content-ID lookup of an inline attachment; the message is delivered without it.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $session->mailbox->value, 'operation' => 'get_attachment', 'status' => $failure->status, 'code' => $failure->providerCode]);
+                    }
+                }
             }
             $refs[] = new AttachmentRef(
                 new ProviderAttachmentId($item['id']),

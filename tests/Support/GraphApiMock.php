@@ -298,6 +298,10 @@ final class GraphApiMock
 
                 return self::json(['value' => $list]);
             }
+            if (preg_match('/[=,]contentId(?:,|$)/', $path) === 1) {
+                // `contentId` is a property of fileAttachment: selected without the type cast, Graph answers 400.
+                return self::json(['error' => ['code' => 'BadRequest']], 400);
+            }
             foreach ($attachments as $attachment) {
                 if (is_array($attachment) && ($attachment['id'] ?? null) === rawurldecode($parts[2])) {
                     if (isset($parts[3])) {

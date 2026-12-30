@@ -12,6 +12,7 @@ use Nowo\MailKitBundle\Graph\GraphMailboxProviderInterface;
 use Nowo\MailKitBundle\Graph\Inbound\Store\GraphInboundStore;
 use Nowo\MailKitBundle\Graph\Send\AttachmentFilename;
 use Nowo\MailKitBundle\Graph\Send\GraphAttachment;
+use Nowo\MailKitBundle\Mailbox\Graph\GraphMailboxGateway;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
@@ -20,6 +21,7 @@ use function count;
 use function fclose;
 use function fopen;
 use function fread;
+use function in_array;
 use function is_array;
 use function is_bool;
 use function is_numeric;
@@ -59,6 +61,12 @@ final class GraphInboundProcessor
 
     /** Fields read when even the envelope of an oversized message is over its cap. */
     public const SELECT_MINIMAL = 'id,internetMessageId,conversationId,subject,from,sender,receivedDateTime';
+
+    /**
+     * Fields of the Content-ID lookup of an inline file. `contentId` belongs to the derived type `fileAttachment`, so it
+     * is selected through the type cast: Graph refuses the bare name on the base type `attachment` (HTTP 400).
+     */
+    public const SELECT_CONTENT_ID = 'id,isInline,microsoft.graph.fileAttachment/contentId';
 
     /** Cap of the oversized message's envelope read. */
     private const MAX_OVERSIZED_BYTES = 262_144;
@@ -207,6 +215,7 @@ final class GraphInboundProcessor
         $attachments     = [];
         $attachedMessage = false;
         $total           = 0;
+        $refusalLogged   = false;
         foreach (is_array($list['value'] ?? null) ? $list['value'] : [] as $item) {
             if (!is_array($item)) {
                 continue;
@@ -236,7 +245,9 @@ final class GraphInboundProcessor
                 continue;
             }
 
-            $attachment    = $this->download($mailbox, $path . '/attachments/' . rawurlencode($id), $name, $declared, $inline);
+            $itemPath      = $path . '/attachments/' . rawurlencode($id);
+            $contentId     = $inline ? $this->contentId($mailbox, $itemPath, $refusalLogged) : null;
+            $attachment    = $this->download($mailbox, $itemPath, $name, $declared, $inline, $contentId);
             $attachments[] = $attachment;
             $total += $attachment->size;
         }
@@ -244,15 +255,50 @@ final class GraphInboundProcessor
         return [$attachments, $attachedMessage];
     }
 
-    private function download(GraphMailbox $mailbox, string $path, string $name, string $declared, bool $inline): InboundAttachment
+    /**
+     * Content-ID an inline part is referenced by (`cid:`), or null. It is optional: when Graph refuses the lookup for
+     * good the message is still handed over, with one warning per message (`$refusalLogged`). Throttling, 5xx, network,
+     * token and permission failures (401, 403 with a permission code) are thrown as for any other call.
+     *
+     * @throws GraphException
+     */
+    private function contentId(GraphMailbox $mailbox, string $path, bool &$refusalLogged): ?string
     {
-        $contentId = null;
-        if ($inline) {
-            // Inline parts: the Content-ID the HTML refers to (`cid:`); the bytes come from $value like any other part.
-            $meta      = $this->api->call($mailbox, 'GET', $path . '?$select=id,contentId,isInline', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'read attachment', 65_536);
-            $cid       = is_string($meta['contentId'] ?? null) ? trim($meta['contentId'], '<> ') : '';
-            $contentId = preg_match(GraphAttachment::CONTENT_ID_PATTERN, $cid) === 1 ? $cid : null;
+        try {
+            return self::contentIdOf($this->api->call($mailbox, 'GET', $path . '?$select=' . self::SELECT_CONTENT_ID, ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'read attachment', 65_536));
+        } catch (GraphException $exception) {
+            $permission = $exception->status === 401
+                || ($exception->status === 403 && in_array($exception->graphCode, [...GraphMailboxGateway::CONSENT_CODES, ...GraphMailboxGateway::SCOPE_MISSING_CODES], true));
+            if ($permission || $exception->isRetryable() || !in_array($exception->reason, [GraphException::REASON_API, GraphException::REASON_TOO_LARGE], true)) {
+                throw $exception;
+            }
+            if (!$refusalLogged) {
+                $refusalLogged = true;
+                $this->logger?->warning('Microsoft Graph refused the Content-ID lookup of an inline attachment; the message is delivered without it.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'operation' => 'read attachment', 'status' => $exception->status, 'code' => $exception->graphCode]);
+            }
+
+            return null;
         }
+    }
+
+    /**
+     * The valid Content-ID (without angle brackets) of a {@see self::SELECT_CONTENT_ID} answer, or null.
+     *
+     * @internal
+     *
+     * @param array<mixed> $meta
+     */
+    public static function contentIdOf(array $meta): ?string
+    {
+        // OData answers a cast property under its own name; the qualified name is accepted too.
+        $value = $meta['contentId'] ?? $meta['microsoft.graph.fileAttachment/contentId'] ?? null;
+        $cid   = is_string($value) ? trim($value, '<> ') : '';
+
+        return preg_match(GraphAttachment::CONTENT_ID_PATTERN, $cid) === 1 ? $cid : null;
+    }
+
+    private function download(GraphMailbox $mailbox, string $path, string $name, string $declared, bool $inline, ?string $contentId): InboundAttachment
+    {
         $stream = fopen('php://temp/maxmemory:262144', 'w+');
         assert(is_resource($stream));
 

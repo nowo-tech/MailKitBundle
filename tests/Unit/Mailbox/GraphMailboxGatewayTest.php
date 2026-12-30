@@ -462,7 +462,7 @@ final class GraphMailboxGatewayTest extends TestCase
         self::assertSame(['application/octet-stream', 0, true, 'logo@x.example'], [$refs[1]->contentType, $refs[1]->size, $refs[1]->inline, $refs[1]->contentId]);
         self::assertSame([AttachmentKind::Item, AttachmentKind::Reference], [$refs[2]->kind, $refs[3]->kind]);
         self::assertNull($refs[4]->contentId);
-        self::assertCount(GraphMailboxGateway::MAX_INLINE_LOOKUPS, $this->graph->matching('$select=id,contentId,isInline'));
+        self::assertCount(GraphMailboxGateway::MAX_INLINE_LOOKUPS, $this->graph->matching('$select=id,isInline,microsoft.graph.fileAttachment/contentId'));
         self::assertSame([], $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false])));
     }
 

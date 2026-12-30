@@ -19,7 +19,10 @@ Messenger), validates DSNs (scheme allow-list, SSRF-safe hosts) and senders, aud
 test e-mail and a Resend key check, keeps a privacy-aware sent-mail log with retention and erasure, and exposes
 `isOutboundMailReady()` (Twig, AuthKit adapter). Opt-in features add branded layouts, Microsoft Graph sending and
 inbound mail for shared mailboxes, open and click tracking, and (2.5.0) delegated Outlook mailboxes: sync into the
-host's sink and sending with a mandatory idempotency key. It is safe in FrankenPHP worker mode.
+host's sink and sending with a mandatory idempotency key. Later releases add Gmail (send-only) and IMAP
+(read-only) mailboxes, stored templates, send on behalf, the folder tree, a bounded raw-MIME reader (2.14), an
+internal-sender verdict for Graph inbound mail (2.15), credential health reporting (2.16) and a purge hold hook (2.17).
+It is safe in FrankenPHP worker mode.
 
 ---
 
@@ -84,6 +87,24 @@ idempotency key, **Then** Graph delivers it once, the second call answers `repla
 sink. Details: [spec 005](../005-delegated-mailboxes/spec.md); send on behalf and send tracking (2.11.0):
 [spec 007](../007-mailbox-send-on-behalf-tracking/spec.md); folder tree and missing followed folders (2.13.0):
 [spec 008](../008-mailbox-folder-tree/spec.md).
+
+---
+
+### US-10 — Raw inbound message (P1, 2.14.0)
+
+**Given** the raw RFC 5322 source of a message, **When** the host reads it, **Then** it gets headers, bodies and files
+within the configured limits, or a rejection with one reason. Details: [spec 009](../009-raw-mime-inbound/spec.md).
+
+### US-11 — Internal sender (P2, 2.15.0)
+
+**Given** `graph.inbound.internal_sender` enabled, **When** a message is processed, **Then** it carries the verdict
+`internal` only when the tenant authenticated it as internal and the From domain is one of its verified domains.
+Details: [spec 010](../010-internal-sender-verdict/spec.md).
+
+### US-12 — Credential health (P2, 2.16.0)
+
+**Given** an expired app client secret, **When** a token request fails, **Then** the outcome is recorded, reported and
+announced once, without changing the result of the request.
 
 ---
 
@@ -266,7 +287,44 @@ sink. Details: [spec 005](../005-delegated-mailboxes/spec.md); send on behalf an
 
 ---
 
+### Raw inbound messages (2.14.0, [spec 009](../009-raw-mime-inbound/spec.md))
+
+- **FR-MIME-001** — `RawMimeReaderInterface` / `RawMimeReader`: headers as written, text and HTML bodies in UTF-8 and
+  files (`RawMimeMessage`, `RawMimeFile`), without message content in exceptions or logs.
+- **FR-MIME-002** — `RawMimeLimits` enforced while reading; each refusal has a `RawMimeRejection` reason; an oversized
+  file is flagged, not decoded.
+- **FR-MIME-003** — Sender reading: `MailboxParser`, `SenderVerdict` from a trusted `Authentication-Results` header
+  (`AuthenticationResults`), strict alignment unless the host gives `OrganizationalDomainInterface`.
+- **FR-MIME-004** — `LoopDetector` with `LoopMarker` and `LoopReason`: auto-replies, bulk and list mail, own mail back.
+
+### Internal-sender verdict (2.15.0, [spec 010](../010-internal-sender-verdict/spec.md))
+
+- **FR-ISV-001** — `InternalSenderResult` (verdict and reason codes), computed by a private `InternalSenderEvaluator`
+  from the processor's own Graph read; opt-in (`InternalSenderOptions`), stateless.
+- **FR-ISV-002** — Accepted domains through `AcceptedDomainsProviderInterface` (default Graph), always cached per
+  tenant, fail closed (`AcceptedDomainsUnavailable`).
+- **FR-ISV-003** — `InboundSenderPolicy` combines it with the DMARC verdict; internal never overrides a fail.
+
+### Credential health (2.16.0)
+
+- **FR-CH-001** — Reporters of the credential-health contract: app client secrets per Graph profile and delegated
+  mailboxes as counts per provider, tagged by a compiler pass; no secret, mailbox or person in a report.
+- **FR-CH-002** — Token outcomes are classified and stored in the bundle's table (ids and codes, keyed marker, never
+  the secret); one `CredentialRevokedEvent` per secret and state; schema listener and `nowo:mail-kit:health:schema`.
+- **FR-CH-003** — Health reads and writes use a database session of their own and never join a host transaction; when
+  none is possible nothing is written and it is logged.
+
+### Mailbox purge and synced message details (2.15.0 – 2.17.0)
+
+- **FR-MBX-012** — `MailboxPurgeHoldInterface` (default keeps nothing) is asked once per batch inside the deleting unit
+  of work; a failing hook keeps the batch; one `MailboxPurgeRun` per run.
+- **FR-MBX-013** — An attachment answering HTTP 400, 404 or 410 is listed as unavailable with a reason, never read
+  again, and announced by `MailboxAttachmentUnavailableEvent`.
+- **FR-MBX-014** — `SyncedMessage::$boundReason` (`BoundReason`) says why a message arrived without body or files.
+
+---
+
 ## Success criteria
 
 - 100% statement and element coverage of `src/` (CI gate), PHPStan max with empty `ignoreErrors`, Igor clean.
-- Every file of `src/` listed in [`code-inventory.md`](code-inventory.md): **289 / 289** mapped (2.6.0, audited 2026-11-27).
+- Every file of `src/` listed in [`code-inventory.md`](code-inventory.md): **428 / 428** mapped (2.17.1, audited 2026-12-30).

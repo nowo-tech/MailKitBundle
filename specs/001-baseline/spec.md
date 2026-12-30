@@ -311,13 +311,15 @@ announced once, without changing the result of the request.
   mailboxes as counts per provider, tagged by a compiler pass; no secret, mailbox or person in a report.
 - **FR-CH-002** — Token outcomes are classified and stored in the bundle's table (ids and codes, keyed marker, never
   the secret); one `CredentialRevokedEvent` per secret and state; schema listener and `nowo:mail-kit:health:schema`.
-- **FR-CH-003** — Health reads and writes use a database session of their own and never join a host transaction; when
-  none is possible nothing is written and it is logged.
+- **FR-CH-003** — Health writes use a database session of their own and never join a host transaction; when none is
+  possible nothing is written and it is logged. The report reads on a connection of its own, and on the configured
+  connection only when there can be no other session.
 
 ### Mailbox purge and synced message details (2.15.0 – 2.17.0)
 
 - **FR-MBX-012** — `MailboxPurgeHoldInterface` (default keeps nothing) is asked once per batch inside the deleting unit
-  of work; a failing hook keeps the batch; one `MailboxPurgeRun` per run.
+  of work; a failing hook keeps the batch; one `MailboxPurgeRun` per run. For leftover drafts (`--drafts`), deleted
+  at the provider outside a transaction, it is asked per batch and again before each draft.
 - **FR-MBX-013** — An attachment answering HTTP 400, 404 or 410 is listed as unavailable with a reason, never read
   again, and announced by `MailboxAttachmentUnavailableEvent`.
 - **FR-MBX-014** — `SyncedMessage::$boundReason` (`BoundReason`) says why a message arrived without body or files.

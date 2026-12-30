@@ -13,7 +13,7 @@ use Nowo\MailKitBundle\Mailbox\Value\AttachmentUnavailableReason;
  */
 final class MailboxProviderFailure extends MailboxException
 {
-    /** Throttled, 5xx, timeout or network error: retry later. */
+    /** Throttled, 408, 425, 5xx, timeout or network error: retry later. */
     public const TRANSIENT = 'transient';
 
     /** Over a size limit (answer, message or attachment). */

@@ -58,6 +58,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A transient answer of Microsoft Graph is always transient.** HTTP 408 and 425 were taken for a definite refusal, and
+  so was a 408, 425, 429 or 5xx whose error page was larger than the size limit of the call. They now behave like any
+  429 or 5xx: the call is retried later and `Retry-After` is kept (429 / 503).
+  - Graph inbound: such an answer no longer hands a message over without its body, a file or a Content-ID.
+  - Mailbox sync: it no longer ends a fetch for good, records a refused folder or leaves a folder without subscription.
+  - Send from a mailbox: it no longer sets the key to `failed`. Before the submit the key is released; after the submit
+    the state of the draft decides, as for a timeout, so nothing is sent twice.
+  - Unchanged: any other 4xx, and an answer over the size limit with another status.
+
+### Documentation
+
+- One summary warning per message is logged when Content-ID lookups are refused, **besides** the Graph client's own
+  warning for each refused call: N refused inline images give N + 1 warnings.
+
 ## [2.17.2] - 2026-12-30
 
 ### Fixed

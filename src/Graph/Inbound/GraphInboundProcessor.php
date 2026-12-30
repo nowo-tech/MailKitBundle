@@ -257,8 +257,9 @@ final class GraphInboundProcessor
 
     /**
      * Content-ID an inline part is referenced by (`cid:`), or null. It is optional: when Graph refuses the lookup for
-     * good the message is still handed over, with one warning per message (`$refusalLogged`). Throttling, 5xx, network,
-     * token and permission failures (401, 403 with a permission code) are thrown as for any other call.
+     * good the message is still handed over, with one summary warning per message (`$refusalLogged`) besides the
+     * client's own warning for each refused call. Transient (408, 425, 429, 5xx, network), token and permission failures
+     * (401, 403 with a permission code) are thrown as for any other call.
      *
      * @throws GraphException
      */

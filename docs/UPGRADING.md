@@ -104,6 +104,15 @@
 
 ## Unreleased
 
+No breaking change, no new option, no schema change.
+
+- HTTP 408 and 425 from Microsoft Graph, and a 408, 425, 429 or 5xx with an oversize error page, are now retryable:
+  `GraphException::isRetryable()` answers true and the mailbox sync throws `MailboxProviderFailure` with `transient`
+  instead of `refused` or `too_large`. A mailbox send that failed that way ends `released` or stays `sending` (reconciled
+  later), not `failed`.
+- Messages in the Messenger failure transport because of such an answer can be retried
+  (`php bin/console messenger:failed:retry`).
+
 ## To 2.17.2
 
 From **2.17.1**:

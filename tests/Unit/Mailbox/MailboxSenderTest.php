@@ -322,6 +322,29 @@ final class MailboxSenderTest extends TestCase
         self::assertTrue($this->sender->send($this->ana, $this->mail())->replayed);
     }
 
+    public function testARequestTimeoutOfTheSubmitIsReconciledNotRefusedForGood(): void
+    {
+        $calls                 = 0;
+        $this->graph->override = static function (string $method, string $path) use (&$calls): ?MockResponse {
+            return $method === 'POST' && str_contains($path, '/send') && ++$calls === 1 ? MailboxGraphFake::json(['error' => ['code' => 'RequestTimeout']], 408) : null;
+        };
+
+        try {
+            $this->sender->send($this->ana, $this->mail());
+            self::fail('The submit timed out.');
+        } catch (MailboxSendInProgress $pending) {
+            self::assertTrue($pending->reconciling);
+        }
+        self::assertSame('sending', $this->row()['status']);
+        self::assertSame([], $this->graph->deleted);
+
+        $this->clock->modify('+122 seconds');
+        self::assertSame([], $this->drain());
+        self::assertSame(['DRAFT-1'], $this->graph->drafts, 'no second draft');
+        self::assertSame(['DRAFT-1'], $this->graph->delivered);
+        self::assertSame('sent', $this->row()['status']);
+    }
+
     public function testAnAmbiguousSubmitThatWasDeliveredIsMarkedSent(): void
     {
         $this->graph->override = function (string $method, string $path): ?MockResponse {

@@ -139,6 +139,10 @@ final class GraphInboundProcessorTest extends TestCase
     {
         yield 'throttled' => [429, 'TooManyRequests', true];
         yield 'unavailable' => [503, 'ServiceUnavailable', true];
+        yield 'request timeout' => [408, 'RequestTimeout', true];
+        yield 'too early' => [425, 'TooEarly', true];
+        yield 'throttled, answer over the size limit' => [429, str_repeat('x', 70_000), true];
+        yield 'server error, answer over the size limit' => [502, str_repeat('x', 70_000), true];
         yield 'network' => [0, '', true];
         yield 'token refused' => [401, 'InvalidAuthenticationToken', false];
         yield 'permission missing' => [403, 'ErrorAccessDenied', false];
@@ -163,6 +167,50 @@ final class GraphInboundProcessorTest extends TestCase
         self::assertSame(InboundAction::Route, $processor->process('acme', 'm1')?->action);
         self::assertCount(1, $this->handler->messages);
         self::assertSame('logo@client', $this->handler->messages[0]->attachments[0]->contentId);
+    }
+
+    /**
+     * @return iterable<string, array{string, int}>
+     */
+    public static function transientCalls(): iterable
+    {
+        foreach (['read message' => '/messages/m1?$select=', 'list' => '/attachments?$select=', 'download' => '/attachments/a1/$value'] as $name => $fragment) {
+            foreach ([408, 425, 429, 500, 503] as $status) {
+                yield $name . ' ' . $status => [$fragment, $status];
+            }
+        }
+    }
+
+    /**
+     * An error page larger than every limit neither turns the message into an "oversized" one nor rejects its file.
+     */
+    #[DataProvider('transientCalls')]
+    public function testAnOversizedTransientAnswerNeverChangesTheMessage(string $fragment, int $status): void
+    {
+        $this->deliver('m1', [$this->file('a1', 'a.pdf', GraphInboundFixtures::PDF)]);
+        $sent                 = false;
+        $this->mock->override = static function (string $method, string $url) use ($fragment, $status, &$sent): ?MockResponse {
+            if ($sent || !str_contains($url, $fragment)) {
+                return null;
+            }
+            $sent = true;
+
+            return new MockResponse(str_repeat('x', 17_000_000), ['http_code' => $status]);
+        };
+        $processor = $this->processor(new InboundLimits(maxAttachmentBytes: 1_000_000));
+
+        try {
+            $processor->process('acme', 'm1');
+            self::fail('Expected a Graph failure.');
+        } catch (GraphException $failure) {
+            self::assertSame([$status, true], [$failure->status, $failure->isRetryable()]);
+        }
+        self::assertSame([], $this->handler->messages);
+
+        self::assertSame(InboundAction::Route, $processor->process('acme', 'm1')?->action);
+        self::assertCount(1, $this->handler->messages);
+        self::assertFalse($this->handler->messages[0]->oversized);
+        self::assertTrue($this->handler->messages[0]->attachments[0]->isAccepted());
     }
 
     public function testRoutesAMessageWithItsAttachmentsOnce(): void

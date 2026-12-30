@@ -137,6 +137,9 @@ final class GraphMailboxGatewayTest extends TestCase
             [new GraphException('x', GraphException::REASON_THROTTLED, 429, null, null, 9), MailboxProviderFailure::TRANSIENT, 9],
             [GraphException::transport('delta'), MailboxProviderFailure::TRANSIENT, null],
             [new GraphException('x', GraphException::REASON_API, 503), MailboxProviderFailure::TRANSIENT, null],
+            [GraphException::status('get_message', 408, null, null), MailboxProviderFailure::TRANSIENT, null],
+            [GraphException::status('get_message', 425, null, null), MailboxProviderFailure::TRANSIENT, null],
+            [GraphException::status('get_message', 409, null, null), MailboxProviderFailure::REFUSED, null],
             [new GraphException('x', GraphException::REASON_TOO_LARGE, 200), MailboxProviderFailure::TOO_LARGE, null],
             [new GraphException('x', GraphException::REASON_API, 404, 'ErrorItemNotFound'), MailboxProviderFailure::NOT_FOUND, null],
             [new GraphException('x', GraphException::REASON_API, 400), MailboxProviderFailure::REFUSED, null],
@@ -497,9 +500,26 @@ final class GraphMailboxGatewayTest extends TestCase
     {
         $this->graph->attachments['m1'] = [['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a1', 'name' => 'a.png', 'isInline' => true]];
         $this->graph->messages['m1']    = MailboxGraphFake::message('m1', ['hasAttachments' => true]);
-        foreach ([429, 503] as $status) {
+        foreach ([408, 425, 429, 500, 503] as $status) {
             $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/a1?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], $status) : null;
             $this->expectFailure(MailboxProviderFailure::TRANSIENT, fn (): array => $this->gateway->attachments($this->session(), $this->fetch('m1')));
+        }
+    }
+
+    public function testAnOversizedTransientAnswerIsRetriedWithItsRetryAfter(): void
+    {
+        $this->graph->messages['m1'] = MailboxGraphFake::message('m1');
+        foreach ([408 => null, 425 => null, 429 => 9, 500 => null, 503 => 9] as $status => $retryAfter) {
+            $this->graph->requests = [];
+            $this->graph->override = static fn (): MockResponse => new MockResponse(str_repeat('x', 300_000), ['http_code' => $status, 'response_headers' => ['retry-after' => '9']]);
+
+            try {
+                $this->fetch('m1');
+                self::fail('Expected a provider failure.');
+            } catch (MailboxProviderFailure $failure) {
+                self::assertSame([MailboxProviderFailure::TRANSIENT, $status, $retryAfter], [$failure->reason, $failure->status, $failure->retryAfter]);
+            }
+            self::assertCount(1, $this->graph->requests, 'not read again as an oversized message');
         }
     }
 

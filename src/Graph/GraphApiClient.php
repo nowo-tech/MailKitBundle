@@ -92,7 +92,8 @@ final class GraphApiClient
      * @param array<string, mixed> $options HttpClient options (json, body, headers)
      * @param list<int> $expected accepted statuses
      * @param string $operation fixed label for errors and logs ("create draft", "send"...)
-     * @param int $maxBytes largest response body read (a longer one fails with {@see GraphException::REASON_TOO_LARGE})
+     * @param int $maxBytes largest response body read (a longer one fails with {@see GraphException::REASON_TOO_LARGE},
+     *                      unless its status is transient: that one is reported by its status)
      * @param bool $retryUnauthorized retry once with a fresh token after a 401 (false: the 401 is reported to the
      *                                credential and returned as a GraphException; the caller decides, 2.5.0 send)
      *
@@ -383,6 +384,13 @@ final class GraphApiClient
                 $size += strlen($piece);
                 if ($size > $maxBytes) {
                     $response->cancel();
+                    if (GraphException::isTransientStatus($status)) {
+                        // The status decides, not the size of an error page: the answer is reported without its body, so
+                        // it stays transient and keeps its Retry-After.
+                        $content = '';
+
+                        break;
+                    }
 
                     throw new GraphException(sprintf('Microsoft Graph %s answer exceeds the size limit (%d bytes).', $operation, $maxBytes), GraphException::REASON_TOO_LARGE, $status);
                 }

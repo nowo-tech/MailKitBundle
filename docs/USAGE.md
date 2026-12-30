@@ -1406,7 +1406,7 @@ A revoked grant, missing consent or scope, a mailbox without Exchange Online, or
 start, resume, every renewal and every sweep run) pauses the mailbox **once**: one `MailboxGrantFailedEvent` (listen
 to it for the bell notice). The failing Messenger message is **acknowledged** (logged, not thrown), so a
 `doctrine_transaction` middleware commits the pause; queued work is dropped on the status check and nothing retries
-until you call `resume()`. A 403 on one item or attachment ends that call only. Throttling, 5xx and timeouts never
+until you call `resume()`. A 403 on one item or attachment ends that call only. Throttling, 408, 425, 5xx and timeouts never
 pause: a sweep is acknowledged (the next scheduled sweep covers the folder), a fetch or renewal with Retry-After is
 re-enqueued after that delay (at most one hour) up to 10 times, then handed to your transport's retry strategy and
 failure transport (on a synchronous bus the `DelayStamp` is ignored, so those attempts run back to back). An invalid
@@ -1519,7 +1519,8 @@ from an on-demand `open()` only), `isUnavailable()` true
 and `isDownloadable()` false; the message is delivered and MailKit never reads that attachment again. Store the reason
 and show it (`mailbox.attachment.unavailable`, domain `NowoMailKitBundle`). `MailboxAttachmentUnavailableEvent` is
 dispatched once per attachment of a message the sink stored, with a stable `fingerprint` for your reports. Any other
-permanent refusal of the Content-ID lookup only leaves `$contentId` null: the attachment stays downloadable.
+permanent refusal of the Content-ID lookup only leaves `$contentId` null: the attachment stays downloadable. The log
+then has one summary warning per message, besides the Graph client's own warning for each refused call.
 
 Attachments are read on demand:
 

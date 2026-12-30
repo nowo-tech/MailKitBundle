@@ -14,6 +14,7 @@ use Nowo\MailKitBundle\Mailbox\Exception\MailboxTokenUnavailable;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\FetchMailboxMessage;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\RenewMailboxSubscriptions;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
+use Nowo\MailKitBundle\Mailbox\Value\AttachmentRef;
 use Nowo\MailKitBundle\Mailbox\Value\ExclusionDecision;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\FolderSyncState;
@@ -30,13 +31,18 @@ use Nowo\MailKitBundle\Mailbox\Value\StoreOutcome;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
 
+use function array_filter;
 use function array_keys;
 use function array_map;
+use function array_values;
 use function count;
 use function str_contains;
+use function str_repeat;
 
 /**
  * 2.5.0 delegated-mailbox engine end to end on SQLite with a fake Graph and in-memory host ports: start (account
@@ -348,6 +354,129 @@ final class MailboxSyncEngineTest extends TestCase
         unset($this->ports->mailboxes['mbx-ana']);
         $this->engine->fetchMessage($this->ana, 'inbox', new ProviderMessageId('m1'), MessageOrigin::Sync);
         self::assertSame(MailboxStatus::Unknown, $this->engine->status($this->ana)->status);
+    }
+
+    /**
+     * @return iterable<string, array{int, string}>
+     */
+    public static function refusedLookups(): iterable
+    {
+        yield 'bad request' => [400, 'BadRequest'];
+        yield 'one attachment forbidden, not the mailbox' => [403, 'ErrorItemAccessRefused'];
+        yield 'method not allowed' => [405, 'ErrorInvalidRequest'];
+        yield 'attachment gone' => [404, 'ErrorItemNotFound'];
+        yield 'attachment removed' => [410, 'ErrorItemNotFound'];
+    }
+
+    #[DataProvider('refusedLookups')]
+    public function testARefusedContentIdLookupNeverKeepsTheMessageFromTheSink(int $status, string $code): void
+    {
+        $this->messageWithInlineImages();
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-') ? MailboxGraphFake::json(['error' => ['code' => $code, 'message' => 'secret payload']], $status) : null;
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+        self::assertSame([], $this->drain(), 'acknowledged: nothing is retried or lost');
+
+        self::assertSame(["mbx-ana\nm1"], array_keys($this->ports->stored));
+        self::assertSame([], $this->ports->duplicates, 'stored once');
+        $attachments = $this->ports->stored["mbx-ana\nm1"]->attachments;
+        self::assertSame([[null, true, true], [null, true, true]], array_map(static fn (AttachmentRef $a): array => [$a->contentId, $a->inline, $a->isDownloadable()], $attachments));
+        self::assertSame(MailboxStatus::Active, $this->engine->status($this->ana)->status);
+        self::assertCount(2, $this->graph->matching('/attachments/att-'), 'one lookup per image, no second form');
+        self::assertSame([['level' => 'warning', 'message' => 'Microsoft Graph refused the Content-ID lookup of an inline attachment; the message is delivered without it.', 'context' => ['bundle' => 'NowoMailKitBundle', 'mailbox' => 'mbx-ana', 'operation' => 'get_attachment', 'status' => $status, 'code' => $code]]], $this->lookupWarnings());
+    }
+
+    public function testAnOversizedContentIdAnswerNeverKeepsTheMessageFromTheSink(): void
+    {
+        $this->messageWithInlineImages();
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-1?') ? MailboxGraphFake::json(['contentId' => str_repeat('x', 300_000)]) : null;
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+        self::assertSame([], $this->drain());
+        self::assertSame([null, 'two@x.example'], array_map(static fn (AttachmentRef $a): ?string => $a->contentId, $this->ports->stored["mbx-ana\nm1"]->attachments));
+        self::assertCount(1, $this->lookupWarnings());
+    }
+
+    public function testTheContentIdIsReadThroughTheFileAttachmentCast(): void
+    {
+        $this->messageWithInlineImages();
+        // The qualified property name is read too.
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-1?') ? MailboxGraphFake::json(['id' => 'att-1', 'microsoft.graph.fileAttachment/contentId' => '<one@x.example>']) : null;
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+        self::assertSame([], $this->drain());
+        self::assertSame(['one@x.example', 'two@x.example'], array_map(static fn (AttachmentRef $a): ?string => $a->contentId, $this->ports->stored["mbx-ana\nm1"]->attachments));
+        self::assertCount(2, $this->graph->matching('?$select=id,isInline,microsoft.graph.fileAttachment/contentId'));
+        self::assertSame([], $this->lookupWarnings());
+
+        $this->graph->messages['m2']    = MailboxGraphFake::message('m2', ['hasAttachments' => true]);
+        $this->graph->attachments['m2'] = $this->graph->attachments['m1'];
+        $this->graph->override          = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-') ? new MockResponse('not json') : null;
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm2'));
+        self::assertSame([], $this->drain());
+        self::assertNull($this->ports->stored["mbx-ana\nm2"]->attachments[0]->contentId);
+    }
+
+    public function testATransientContentIdLookupFailureIsRetried(): void
+    {
+        $this->messageWithInlineImages();
+        foreach ([429, 503, 500, 0] as $status) {
+            $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-') ? ($status === 0 ? new MockResponse('', ['error' => 'connection reset']) : MailboxGraphFake::json(['error' => ['code' => 'x']], $status)) : null;
+            $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+            $failures = $this->drain();
+            self::assertCount(1, $failures);
+            self::assertNotInstanceOf(UnrecoverableMessageHandlingException::class, $failures[0], 'Messenger retries it');
+            self::assertSame([], $this->ports->stored);
+        }
+        self::assertSame([], $this->lookupWarnings());
+
+        $this->graph->override = null;
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+        self::assertSame([], $this->drain());
+        self::assertCount(1, $this->ports->stored);
+    }
+
+    /**
+     * @return iterable<string, array{int, string, GrantFailureReason}>
+     */
+    public static function grantFailuresOfALookup(): iterable
+    {
+        yield 'token refused' => [401, 'InvalidAuthenticationToken', GrantFailureReason::Revoked];
+        yield 'consent withdrawn' => [403, 'ErrorAccessDenied', GrantFailureReason::ConsentMissing];
+        yield 'scope missing' => [403, 'ErrorInsufficientPermissionsInAccessToken', GrantFailureReason::ScopeMissing];
+    }
+
+    #[DataProvider('grantFailuresOfALookup')]
+    public function testAGrantFailureOfTheContentIdLookupPausesTheMailbox(int $status, string $code, GrantFailureReason $reason): void
+    {
+        $this->messageWithInlineImages();
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments/att-') ? MailboxGraphFake::json(['error' => ['code' => $code]], $status) : null;
+        $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
+        $this->drain();
+
+        self::assertSame([MailboxStatus::PausedGrant, $reason], [$this->engine->status($this->ana)->status, $this->engine->status($this->ana)->reason]);
+        self::assertCount(1, $this->events->of(MailboxGrantFailedEvent::class));
+        self::assertSame([], $this->ports->stored);
+        self::assertSame([], $this->lookupWarnings());
+    }
+
+    /**
+     * A started mailbox and a message `m1` with two inline images.
+     */
+    private function messageWithInlineImages(): void
+    {
+        $this->engine->start($this->ana);
+        $this->drain();
+        $this->graph->messages['m1']    = MailboxGraphFake::message('m1', ['hasAttachments' => true]);
+        $this->graph->attachments['m1'] = [
+            ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'att-1', 'name' => 'x.png', 'isInline' => true, 'contentId' => '<one@x.example>'],
+            ['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'att-2', 'name' => 'y.png', 'isInline' => true, 'contentId' => '<two@x.example>'],
+        ];
+    }
+
+    /**
+     * @return list<array{level: mixed, message: string, context: array<mixed>}>
+     */
+    private function lookupWarnings(): array
+    {
+        return array_values(array_filter($this->log->records, static fn (array $r): bool => str_contains($r['message'], 'Content-ID lookup')));
     }
 
     public function testGrantFailuresDuringFetchAndRenewPause(): void

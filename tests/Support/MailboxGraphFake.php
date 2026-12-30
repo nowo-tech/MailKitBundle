@@ -243,6 +243,10 @@ final class MailboxGraphFake
             return self::json(['value' => $list]);
         }
         if ($method === 'GET' && preg_match('#^/me/messages/([^/]+)/attachments/([^/]+?)(/\$value)?$#', $path, $m) === 1) {
+            if (preg_match('/[=,]contentId(?:,|$)/', $query) === 1) {
+                // `contentId` is a property of fileAttachment: selected without the type cast, Graph answers 400.
+                return self::json(['error' => ['code' => 'BadRequest']], 400);
+            }
             foreach ($this->attachments[$m[1]] ?? [] as $item) {
                 if (is_array($item) && ($item['id'] ?? null) === $m[2]) {
                     if (($m[3] ?? '') !== '') {

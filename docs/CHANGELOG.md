@@ -54,6 +54,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **A message with an inline image is delivered when Microsoft Graph refuses the Content-ID lookup.** The mailbox sync
+  and the Graph inbound processor read the Content-ID of each inline file with one request per file. The request
+  selected `contentId` on the base attachment type, where it does not exist, and Graph answered HTTP 400; the whole
+  message was then not stored.
+  - The property is now selected through its type (`microsoft.graph.fileAttachment/contentId`).
+  - The Content-ID is optional. If Graph refuses the lookup for good (HTTP 400, a 403 about one attachment and not about
+    the mailbox, an answer over the size limit...), the message is delivered and the inline image arrives as an ordinary
+    attachment: `contentId` is null. One warning per message is logged (operation, HTTP status, Graph error
+    code).
+  - Unchanged: 429, 5xx and network failures are retried; 401 and a 403 about the consent or the scopes pause the
+    mailbox.
+
 ## [2.15.1] - 2026-12-25
 
 ### Fixed

@@ -6,6 +6,7 @@ All notable changes to this project are documented here. The format follows
 ## Table of contents
 
 - [[Unreleased]](#unreleased)
+- [[2.18.0] - 2026-12-30](#2180---2026-12-30)
 - [[2.17.2] - 2026-12-30](#2172---2026-12-30)
 - [[2.17.1] - 2026-12-30](#2171---2026-12-30)
 - [[2.17.0] - 2026-12-29](#2170---2026-12-29)
@@ -57,6 +58,8 @@ All notable changes to this project are documented here. The format follows
 - [[1.0.0] - 2026-10-31](#100---2026-10-31)
 
 ## [Unreleased]
+
+## [2.18.0] - 2026-12-30
 
 ### Added
 

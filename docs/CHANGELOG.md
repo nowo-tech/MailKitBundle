@@ -73,6 +73,13 @@ All notable changes to this project are documented here. The format follows
   a warning. They now ask for the attachments too when the HTML body refers to a `cid:` image.
   - A message without such a reference costs no extra request. The attachment limits are the same as before.
   - If Graph refuses these images for good, the message is delivered without them, as before, now with one warning.
+- **Graph inbound: an attachment that is gone no longer blocks its message.** When Graph lists a file but answers HTTP 404
+  for it, the message is handed over with that attachment rejected as `unavailable`
+  (`InboundAttachment::REJECTED_UNAVAILABLE`) and one warning.
+  - Only after proof: the message is read again with the same credentials, then the file once more. If the message cannot be
+    read (mailbox gone, permission withdrawn, throttling) or the code names the mailbox, the call fails and is retried,
+    as before.
+  - Unchanged: HTTP 400 and any 403 on a file still fail the message.
 
 ### Documentation
 

@@ -281,7 +281,7 @@ final class GraphInboundProcessor
 
             $itemPath      = $path . '/attachments/' . rawurlencode($id);
             $contentId     = $inline ? $this->contentId($mailbox, $itemPath, $refusalLogged) : null;
-            $attachment    = $this->download($mailbox, $itemPath, $name, $declared, $inline, $contentId);
+            $attachment    = $this->download($mailbox, $path, $itemPath, $name, $declared, $inline, $contentId);
             $attachments[] = $attachment;
             $total += $attachment->size;
         }
@@ -330,7 +330,16 @@ final class GraphInboundProcessor
         return preg_match(GraphAttachment::CONTENT_ID_PATTERN, $cid) === 1 ? $cid : null;
     }
 
-    private function download(GraphMailbox $mailbox, string $path, string $name, string $declared, bool $inline, ?string $contentId): InboundAttachment
+    /**
+     * Downloads one file. A file that is gone does not keep the message back: after an HTTP 404 the message is read again
+     * with the same credentials, then the file once more; only a second 404 marks it `unavailable`. A mailbox or permission
+     * failure also fails that read, so the 404 is thrown; any other status is thrown at once.
+     *
+     * @param bool $confirmed the message was read again after a first 404
+     *
+     * @throws GraphException
+     */
+    private function download(GraphMailbox $mailbox, string $messagePath, string $path, string $name, string $declared, bool $inline, ?string $contentId, bool $confirmed = false): InboundAttachment
     {
         $stream = fopen('php://temp/maxmemory:262144', 'w+');
         assert(is_resource($stream));
@@ -342,8 +351,19 @@ final class GraphInboundProcessor
             if ($exception->reason === GraphException::REASON_TOO_LARGE) {
                 return new InboundAttachment($name, $declared, null, 0, $inline, $contentId, null, InboundAttachment::REJECTED_SIZE);
             }
+            if ($exception->status !== 404 || in_array($exception->graphCode, GraphMailboxGateway::MAILBOX_NOT_FOUND_CODES, true)) {
+                throw $exception;
+            }
+            if ($confirmed) {
+                $this->logger?->warning('Microsoft Graph no longer has an attachment of an inbound message; the message is delivered with it marked unavailable.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'operation' => 'read attachment', 'status' => $exception->status, 'code' => $exception->graphCode]);
 
-            throw $exception;
+                return new InboundAttachment($name, $declared, null, 0, $inline, $contentId, null, InboundAttachment::REJECTED_UNAVAILABLE);
+            }
+            if (!$this->isReadable($mailbox, $messagePath)) {
+                throw $exception;
+            }
+
+            return $this->download($mailbox, $messagePath, $path, $name, $declared, $inline, $contentId, true);
         }
 
         rewind($stream);
@@ -355,5 +375,19 @@ final class GraphInboundProcessor
         }
 
         return new InboundAttachment($name, $declared, $detected, $size, $inline, $contentId, $stream, null, InboundFileTypes::safeFilename($name, $detected));
+    }
+
+    /**
+     * Whether the message can still be read: the mailbox exists and the token may read its messages.
+     */
+    private function isReadable(GraphMailbox $mailbox, string $messagePath): bool
+    {
+        try {
+            $data = $this->api->call($mailbox, 'GET', $messagePath . '?$select=id', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'read message', 65_536);
+        } catch (GraphException) {
+            return false;
+        }
+
+        return is_string($data['id'] ?? null) && $data['id'] !== '';
     }
 }

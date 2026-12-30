@@ -112,6 +112,9 @@ No breaking change, no new option, no schema change.
   later), not `failed`.
 - Messages in the Messenger failure transport because of such an answer can be retried
   (`php bin/console messenger:failed:retry`).
+- **Graph inbound: new rejection reason `unavailable`** for a file that is gone from the mailbox while its message is not.
+  It has no stream, like every rejected attachment. Check your handler if it matches every value of
+  `InboundAttachment::$rejection` without a default.
 - **Messages with only inline images** (Outlook mailbox sync and Graph inbound) now arrive with those images as inline
   attachments. The sync makes one more request for such a message plus one per image (at most 20); the inbound processor
   also downloads each accepted image. Other messages cost the same as before.

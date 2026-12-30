@@ -322,7 +322,8 @@ announced once, without changing the result of the request.
   at the provider outside a transaction, it is asked per batch and again before each draft.
 - **FR-MBX-013** — During the sync, an attachment answering HTTP 404 or 410 is listed as unavailable with a reason,
   never read again, and announced by `MailboxAttachmentUnavailableEvent`. The Content-ID of an inline file is optional:
-  any other permanent refusal of its lookup, HTTP 400 included, leaves it null and the file downloadable.
+  any other permanent refusal of its lookup, HTTP 400 included, leaves it null and the file downloadable. Attachments are
+  asked for when Graph reports them or the HTML body refers to a `cid:` image; no other message costs a request.
 - **FR-MBX-014** — `SyncedMessage::$boundReason` (`BoundReason`) says why a message arrived without body or files.
 
 ---

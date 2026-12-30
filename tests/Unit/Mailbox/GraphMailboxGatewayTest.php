@@ -36,6 +36,7 @@ use Nowo\MailKitBundle\Sender\MailAddress;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
@@ -468,6 +469,73 @@ final class GraphMailboxGatewayTest extends TestCase
         self::assertNull($refs[4]->contentId);
         self::assertCount(GraphMailboxGateway::MAX_INLINE_LOOKUPS, $this->graph->matching('$select=id,isInline,microsoft.graph.fileAttachment/contentId'));
         self::assertSame([], $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false])));
+    }
+
+    /**
+     * @return iterable<string, array{string}>
+     */
+    public static function inlineBodies(): iterable
+    {
+        yield 'quoted' => ['<p>Hi</p><img alt="a > b" src="cid:logo@x.example">'];
+        yield 'as in the Microsoft documentation' => ['<IMG src="cid:image001.jpg@01D26CD8.6C05F070">'];
+        yield 'single quotes and spaces' => ["<img src = ' cid:logo@x.example'>"];
+        yield 'unquoted' => ['<img src=cid:logo@x.example>'];
+        yield 'background attribute' => ['<td background="cid:logo@x.example">'];
+        yield 'style' => ['<div style="background:url(&quot;cid:logo@x.example&quot;)">'];
+    }
+
+    #[DataProvider('inlineBodies')]
+    public function testInlineImagesAreListedThoughGraphReportsNoAttachment(string $html): void
+    {
+        $this->graph->attachments['m1'] = [['@odata.type' => '#microsoft.graph.fileAttachment', 'id' => 'a1', 'name' => 'logo.png', 'contentType' => 'image/png', 'size' => 5, 'isInline' => true, 'contentId' => '<logo@x.example>']];
+        $refs                           = $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false, 'body' => ['contentType' => 'HTML', 'content' => $html]]));
+
+        self::assertCount(1, $refs);
+        self::assertSame(['logo.png', true, 'logo@x.example', true], [$refs[0]->filename, $refs[0]->inline, $refs[0]->contentId, $refs[0]->isDownloadable()]);
+        self::assertCount(3, $this->graph->requests, 'message, list, one Content-ID');
+    }
+
+    /**
+     * @return iterable<string, array{array<string, mixed>}>
+     */
+    public static function bodiesWithoutInlineImages(): iterable
+    {
+        yield 'remote image' => [['contentType' => 'html', 'content' => '<img src="https://cdn.example.net/cid:1.png"><p>cid:logo@x.example</p>']];
+        yield 'link' => [['contentType' => 'html', 'content' => '<a href="cid:logo@x.example">x</a>']];
+        yield 'text body' => [['contentType' => 'text', 'content' => '<img src="cid:logo@x.example">']];
+        yield 'no body' => [[]];
+        yield 'long blanks' => [['contentType' => 'html', 'content' => 'src=' . str_repeat(' ', 60_000)]];
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('bodiesWithoutInlineImages')]
+    public function testAMessageWithoutInlineImagesCostsNoExtraRequest(array $body): void
+    {
+        self::assertSame([], $this->gateway->attachments($this->session(), $this->fetch('m1', ['hasAttachments' => false, 'body' => $body])));
+        self::assertCount(1, $this->graph->requests);
+    }
+
+    public function testARefusedListOfInlineImagesNeverKeepsTheMessageBack(): void
+    {
+        $log     = new RecordingLogger();
+        $gateway = new GraphMailboxGateway(new GraphApiClient($this->graph->client(), null), new GraphMessageNormalizer(new MailHtmlSanitizer(RemoteImages::Blocked)), 65_536, $log);
+        $inline  = $this->fetch('m1', ['hasAttachments' => false, 'body' => ['contentType' => 'html', 'content' => '<img src="cid:logo@x.example">']]);
+        $flagged = $this->fetch('m2', ['hasAttachments' => true]);
+        foreach ([400 => 'ErrorInvalidRequest', 403 => 'ErrorItemAccessRefused'] as $status => $code) {
+            $log->records          = [];
+            $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments?') ? MailboxGraphFake::json(['error' => ['code' => $code, 'message' => 'secret payload']], $status) : null;
+            self::assertSame([], $gateway->attachments($this->session(), $inline));
+            self::assertSame([['level' => 'warning', 'message' => 'Microsoft Graph refused the attachment list of a message with inline images; the message is delivered without them.', 'context' => ['bundle' => 'NowoMailKitBundle', 'mailbox' => 'mbx-ana', 'operation' => 'list', 'status' => $status, 'code' => $code]]], $log->records);
+            // A message Graph reports with attachments keeps its behaviour.
+            $this->expectFailure(MailboxProviderFailure::REFUSED, fn (): array => $gateway->attachments($this->session(), $flagged));
+        }
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments?') ? MailboxGraphFake::json(['error' => ['code' => 'x']], 408) : null;
+        $this->expectFailure(MailboxProviderFailure::TRANSIENT, fn (): array => $gateway->attachments($this->session(), $inline));
+        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/attachments?') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorAccessDenied']], 403) : null;
+        $this->expectException(MailboxGrantFailure::class);
+        $gateway->attachments($this->session(), $inline);
     }
 
     public function testAGoneInlineAttachmentIsUnavailableAndARefusedLookupIsNot(): void

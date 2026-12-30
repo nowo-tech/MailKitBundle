@@ -68,6 +68,11 @@ All notable changes to this project are documented here. The format follows
   - Send from a mailbox: it no longer sets the key to `failed`. Before the submit the key is released; after the submit
     the state of the draft decides, as for a timeout, so nothing is sent twice.
   - Unchanged: any other 4xx, and an answer over the size limit with another status.
+- **A message with only inline images keeps them (Microsoft Graph).** Graph's `hasAttachments` does not count inline
+  attachments, so the mailbox sync and the Graph inbound processor stored such a message without its images and without
+  a warning. They now ask for the attachments too when the HTML body refers to a `cid:` image.
+  - A message without such a reference costs no extra request. The attachment limits are the same as before.
+  - If Graph refuses these images for good, the message is delivered without them, as before, now with one warning.
 
 ### Documentation
 

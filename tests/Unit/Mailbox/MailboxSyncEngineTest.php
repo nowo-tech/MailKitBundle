@@ -466,6 +466,22 @@ final class MailboxSyncEngineTest extends TestCase
         self::assertCount(1, $this->ports->stored);
     }
 
+    public function testAMessageWithOnlyInlineImagesIsStoredOnceWithThem(): void
+    {
+        $this->messageWithInlineImages();
+        $this->graph->messages['m1']    = MailboxGraphFake::message('m1', ['hasAttachments' => false, 'body' => ['contentType' => 'html', 'content' => '<img src="cid:one@x.example"><img src="cid:two@x.example">']]);
+        $this->graph->messages['plain'] = MailboxGraphFake::message('plain');
+        foreach (['m1', 'm1', 'plain'] as $id) {
+            $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', $id));
+        }
+        self::assertSame([], $this->drain());
+
+        self::assertSame(["mbx-ana\nm1", "mbx-ana\nplain"], array_keys($this->ports->stored));
+        self::assertSame(["mbx-ana\nm1"], $this->ports->duplicates, 'the second sync of the same message adds nothing');
+        self::assertSame(['one@x.example', 'two@x.example'], array_map(static fn (AttachmentRef $a): ?string => $a->contentId, $this->ports->stored["mbx-ana\nm1"]->attachments));
+        self::assertCount(1, $this->graph->matching('/me/messages/plain'), 'no attachment request without cid: images');
+    }
+
     public function testATransientAnswerNeverMarksAFolderRefused(): void
     {
         $this->engine->start($this->ana);

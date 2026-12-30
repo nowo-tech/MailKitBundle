@@ -85,7 +85,7 @@ final class GraphInboundProcessorTest extends TestCase
      */
     private function deliver(string $id, array $attachments = [], array $overrides = []): void
     {
-        $this->mock->inbox['projects@example.com'][$id] = GraphInboundFixtures::message($id, ['hasAttachments' => $attachments !== [], '_attachments' => $attachments] + $overrides);
+        $this->mock->inbox['projects@example.com'][$id] = GraphInboundFixtures::message($id, $overrides + ['hasAttachments' => $attachments !== [], '_attachments' => $attachments]);
     }
 
     /**
@@ -167,6 +167,77 @@ final class GraphInboundProcessorTest extends TestCase
         self::assertSame(InboundAction::Route, $processor->process('acme', 'm1')?->action);
         self::assertCount(1, $this->handler->messages);
         self::assertSame('logo@client', $this->handler->messages[0]->attachments[0]->contentId);
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function inlineOnly(): array
+    {
+        return ['hasAttachments' => false, 'body' => ['contentType' => 'html', 'content' => '<img src="cid:logo@client">']];
+    }
+
+    public function testAMessageWithOnlyInlineImagesIsHandedOverOnceWithThem(): void
+    {
+        $this->deliver('m1', [$this->file('a1', 'logo.png', GraphInboundFixtures::PNG, 'image/png', null, true, '<logo@client>')], self::inlineOnly());
+        $processor = $this->processor();
+        self::assertSame(InboundAction::Route, $processor->process('acme', 'm1')?->action);
+        self::assertNull($processor->process('acme', 'm1'), 'a redelivery is skipped');
+
+        self::assertCount(1, $this->handler->messages);
+        $attachments = $this->handler->messages[0]->attachments;
+        self::assertSame([['logo@client', true, true]], array_map(static fn (InboundAttachment $a): array => [$a->contentId, $a->inline, $a->isAccepted()], $attachments));
+        self::assertSame(['logo.png' => GraphInboundFixtures::PNG], $this->handler->bytes[0]);
+    }
+
+    public function testAMessageWithoutInlineImagesCostsNoExtraRequest(): void
+    {
+        $this->deliver('m1', [], ['body' => ['contentType' => 'html', 'content' => '<p>cid:logo@client</p><img src="https://cdn.example.net/a.png">']]);
+        self::assertSame(InboundAction::Route, $this->processor()->process('acme', 'm1')?->action);
+        self::assertCount(1, $this->mock->matching('https://graph.microsoft.com/'));
+    }
+
+    public function testRefusedInlineImagesNeverKeepTheMessageBack(): void
+    {
+        foreach (['/attachments?$select=', '/attachments/a1/$value'] as $index => $fragment) {
+            foreach ([400 => 'ErrorInvalidRequest', 403 => 'ErrorItemAccessRefused'] as $status => $code) {
+                $id = 'm' . $index . $status;
+                $this->deliver($id, [$this->file('a1', 'logo.png', GraphInboundFixtures::PNG, 'image/png', null, true, '<logo@client>')], self::inlineOnly());
+                $this->handler         = new RecordingInboundHandler();
+                $this->logger->records = [];
+                $this->mock->override  = static fn (string $method, string $url): ?MockResponse => str_contains($url, $fragment) ? GraphApiMock::json(['error' => ['code' => $code, 'message' => 'secret payload']], $status) : null;
+                self::assertSame(InboundAction::Route, $this->processor()->process('acme', $id)?->action);
+                self::assertSame([], $this->handler->messages[0]->attachments);
+                $warnings = array_values(array_filter($this->logger->records, static fn (array $r): bool => $r['level'] === 'warning'));
+                self::assertSame([['level' => 'warning', 'message' => 'Microsoft Graph refused the inline images of a message; the message is delivered without them.', 'context' => ['bundle' => 'NowoMailKitBundle', 'profile' => 'acme', 'status' => $status, 'code' => $code]]], $warnings);
+            }
+        }
+    }
+
+    /**
+     * @return iterable<string, array{int, string}>
+     */
+    public static function failedInlineLists(): iterable
+    {
+        yield 'request timeout' => [408, 'RequestTimeout'];
+        yield 'token refused' => [401, 'InvalidAuthenticationToken'];
+        yield 'permission missing' => [403, 'ErrorAccessDenied'];
+        yield 'mailbox gone' => [404, 'MailboxNotEnabledForRESTAPI'];
+    }
+
+    #[DataProvider('failedInlineLists')]
+    public function testAnyOtherFailureOfTheInlineImagesIsThrown(int $status, string $code): void
+    {
+        $this->deliver('m1', [$this->file('a1', 'logo.png', GraphInboundFixtures::PNG, 'image/png', null, true, '<logo@client>')], self::inlineOnly());
+        $this->mock->override = static fn (string $method, string $url): ?MockResponse => str_contains($url, '/attachments?$select=') ? GraphApiMock::json(['error' => ['code' => $code]], $status) : null;
+
+        try {
+            $this->processor()->process('acme', 'm1');
+            self::fail('Expected a Graph failure.');
+        } catch (GraphException $failure) {
+            self::assertSame($status, $failure->status);
+        }
+        self::assertSame([], $this->handler->messages);
     }
 
     /**

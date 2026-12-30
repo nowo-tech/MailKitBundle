@@ -88,6 +88,8 @@ final class GraphInboundProcessorInternalSenderTest extends TestCase
     public function testOffByDefaultTheGraphCallsAreThoseOf214(): void
     {
         $this->internal('m1');
+        // Without an inline image: such a body costs an attachment list.
+        $this->mock->inbox['projects@example.com']['m1']['body'] = ['contentType' => 'html', 'content' => '<p>Hello</p>'];
         $this->processor(false)->process('acme', 'm1');
         $message = $this->handler->messages[0];
         self::assertSame(InternalSenderReason::Disabled, $message->internalSender->reason);

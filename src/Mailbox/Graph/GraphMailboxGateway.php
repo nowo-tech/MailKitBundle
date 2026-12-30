@@ -486,11 +486,22 @@ final class GraphMailboxGateway implements MailboxGatewayInterface, FolderListin
      */
     public function attachments(MailboxSession $session, FetchedMessage $message): array
     {
-        if ($message->oversized || ($message->data['hasAttachments'] ?? false) !== true) {
+        if ($message->oversized || !GraphMessageNormalizer::mayHaveAttachments($message->data)) {
             return [];
         }
-        $path    = '/me/messages/' . rawurlencode($message->id->value) . '/attachments';
-        $list    = $this->call($session, 'GET', $path . '?$select=id,name,contentType,size,isInline', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'list', self::MAX_PAGE_BYTES);
+        $path = '/me/messages/' . rawurlencode($message->id->value) . '/attachments';
+
+        try {
+            $list = $this->call($session, 'GET', $path . '?$select=id,name,contentType,size,isInline', ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'list', self::MAX_PAGE_BYTES);
+        } catch (MailboxProviderFailure $failure) {
+            if ($failure->isRetryable() || ($message->data['hasAttachments'] ?? false) === true) {
+                throw $failure;
+            }
+            // Asked only because the body refers to inline images: a definite refusal never keeps the message back.
+            $this->logger?->warning('Microsoft Graph refused the attachment list of a message with inline images; the message is delivered without them.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $session->mailbox->value, 'operation' => 'list', 'status' => $failure->status, 'code' => $failure->providerCode]);
+
+            return [];
+        }
         $refs    = [];
         $lookups = 0;
         $refused = false;

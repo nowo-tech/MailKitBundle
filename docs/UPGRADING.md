@@ -112,6 +112,13 @@ No breaking change, no new option, no schema change.
   later), not `failed`.
 - Messages in the Messenger failure transport because of such an answer can be retried
   (`php bin/console messenger:failed:retry`).
+- **Messages with only inline images** (Outlook mailbox sync and Graph inbound) now arrive with those images as inline
+  attachments. The sync makes one more request for such a message plus one per image (at most 20); the inbound processor
+  also downloads each accepted image. Other messages cost the same as before.
+- **Messages already stored without their inline images are not changed**, and nothing is imported again. A later sync of
+  the same message answers `Duplicate` and your sink decides: `SyncedMessage::$attachments` then carries the images, so
+  it may add them to a stored message that has none (never add them twice). The inbound processor skips a message it has
+  already processed. The images stay in the mailbox.
 
 ## To 2.17.2
 

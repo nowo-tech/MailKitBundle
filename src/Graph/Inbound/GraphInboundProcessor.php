@@ -154,8 +154,8 @@ final class GraphInboundProcessor
 
         try {
             $attachedMessage = false;
-            if (!$oversized && ($data['hasAttachments'] ?? false) === true) {
-                [$attachments, $attachedMessage] = $this->attachments($mailbox, $path);
+            if (!$oversized && GraphMessageNormalizer::mayHaveAttachments($data)) {
+                [$attachments, $attachedMessage] = ($data['hasAttachments'] ?? false) === true ? $this->attachments($mailbox, $path) : $this->inlineImages($mailbox, $path);
             }
             $message  = $this->normalizer->normalize($profile, $mailbox->address, $data, $attachments, $attachedMessage, $oversized);
             $message  = $message->withInternalSender($this->internalSender?->evaluate($mailbox, $message, $data) ?? InternalSenderResult::none(InternalSenderReason::Disabled));
@@ -202,6 +202,40 @@ final class GraphInboundProcessor
         } catch (Throwable $failure) {
             $this->logger?->error('Microsoft Graph inbound claim not released; the message is taken over after the stale-claim timeout.', ['bundle' => 'NowoMailKitBundle', 'profile' => $profile, 'error' => $failure::class]);
         }
+    }
+
+    /**
+     * The attachments of a message Graph reports without any but whose body refers to inline images. A definite refusal
+     * never keeps the message back: it is handed over without them, with a warning. Transient, token, permission and
+     * mailbox failures are thrown.
+     *
+     * @throws GraphException
+     *
+     * @return array{0: list<InboundAttachment>, 1: bool}
+     */
+    private function inlineImages(GraphMailbox $mailbox, string $path): array
+    {
+        try {
+            return $this->attachments($mailbox, $path);
+        } catch (GraphException $exception) {
+            if (!self::isDefiniteRefusal($exception) || in_array($exception->graphCode, GraphMailboxGateway::MAILBOX_NOT_FOUND_CODES, true)) {
+                throw $exception;
+            }
+            $this->logger?->warning('Microsoft Graph refused the inline images of a message; the message is delivered without them.', ['bundle' => 'NowoMailKitBundle', 'profile' => $mailbox->profile, 'status' => $exception->status, 'code' => $exception->graphCode]);
+
+            return [[], false];
+        }
+    }
+
+    /**
+     * A refusal of this one request: not transient, not about the token or a permission (401, 403 with such a code).
+     */
+    private static function isDefiniteRefusal(GraphException $exception): bool
+    {
+        $permission = $exception->status === 401
+            || ($exception->status === 403 && in_array($exception->graphCode, [...GraphMailboxGateway::CONSENT_CODES, ...GraphMailboxGateway::SCOPE_MISSING_CODES], true));
+
+        return !$permission && !$exception->isRetryable() && in_array($exception->reason, [GraphException::REASON_API, GraphException::REASON_TOO_LARGE], true);
     }
 
     /**
@@ -268,9 +302,7 @@ final class GraphInboundProcessor
         try {
             return self::contentIdOf($this->api->call($mailbox, 'GET', $path . '?$select=' . self::SELECT_CONTENT_ID, ['headers' => ['Prefer' => 'IdType="ImmutableId"']], [200], 'read attachment', 65_536));
         } catch (GraphException $exception) {
-            $permission = $exception->status === 401
-                || ($exception->status === 403 && in_array($exception->graphCode, [...GraphMailboxGateway::CONSENT_CODES, ...GraphMailboxGateway::SCOPE_MISSING_CODES], true));
-            if ($permission || $exception->isRetryable() || !in_array($exception->reason, [GraphException::REASON_API, GraphException::REASON_TOO_LARGE], true)) {
+            if (!self::isDefiniteRefusal($exception)) {
                 throw $exception;
             }
             if (!$refusalLogged) {

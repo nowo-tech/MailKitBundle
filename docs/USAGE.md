@@ -1512,6 +1512,11 @@ remote image is in `data-mail-kit-remote-src` (counted in `$remoteImagesBlocked`
 proxy when the reader asks to show images, so your CSP keeps `img-src 'self'`. `cid:` images reference inline
 `AttachmentRef`s (`$contentId`). Treat every field as untrusted input.
 
+**Inline images.** Microsoft Graph's `hasAttachments` does not count inline attachments. MailKit asks for the attachments
+when it is true or when the HTML body refers to a `cid:` image (`src`, `background` or CSS `url()`); any other message costs
+no extra request. When Graph reports no attachment and refuses these images for good, the message is delivered without
+them, with one warning. The Graph inbound processor follows the same rule.
+
 **Unavailable attachments (2.17.0).** When Graph answers the read of an inline attachment with HTTP 404 or 410 during
 the sync, the reference arrives with `$unavailable` set
 (`AttachmentUnavailableReason`: `not_found`, `gone`; `refused`, HTTP 400, comes

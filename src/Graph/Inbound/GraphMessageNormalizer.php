@@ -33,6 +33,12 @@ use function trim;
  */
 final class GraphMessageNormalizer
 {
+    /**
+     * A reference to an inline image in an HTML body: a `src` or `background` attribute, or a CSS `url()`. Possessive
+     * quantifiers: linear time on hostile input.
+     */
+    private const INLINE_IMAGE = '/\b(?:(?:src|background)\s*+=|url\()\s*+(?:(?:["\']|&(?:quot|apos|#34|#39);)\s*+)?+cid:/i';
+
     /** Longest subject kept (RFC 5322 line limit). */
     public const MAX_SUBJECT = 998;
 
@@ -131,6 +137,26 @@ final class GraphMessageNormalizer
             oversized: $oversized,
             listId: self::listId($headers['list-id'][0] ?? null),
         );
+    }
+
+    /**
+     * Whether the attachments of a Graph message resource are asked for. `hasAttachments` does not count inline
+     * attachments (it is false for a message that only has inline images), so an HTML body that refers to a `cid:` image
+     * counts too, as Microsoft documents. Any other message costs no request.
+     *
+     * @internal
+     *
+     * @param array<mixed> $data Graph message resource
+     */
+    public static function mayHaveAttachments(array $data): bool
+    {
+        if (($data['hasAttachments'] ?? false) === true) {
+            return true;
+        }
+        $body = is_array($data['body'] ?? null) ? $data['body'] : [];
+
+        return is_string($body['contentType'] ?? null) && strtolower($body['contentType']) === 'html'
+            && is_string($body['content'] ?? null) && preg_match(self::INLINE_IMAGE, $body['content']) === 1;
     }
 
     /**

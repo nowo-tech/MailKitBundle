@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.18.1](#to-2181)
 - [To 2.18.0](#to-2180)
 - [To 2.17.2](#to-2172)
 - [To 2.17.1](#to-2171)
@@ -104,6 +105,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.18.1
+
+From **2.18.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 No breaking change, no new option, no schema change. Check your monitoring:
 

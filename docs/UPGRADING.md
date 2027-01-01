@@ -105,6 +105,43 @@
 
 ## Unreleased
 
+No breaking change, no new option, no schema change. Check your monitoring:
+
+- **`nowo:mail-kit:mailbox:sweep` exits 1 when at least one mailbox failed**, after it has swept the others. Before, the
+  first failure ended the command with an exception and the mailboxes after it were not swept. A cron or scheduler that
+  stops or alerts on a non-zero exit code sees this on every run until the mailbox is corrected.
+- To find that mailbox, look for these warnings (context: `mailbox`, `error` = class of the error):
+
+  | Message | What to do |
+  | --- | --- |
+  | `Mailbox not swept: the directory gave an invalid value; …` | The directory threw an `InvalidArgumentException`, often from `MailboxSettings`: more than 100 folders, a repeated folder, an invalid address or window. Correct the mailbox in the host application. |
+  | `Mailbox not swept: the directory could not give its settings.` | The directory threw another error, for example a failed read. |
+  | `Mailbox not fully swept: a folder could not be enqueued.` | The message bus refused some folders of this mailbox (`folders` = how many). On a synchronous transport: the sweep itself failed. |
+  | `Mailbox sweep round ended: the message transport is down.` | Nothing is wrong with a mailbox: check the transport. |
+  | `Mailbox sweep round ended for a provider: it is throttling or not answering.` | Synchronous transports only: see below. |
+  | `Active mailboxes of a provider could not be read; …` | The directory's list or the database failed. |
+
+- **Synchronous transports:** the next round starts again from the first mailbox. A message whose fetch always times out or
+  answers 5xx therefore ends every round at the same mailbox, and the mailboxes of that provider after it are not swept (as
+  before this version). Route `FetchMailboxMessage` (better, `SyncMailboxFolder` too) to an asynchronous transport: the
+  failing fetch is then retried on its own and never ends a round.
+- **If you run the command through Symfony's `RunCommandMessage`** (Scheduler), exit 1 makes that message fail, because its
+  `throwOnFailure` is true by default. On a transport with retries, each retry enqueues the sweeps of all the healthy
+  mailboxes again: one mailbox that stays broken then costs several times the provider calls per interval. Use
+  `new RunCommandMessage('nowo:mail-kit:mailbox:sweep', throwOnFailure: false)` and watch the log lines above, or give that
+  message a transport without retries. The next scheduled run is the retry.
+- `nowo:mail-kit:mailbox:purge --drafts` also exits 1 after it has purged the rest, instead of ending at the first mailbox
+  the directory throws for.
+- If you call `MailboxSyncEngine::sweepAll()` yourself, it now returns normally when only some mailboxes failed; the log
+  names them. It still throws when nothing was enqueued because of failures, when the message transport is down, when a
+  provider throttles behind a synchronous transport and when the mailboxes cannot be read.
+- `mailbox:sweep` and `mailbox:subscriptions` no longer let an exception out of the console. A monitor that looked for its
+  text finds the class of the error instead. With `--mailbox`, a value the directory refuses still exits 2.
+- `SweepGraphMailbox` without a profile sweeps every profile before it throws, also when Microsoft Graph throttles one of
+  them, so a Messenger retry runs them all again from their stored link. With a `doctrine_transaction` middleware on the inbound connection the links of that run are
+  rolled back with it: while one profile keeps failing, the links of the others do not advance either. Send one
+  `SweepGraphMailbox` per profile, or handle it on a bus without that middleware.
+
 ## To 2.18.0
 
 From **2.17.2**:

@@ -65,6 +65,8 @@ final class GraphException extends RuntimeException
         public readonly ?string $requestId = null,
         public readonly ?int $retryAfter = null,
         public readonly ?string $entraCode = null,
+        /** @internal retries the HTTP client made by itself during the call: an earlier attempt may have been accepted */
+        public readonly int $clientRetries = 0,
     ) {
         parent::__construct($message);
     }
@@ -104,7 +106,7 @@ final class GraphException extends RuntimeException
     /**
      * Error status of a call (2.10.0: `$entraCode`, the `AADSTS<n>` code of a refused token request).
      */
-    public static function status(string $operation, int $status, ?string $graphCode, ?string $requestId, ?int $retryAfter = null, ?string $entraCode = null): self
+    public static function status(string $operation, int $status, ?string $graphCode, ?string $requestId, ?int $retryAfter = null, ?string $entraCode = null, int $clientRetries = 0): self
     {
         $code      = self::safeToken($graphCode);
         $requestId = self::safeToken($requestId);
@@ -118,7 +120,18 @@ final class GraphException extends RuntimeException
             $requestId,
             $throttled ? $retryAfter : null,
             self::safeToken($entraCode),
+            $clientRetries,
         );
+    }
+
+    /**
+     * The same failure with retries of earlier attempts of the same call added.
+     *
+     * @internal
+     */
+    public function withEarlierRetries(int $retries): self
+    {
+        return $retries === 0 ? $this : new self($this->getMessage(), $this->reason, $this->status, $this->graphCode, $this->requestId, $this->retryAfter, $this->entraCode, $this->clientRetries + $retries);
     }
 
     /**

@@ -13,7 +13,9 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
+use Throwable;
 
+use function get_debug_type;
 use function is_string;
 use function sprintf;
 
@@ -21,6 +23,9 @@ use function sprintf;
  * `nowo:mail-kit:mailbox:subscriptions` (2.5.0): re-checks the account and creates / renews the change-notification
  * subscriptions of every active delegated mailbox (or of one with `--mailbox`). Schedule it hourly; a grant failure
  * pauses that mailbox, a transient failure is retried at the next run.
+ *
+ * 2.18.1: when the mailbox list or the database fails it prints the counts so far and the class of the error, never its
+ * message, and exits 1.
  */
 #[AsCommand(name: self::NAME, description: 'Create or renew the change-notification subscriptions of the active delegated mailboxes.')]
 final class MailboxSubscriptionsCommand extends Command
@@ -48,23 +53,42 @@ final class MailboxSubscriptionsCommand extends Command
         $id = $input->getOption('mailbox');
         if (is_string($id) && $id !== '') {
             try {
-                $this->engine->renew(new MailboxId($id));
+                $mailbox = new MailboxId($id);
             } catch (InvalidArgumentException $exception) {
                 $output->writeln('<error>' . $exception->getMessage() . '</error>');
 
                 return Command::INVALID;
+            }
+
+            try {
+                $this->engine->renew($mailbox);
             } catch (MailboxException $exception) {
                 $output->writeln('<error>' . $exception->getMessage() . '</error>');
 
                 return Command::FAILURE;
+            } catch (Throwable $failure) {
+                $output->writeln(sprintf('<error>Subscriptions not checked: %s</error>', get_debug_type($failure)));
+
+                return $failure instanceof InvalidArgumentException ? Command::INVALID : Command::FAILURE;
             }
             $output->writeln('Subscriptions checked.');
 
             return Command::SUCCESS;
         }
-        $failures = $this->engine->renewAll();
-        $output->writeln($failures === 0 ? 'Subscriptions checked.' : sprintf('<error>%d mailbox(es) failed; see the log.</error>', $failures));
+        $round = $this->engine->renewRound();
+        if ($round->isComplete()) {
+            $output->writeln('Subscriptions checked.');
 
-        return $failures === 0 ? Command::SUCCESS : Command::FAILURE;
+            return Command::SUCCESS;
+        }
+        $output->writeln(sprintf('Subscriptions of %d mailbox(es) checked.', $round->done));
+        if ($round->failed > 0) {
+            $output->writeln(sprintf('<error>%d mailbox(es) failed; see the log.</error>', $round->failed));
+        }
+        if ($round->general instanceof Throwable) {
+            $output->writeln(sprintf('<error>Not every mailbox was reached: %s; see the log.</error>', get_debug_type($round->general)));
+        }
+
+        return Command::FAILURE;
     }
 }

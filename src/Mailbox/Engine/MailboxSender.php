@@ -121,6 +121,9 @@ final readonly class MailboxSender implements MailboxSenderInterface
     /** Rows {@see purgeOrphanDrafts()} reads per batch. */
     private const ORPHAN_DRAFT_BATCH = 500;
 
+    /** Batches {@see purgeOrphanDrafts()} works through in one run, at most (2.18.1). */
+    private const MAX_ORPHAN_DRAFT_BATCHES = 50;
+
     /**
      * @param MessageBusInterface $bus bus of `DeliverSentCopy` and `ReconcileMailboxSend` (`mailboxes.bus`)
      * @param EmailTracker|null $tracker 2.11.0: MailKit's tracker (`tracking.enabled`), with `$trackingPolicy`
@@ -252,6 +255,10 @@ final readonly class MailboxSender implements MailboxSenderInterface
      * it is deleted: the provider calls take time and cannot run in a transaction. The drafts of a kept mailbox are left
      * alone (counted on `$run`), and their rows stay for the next run.
      *
+     * 2.18.1: a mailbox that cannot be read (the directory throws for it) keeps its drafts and rows, is logged once and
+     * counted on `$run`; the others go on. While a full batch has such mailboxes, the next rows are read without them, up
+     * to {@see MAX_ORPHAN_DRAFT_BATCHES} batches; no row is tried twice in a run.
+     *
      * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
      */
     public function purgeOrphanDrafts(int $before, ?MailboxPurgeRun $run = null): int
@@ -259,46 +266,63 @@ final readonly class MailboxSender implements MailboxSenderInterface
         $deleted = 0;
         $held    = [];
         $run ??= new MailboxPurgeRun();
+        $unread  = [];
+        $seen    = [];
+        $batches = 0;
         do {
-            $rows = $this->store->orphanDrafts($before, self::ORPHAN_DRAFT_BATCH, array_keys($held));
-            $ids  = [];
+            $known = count($unread);
+            do {
+                $rows = $this->store->orphanDrafts($before, self::ORPHAN_DRAFT_BATCH, array_keys($held + $unread));
+                $ids  = [];
+                foreach ($rows as $row) {
+                    $ids[$row['mailbox_id']] = $row['mailbox_id'];
+                }
+                $newlyHeld = $run->held(array_values($ids), $this->store->connection());
+                $held += $newlyHeld;
+            } while ($newlyHeld !== [] && count($rows) === self::ORPHAN_DRAFT_BATCH);
             foreach ($rows as $row) {
-                $ids[$row['mailbox_id']] = $row['mailbox_id'];
-            }
-            $newlyHeld = $run->held(array_values($ids), $this->store->connection());
-            $held += $newlyHeld;
-        } while ($newlyHeld !== [] && count($rows) === self::ORPHAN_DRAFT_BATCH);
-        foreach ($rows as $row) {
-            if (isset($held[$row['mailbox_id']])) {
-                continue;
-            }
-            $mailbox = new MailboxId($row['mailbox_id']);
-            $context = $this->engine->active($mailbox);
-            if ($context === null) {
-                continue;
-            }
-            [, $gateway, $session] = $context;
-            $draft                 = new ProviderMessageId($row['draft']);
+                $key = $row['mailbox_id'] . "\n" . $row['idempotency_key'];
+                if (isset($held[$row['mailbox_id']]) || isset($unread[$row['mailbox_id']]) || isset($seen[$key])) {
+                    continue;
+                }
+                $seen[$key] = true;
+                $mailbox    = new MailboxId($row['mailbox_id']);
 
-            try {
-                $state = $gateway->draftState($session, $draft);
-                if ($state === DraftState::Unreadable) {
+                try {
+                    $context = $this->engine->active($mailbox);
+                } catch (Throwable $failure) {
+                    $unread[$row['mailbox_id']] = true;
+                    $run->fail();
+                    $this->logger?->warning('Mailbox orphan drafts not deleted: the mailbox could not be read; the next purge retries them.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
+
                     continue;
                 }
-                $held += $run->held([$row['mailbox_id']], $this->store->connection());
-                if (isset($held[$row['mailbox_id']])) {
+                if ($context === null) {
                     continue;
                 }
-                if ($state === DraftState::Draft) {
-                    $gateway->deleteDraft($session, $draft);
-                    ++$deleted;
+                [, $gateway, $session] = $context;
+                $draft                 = new ProviderMessageId($row['draft']);
+
+                try {
+                    $state = $gateway->draftState($session, $draft);
+                    if ($state === DraftState::Unreadable) {
+                        continue;
+                    }
+                    $held += $run->held([$row['mailbox_id']], $this->store->connection());
+                    if (isset($held[$row['mailbox_id']])) {
+                        continue;
+                    }
+                    if ($state === DraftState::Draft) {
+                        $gateway->deleteDraft($session, $draft);
+                        ++$deleted;
+                    }
+                    // Deleted, gone or sent by hand: nothing left to retry, so the row may be purged.
+                    $this->store->forgetDraft($mailbox, $row['idempotency_key'], $row['token'], $row['status']);
+                } catch (Throwable $failure) {
+                    $this->logger?->notice('Mailbox orphan draft not deleted; retried by the next purge until its row is purged.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
                 }
-                // Deleted, gone or sent by hand: nothing left to retry, so the row may be purged.
-                $this->store->forgetDraft($mailbox, $row['idempotency_key'], $row['token'], $row['status']);
-            } catch (Throwable $failure) {
-                $this->logger?->notice('Mailbox orphan draft not deleted; retried by the next purge until its row is purged.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
             }
-        }
+        } while (count($unread) > $known && count($rows) === self::ORPHAN_DRAFT_BATCH && ++$batches < self::MAX_ORPHAN_DRAFT_BATCHES);
         if ($held !== []) {
             $run->keep(MailboxPurgeRun::DRAFTS, $this->store->countOrphanDrafts($before, array_keys($held)));
         }

@@ -43,6 +43,9 @@ use function sprintf;
  * are. The drafts are deleted at the provider, outside a transaction, so the hook is asked again before each one. A hook
  * that throws keeps the whole batch (one warning, ids only). The run prints and logs how many rows it kept
  * (`kept`); the next run asks again.
+ *
+ * 2.18.1: with `--drafts`, a mailbox the directory cannot answer for no longer ends the run: its rows that still name a
+ * draft are kept, everything else is purged, and the command then exits 1 with the number of mailboxes that failed.
  */
 #[AsCommand(name: self::NAME, description: 'Delete settled delegated-mailbox send rows older than the retention.')]
 final class MailboxPurgeCommand extends Command
@@ -111,6 +114,11 @@ final class MailboxPurgeCommand extends Command
         }
         $output->writeln(sprintf('%d row(s) kept.', $run->kept()));
         $this->logger?->info('Mailbox purge finished.', ['bundle' => 'NowoMailKitBundle', 'deleted' => $counts, 'kept' => $run->kept(), 'kept_by_kind' => $run->keptByKind()]);
+        if ($run->failed() > 0) {
+            $output->writeln(sprintf('<error>%d mailbox(es) failed; see the log.</error>', $run->failed()));
+
+            return Command::FAILURE;
+        }
 
         return Command::SUCCESS;
     }

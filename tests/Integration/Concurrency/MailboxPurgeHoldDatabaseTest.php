@@ -26,10 +26,12 @@ use stdClass;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
+use function array_filter;
 use function array_keys;
 use function sprintf;
 use function str_contains;
 use function str_ends_with;
+use function str_starts_with;
 
 /**
  * 2.17.0 LH-PURGE-HOOKS, audit ZRX-L1 to L4 and I4: the answers and failures of a host purge hold hook, on every
@@ -183,6 +185,33 @@ final class MailboxPurgeHoldDatabaseTest extends TestCase
         self::assertStringContainsString('1 leftover draft(s) deleted.', $display);
         self::assertStringContainsString("500 row(s) kept.\n", $display);
         self::assertSame(500, $this->counts('mbx-held')[0]);
+    }
+
+    public function testManyDraftsOfAnUnreadableMailboxDoNotBlockTheOtherMailboxes(): void
+    {
+        // 2.18.1: the directory throws for one mailbox (a numeric id, an integer as an array key) with the 501 oldest rows.
+        $this->activeMailbox('12');
+        $this->activeMailbox('mbx-ana');
+        $this->activeMailbox('mbx-held');
+        for ($i = 0; $i <= 500; ++$i) {
+            $this->draft('12', sprintf('FAIL-%04d', $i), $this->old);
+        }
+        $this->draft('mbx-held', 'HELD-1', $this->old + 1);
+        $this->draft('mbx-ana', 'DRAFT-1', $this->old + 2);
+        $this->ports->beforeMailbox = static fn (MailboxId $id): null => $id->value === '12' ? throw new RuntimeException('ana@example.com') : null;
+
+        $command = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, $this->sender, holds: self::hook(static fn (): array => ['mbx-held']), logger: $this->log));
+        self::assertSame(1, $command->execute(['--drafts' => true]));
+        self::assertSame("1 leftover draft(s) deleted.\n1 send row(s) deleted.\n1 row(s) kept.\n1 mailbox(es) failed; see the log.\n", $command->getDisplay());
+        self::assertSame(['DRAFT-1'], $this->graph->deleted);
+        self::assertSame([501, 1, 0], [$this->counts('12')[0], $this->counts('mbx-held')[0], $this->counts('mbx-ana')[0]]);
+        self::assertCount(1, array_filter($this->log->records, static fn (array $record): bool => str_starts_with($record['message'], 'Mailbox orphan drafts not deleted')), 'one line for 501 rows');
+
+        // The directory answers again: the next runs delete them, a batch at a time.
+        $this->ports->beforeMailbox = null;
+        self::assertStringContainsString('500 leftover draft(s) deleted.', $this->purge(static fn (): array => [], true));
+        self::assertStringContainsString('2 leftover draft(s) deleted.', $this->purge(static fn (): array => [], true));
+        self::assertSame([0, 0], [$this->counts('12')[0], $this->counts('mbx-held')[0]]);
     }
 
     public function testADraftThatCannotBeReadIsNotAskedForAgain(): void

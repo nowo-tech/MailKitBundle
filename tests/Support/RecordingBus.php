@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Tests\Support;
 
+use Closure;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\StampInterface;
@@ -27,10 +28,16 @@ final class RecordingBus implements MessageBusInterface
 
     public int $failAt = 0;
 
+    /** @var (Closure(object): void)|null runs before a message is kept (throw to refuse that message) */
+    public ?Closure $before = null;
+
     public function dispatch(object $message, array $stamps = []): Envelope
     {
         if ($this->failure instanceof Throwable && count($this->messages) === $this->failAt) {
             throw $this->failure;
+        }
+        if ($this->before instanceof Closure) {
+            ($this->before)($message);
         }
         $this->messages[] = $message instanceof Envelope ? $message->getMessage() : $message;
         $this->stamps[]   = $stamps;

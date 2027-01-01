@@ -9,6 +9,7 @@ use Psr\Log\LoggerInterface;
 use SensitiveParameter;
 use Symfony\Contracts\HttpClient\Exception\ExceptionInterface as HttpClientException;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
 use Throwable;
 
 use function ftell;
@@ -16,6 +17,7 @@ use function fwrite;
 use function hrtime;
 use function in_array;
 use function is_array;
+use function is_int;
 use function is_numeric;
 use function is_string;
 use function max;
@@ -196,23 +198,30 @@ final class GraphApiClient
         $context = ['bundle' => 'NowoMailKitBundle'] + $credential->logContext();
         $limit   = is_numeric($options['max_duration'] ?? null) ? (float) $options['max_duration'] : null;
         $first   = hrtime(true);
+        $earlier = 0;
         for ($attempt = 0;; ++$attempt) {
             if ($limit !== null && $attempt > 0) {
                 // 2.13.0 (audit ZOE-I1): the retry after a 401 stays within the caller's limit (0 would mean "none").
                 $options['max_duration'] = max(0.1, $limit - $this->elapsedMs($first) / 1000);
             }
-            $headers                  = is_array($options['headers'] ?? null) ? $options['headers'] : [];
-            $headers['Authorization'] = 'Bearer ' . $credential->token();
+            $headers = is_array($options['headers'] ?? null) ? $options['headers'] : [];
+
+            try {
+                $headers['Authorization'] = 'Bearer ' . $credential->token();
+            } catch (GraphException $failure) {
+                throw $failure->withEarlierRetries($earlier);
+            }
             $headers['Accept'] ??= 'application/json';
             $started = hrtime(true);
 
             try {
-                [$status, $data, $requestId, $retryAfter, $bytes] = $this->send($method, $url, ['headers' => $headers] + $options, $operation, $context, $maxBytes, $sink);
+                [$status, $data, $requestId, $retryAfter, $bytes, $retries] = $this->send($method, $url, ['headers' => $headers] + $options, $operation, $context, $maxBytes, $sink);
             } catch (GraphException $failure) {
                 $credential->called($operation, $failure->status ?? 0, $this->elapsedMs($started), 0, null, $attempt + 1);
 
-                throw $failure;
+                throw $failure->withEarlierRetries($earlier);
             }
+            $earlier += $retries;
             $credential->called($operation, $status, $this->elapsedMs($started), $bytes, $retryAfter, $attempt + 1);
             if ($status === 401 && $attempt === 0) {
                 $credential->rejected();
@@ -232,7 +241,7 @@ final class GraphApiClient
                 'request_id' => GraphException::safeToken($requestId),
             ]);
 
-            throw GraphException::status($operation, $status, $code, $requestId, $retryAfter);
+            throw GraphException::status($operation, $status, $code, $requestId, $retryAfter, null, $earlier);
         }
     }
 
@@ -362,8 +371,8 @@ final class GraphApiClient
      *
      * @throws GraphException
      *
-     * @return array{0: int, 1: array<mixed>, 2: string|null, 3: int|null, 4: int} status, JSON body, request id,
-     *                                                                             Retry-After, bytes read
+     * @return array{0: int, 1: array<mixed>, 2: string|null, 3: int|null, 4: int, 5: int} status, JSON body, request id,
+     *                                                                                     Retry-After, bytes read
      */
     private function send(string $method, #[SensitiveParameter] string $url, #[SensitiveParameter] array $options, string $operation, array $context, int $maxBytes = self::MAX_RESPONSE_BYTES, mixed $sink = null): array
     {
@@ -392,7 +401,7 @@ final class GraphApiClient
                         break;
                     }
 
-                    throw new GraphException(sprintf('Microsoft Graph %s answer exceeds the size limit (%d bytes).', $operation, $maxBytes), GraphException::REASON_TOO_LARGE, $status);
+                    throw new GraphException(sprintf('Microsoft Graph %s answer exceeds the size limit (%d bytes).', $operation, $maxBytes), GraphException::REASON_TOO_LARGE, $status, clientRetries: $this->clientRetries($response));
                 }
                 if ($toSink) {
                     fwrite($sink, $piece);
@@ -427,6 +436,16 @@ final class GraphApiClient
         $requestId  = $headers['request-id'][0] ?? $headers['client-request-id'][0] ?? null;
         $retryAfter = $headers['retry-after'][0] ?? null;
 
-        return [$status, $data, $requestId, is_numeric($retryAfter) ? (int) $retryAfter : null, $size];
+        return [$status, $data, $requestId, is_numeric($retryAfter) ? (int) $retryAfter : null, $size, $this->clientRetries($response)];
+    }
+
+    /**
+     * How often Symfony's `RetryableHttpClient` repeated the request; 0 for a client that does not report it.
+     */
+    private function clientRetries(ResponseInterface $response): int
+    {
+        $retries = $response->getInfo('retry_count');
+
+        return is_int($retries) ? $retries : 0;
     }
 }

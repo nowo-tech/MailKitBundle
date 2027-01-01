@@ -376,8 +376,8 @@ Every table name takes the configured prefix (`doctrine.table_prefix`).
 
 ## Success criteria
 
-- **SC-001** — Every file of `src/` is listed in [`code-inventory.md`](code-inventory.md): **428 / 428** mapped (2.17.2 and
-  the unreleased changes after it, audited 2026-12-30), with no stale row.
+- **SC-001** — Every file of `src/` is listed in [`code-inventory.md`](code-inventory.md): **430 / 430** mapped (2.18.0 and
+  the unreleased changes after it, audited 2026-12-31), with no stale row.
 - **SC-002** — 100% statement and element coverage of `src/` (CI gate).
 - **SC-003** — PHPStan level 8 with the FrankenPHP worker rules and an empty `ignoreErrors`; Igor clean.
 

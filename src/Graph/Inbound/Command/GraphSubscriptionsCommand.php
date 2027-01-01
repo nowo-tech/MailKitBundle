@@ -13,6 +13,7 @@ use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
+use Throwable;
 
 use function in_array;
 use function sprintf;
@@ -72,6 +73,10 @@ final class GraphSubscriptionsCommand extends Command
                 $output->writeln(sprintf('%s: %s', $name, $outcome));
             } catch (GraphException $exception) {
                 $output->writeln(sprintf('<error>%s: %s</error>', $name, $exception->getMessage()));
+                $status = Command::FAILURE;
+            } catch (Throwable $failure) {
+                // 2.18.1: any other failure (the host application's mailbox provider) does not stop the next profile.
+                $output->writeln(sprintf('<error>%s: failed (%s)</error>', $name, $failure::class));
                 $status = Command::FAILURE;
             }
         }

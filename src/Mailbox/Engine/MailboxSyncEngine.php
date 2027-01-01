@@ -6,12 +6,14 @@ namespace Nowo\MailKitBundle\Mailbox\Engine;
 
 use DateTimeImmutable;
 use InvalidArgumentException;
+use Nowo\MailKitBundle\Concurrency\DispatchFailures;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxAttachmentUnavailableEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxFolderSyncFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxResyncedEvent;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxGrantFailure;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
+use Nowo\MailKitBundle\Mailbox\Exception\MailboxTokenUnavailable;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\FetchMailboxMessage;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\ReconcileMailboxSend;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\RenewMailboxSubscriptions;
@@ -502,38 +504,152 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     /**
      * Renews every active mailbox of the enabled providers; returns the mailboxes that failed (one failure never
      * stops the others).
+     *
+     * @throws Throwable when the mailboxes of a provider cannot be read (after the other providers)
      */
     public function renewAll(): int
     {
-        $failures = 0;
-        foreach ($this->activeMailboxes() as $mailbox) {
+        $round = $this->renewRound();
+        if ($round->general instanceof Throwable) {
+            throw $round->general;
+        }
+
+        return $round->failed;
+    }
+
+    /**
+     * The round of {@see renewAll()} with its counts (2.18.1). Never throws.
+     *
+     * @internal
+     */
+    public function renewRound(): MailboxSweepRound
+    {
+        $done    = 0;
+        $failed  = 0;
+        $first   = null;
+        $general = null;
+        foreach ($this->syncedProviders() as $provider) {
             try {
-                $this->renew($mailbox);
+                foreach ($this->activeMailboxes($provider) as $mailbox) {
+                    try {
+                        $this->renew($mailbox);
+                        ++$done;
+                    } catch (Throwable $failure) {
+                        ++$failed;
+                        $first ??= $failure;
+                        $this->logger?->warning('Mailbox subscriptions not renewed.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
+                    }
+                }
             } catch (Throwable $failure) {
-                ++$failures;
-                $this->logger?->warning('Mailbox subscriptions not renewed.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
+                $general ??= $failure;
+                $this->notRead($provider, $failure);
             }
         }
 
-        return $failures;
+        return new MailboxSweepRound($done, $failed, $first, $general);
     }
 
     /**
      * Enqueues a sweep of every followed folder of every active mailbox (the 5-minute schedule); returns the sweeps
-     * enqueued.
+     * enqueued. 2.18.1: one failing mailbox never stops the others.
+     *
+     * @throws Throwable a failure that is not about one mailbox ({@see sweepRound()}), or the first failure of a round
+     *                   that enqueued nothing
      */
     public function sweepAll(): int
     {
-        $count = 0;
-        foreach ($this->activeMailboxes() as $mailbox) {
-            $settings = $this->directory->mailbox($mailbox);
-            foreach ($settings instanceof MailboxSettings && !$settings->paused ? $settings->folders : [] as $folder) {
-                $this->bus->dispatch(new SyncMailboxFolder($mailbox->value, $folder->key));
-                ++$count;
+        $round   = $this->sweepRound();
+        $failure = $round->general ?? ($round->done === 0 ? $round->failure : null);
+        if ($failure instanceof Throwable) {
+            throw $failure;
+        }
+
+        return $round->done;
+    }
+
+    /**
+     * The round of {@see sweepAll()} with its counts (2.18.1). Never throws.
+     *
+     * - A mailbox fails when the directory throws for it or a folder of it cannot be enqueued: counted once, logged once
+     *   (id and error class only); its other folders and the other mailboxes go on.
+     * - The message transport is down: the round ends.
+     * - On a synchronous transport, a transient failure of the provider (throttled, not answering, no token right now):
+     *   the round ends for that provider, so it gets no more calls; the next provider goes on.
+     * - The mailboxes of a provider cannot be read: the next provider goes on.
+     *
+     * @internal
+     */
+    public function sweepRound(): MailboxSweepRound
+    {
+        $done    = 0;
+        $failed  = 0;
+        $first   = null;
+        $general = null;
+        foreach ($this->syncedProviders() as $provider) {
+            try {
+                foreach ($this->activeMailboxes($provider) as $mailbox) {
+                    try {
+                        $settings = $this->directory->mailbox($mailbox);
+                    } catch (Throwable $failure) {
+                        ++$failed;
+                        $first ??= $failure;
+                        $this->logger?->warning(
+                            $failure instanceof InvalidArgumentException
+                                ? 'Mailbox not swept: the directory gave an invalid value; check its settings (for example, more than 100 folders).'
+                                : 'Mailbox not swept: the directory could not give its settings.',
+                            ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class],
+                        );
+
+                        continue;
+                    }
+                    $refused   = 0;
+                    $error     = null;
+                    $down      = null;
+                    $transient = null;
+                    foreach ($settings instanceof MailboxSettings && !$settings->paused ? $settings->folders : [] as $folder) {
+                        try {
+                            $this->bus->dispatch(new SyncMailboxFolder($mailbox->value, $folder->key));
+                            ++$done;
+                        } catch (Throwable $failure) {
+                            $down = DispatchFailures::transportDown($failure);
+                            if ($down instanceof Throwable) {
+                                $general ??= $failure;
+
+                                break;
+                            }
+                            ++$refused;
+                            $error ??= $failure;
+                            $transient = $this->transient($failure);
+                            if ($transient instanceof Throwable) {
+                                $general ??= $failure;
+
+                                break;
+                            }
+                        }
+                    }
+                    if ($error instanceof Throwable) {
+                        ++$failed;
+                        $first ??= $error;
+                        $this->logger?->warning('Mailbox not fully swept: a folder could not be enqueued.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $error::class, 'folders' => $refused]);
+                    }
+                    if ($down instanceof Throwable) {
+                        $this->logger?->error('Mailbox sweep round ended: the message transport is down.', ['bundle' => 'NowoMailKitBundle', 'error' => $down::class]);
+
+                        break 2;
+                    }
+                    if ($transient instanceof Throwable) {
+                        $this->logger?->warning('Mailbox sweep round ended for a provider: it is throttling or not answering.', ['bundle' => 'NowoMailKitBundle', 'provider' => $provider->value, 'error' => $transient::class]);
+
+                        break;
+                    }
+                }
+            } catch (Throwable $failure) {
+                $general ??= $failure;
+                $this->notRead($provider, $failure);
             }
         }
 
-        return $count;
+        return new MailboxSweepRound($done, $failed, $first, $general);
     }
 
     /**
@@ -879,23 +995,51 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     }
 
     /**
-     * Active mailboxes of the enabled providers that sync (send-only ones are skipped) that MailKit holds as active.
+     * The enabled providers that sync: a send-only one (phase B2) has nothing to renew or sweep, and its grant is checked
+     * before every send.
+     *
+     * @return list<MailboxProvider>
+     */
+    private function syncedProviders(): array
+    {
+        $providers = [];
+        foreach ($this->gateways as $gateway) {
+            if (!$gateway instanceof SendOnlyMailboxGatewayInterface) {
+                $providers[] = $gateway->provider();
+            }
+        }
+
+        return $providers;
+    }
+
+    /**
+     * Active mailboxes of a provider that MailKit holds as active.
      *
      * @return iterable<MailboxId>
      */
-    private function activeMailboxes(): iterable
+    private function activeMailboxes(MailboxProvider $provider): iterable
     {
-        foreach ($this->gateways as $gateway) {
-            if ($gateway instanceof SendOnlyMailboxGatewayInterface) {
-                // Nothing to renew or sweep (phase B2); its grant is checked before every send.
-                continue;
-            }
-            foreach ($this->directory->activeMailboxes($gateway->provider()) as $mailbox) {
-                if (($this->store->mailbox($mailbox)['status'] ?? null) === MailboxStatus::Active) {
-                    yield $mailbox;
-                }
+        foreach ($this->directory->activeMailboxes($provider) as $mailbox) {
+            if (($this->store->mailbox($mailbox)['status'] ?? null) === MailboxStatus::Active) {
+                yield $mailbox;
             }
         }
+    }
+
+    /**
+     * Logs that the mailboxes of a provider could not be read: the host's list or MailKit's own table (2.18.1).
+     */
+    private function notRead(MailboxProvider $provider, Throwable $failure): void
+    {
+        $this->logger?->error('Active mailboxes of a provider could not be read; the rest of them are not in this round.', ['bundle' => 'NowoMailKitBundle', 'provider' => $provider->value, 'error' => $failure::class]);
+    }
+
+    /**
+     * The transient failure of the provider or of the token behind a failed dispatch, or null (2.18.1).
+     */
+    private function transient(Throwable $failure): ?Throwable
+    {
+        return DispatchFailures::find($failure, static fn (Throwable $cause): bool => $cause instanceof MailboxTokenUnavailable || ($cause instanceof MailboxProviderFailure && $cause->isRetryable()));
     }
 
     /**

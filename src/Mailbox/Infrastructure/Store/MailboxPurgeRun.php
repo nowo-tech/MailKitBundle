@@ -44,6 +44,9 @@ final class MailboxPurgeRun
 
     private ?int $sendsBefore = null;
 
+    /** Mailboxes whose drafts could not be dealt with because the mailbox itself could not be read (2.18.1). */
+    private int $failed = 0;
+
     /** @var array{sends: int, writers: int, links: int, drafts: int} */
     private array $kept = [self::SENDS => 0, self::WRITERS => 0, self::LINKS => 0, self::DRAFTS => 0];
 
@@ -116,6 +119,23 @@ final class MailboxPurgeRun
     {
         // @igor-ignore - Per-run counter: the command creates a new run object for each run; it is never a service.
         $this->kept[$what] += $rows;
+    }
+
+    /**
+     * Counts one mailbox that could not be read (2.18.1).
+     */
+    public function fail(): void
+    {
+        // @igor-ignore - Per-run counter: the command creates a new run object for each run; it is never a service.
+        ++$this->failed;
+    }
+
+    /**
+     * Mailboxes that could not be read in this run (2.18.1).
+     */
+    public function failed(): int
+    {
+        return $this->failed;
     }
 
     /**

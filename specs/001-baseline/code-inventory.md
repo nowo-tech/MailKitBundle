@@ -2,9 +2,9 @@
 
 **Baseline spec**: [`spec.md`](spec.md)  
 **Package**: `nowo-tech/mail-kit-bundle`  
-**Last audited**: 2026-12-30 (2.17.2 and the unreleased changes after it)
+**Last audited**: 2026-12-31 (2.18.0 and the unreleased changes after it)
 
-Scope: every file under `src/`. Audit command: `git ls-files src | wc -l` → **428** (compared with the rows below: no
+Scope: every file under `src/`. Audit command: `git ls-files src | wc -l` → **430** (compared with the rows below: no
 unmapped file, no stale row). Requirement IDs are defined in [`spec.md`](spec.md#functional-requirements) or in the
 linked feature specification.
 
@@ -326,6 +326,7 @@ linked feature specification.
 | `src/Concurrency/StorageConflicts.php` | Storage-conflict classifier on top of transaction-doctrine's (deadlock, lock wait, serialization, transient runner failure, lost savepoint; never unique violations or lost connections) | FR-CONC-001 |
 | `src/EventListener/MailKitConflictListener.php` | Conflict answer (409 / 503 + `X-Conflict-Code` `CONFLICT_001` / `CONFLICT_002`) on the bundle's own routes | FR-CONC-001 |
 | `src/Concurrency/SavepointWrites.php` | Single-statement writes in savepoints inside a host transaction (Graph inbound store, mailbox store) | FR-CONC-001, FR-MBX-008 |
+| `src/Concurrency/DispatchFailures.php` | Cause of a failed Messenger dispatch behind synchronous transports (sweep rounds) | FR-MBX-002 |
 
 ## Delegated mailboxes: host ports and services
 
@@ -358,6 +359,7 @@ linked feature specification.
 | `src/Mailbox/Engine/MailboxGatewayInterface.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSession.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSyncEngine.php` | Sync engine (2.5.0) | FR-MBX-002, FR-MBX-013; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
+| `src/Mailbox/Engine/MailboxSweepRound.php` | Sync engine (counts of a sweep or renewal round) | FR-MBX-002; FR-004, FR-007 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/MailboxSyncOptions.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/ProviderAccount.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
 | `src/Mailbox/Engine/RemoteSubscription.php` | Sync engine (2.5.0) | FR-MBX-002; FR-004, FR-007, FR-012, FR-016 ([005](../005-delegated-mailboxes/spec.md)) |
@@ -656,9 +658,9 @@ linked feature specification.
 | Microsoft Graph sending | 29 | 29 |
 | Microsoft Graph inbound | 28 | 28 |
 | Open and click tracking | 30 | 30 |
-| Concurrency | 3 | 3 |
+| Concurrency | 4 | 4 |
 | Delegated mailboxes: host ports and services | 11 | 11 |
-| Delegated mailboxes: sync engine | 14 | 14 |
+| Delegated mailboxes: sync engine | 15 | 15 |
 | Delegated mailboxes: send | 21 | 21 |
 | Delegated mailboxes: value objects | 25 | 25 |
 | Delegated mailboxes: Microsoft Graph provider | 5 | 5 |
@@ -675,4 +677,4 @@ linked feature specification.
 | Internal-sender verdict (2.15.0) | 11 | 11 |
 | Credential health (2.16.0) | 14 | 14 |
 | Mailbox purge and synced message details (2.15.0 – 2.17.0) | 6 | 6 |
-| **Total** | **428** | **428** |
+| **Total** | **430** | **430** |

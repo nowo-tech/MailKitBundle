@@ -59,6 +59,37 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **One failing mailbox no longer stops the sweep of the others.** `MailboxSyncEngine::sweepAll()` ended the round when
+  the host application's directory threw for one mailbox, for example because `MailboxSettings` refuses more than 100
+  folders. The mailboxes after it were not swept, round after round.
+  - Such a mailbox is now counted and logged (one warning per round: its id and the class of the error, nothing else)
+    and the round goes on. A folder that cannot be enqueued stops neither the other folders nor the other mailboxes.
+  - `nowo:mail-kit:mailbox:sweep` prints how many mailboxes failed and then **exits 1**, like
+    `nowo:mail-kit:mailbox:subscriptions`.
+  - A failure that is not about one mailbox is still an error, on synchronous transports too:
+    - The message transport is down: the round ends.
+    - The provider throttles or does not answer while a message is fetched on a synchronous transport: the round ends for
+      that provider, so it gets no more calls than before.
+    - The mailboxes of a provider cannot be read: the other providers are swept first.
+  - `sweepAll()` throws that failure, and also the first failure of a round that enqueued nothing.
+- **`mailbox:sweep` and `mailbox:subscriptions` print the class of a foreign error, never its message.** When the mailbox
+  list, the message bus or the database failed, the console showed the text of the host application or of the driver. The
+  commands now print the counts so far and the class, and exit with an error.
+- `renewAll()`: a provider whose mailboxes cannot be read no longer stops the next provider. The error is thrown at the end.
+- `nowo:mail-kit:mailbox:purge --drafts`: a mailbox the directory throws for no longer ends the run before the settled
+  rows are purged, and its old drafts no longer keep those of the other mailboxes from being reached. Its rows that still
+  name a draft are kept, the rest is purged, and the command prints the count and exits 1.
+- Graph inbound, `nowo:mail-kit:graph:sweep` and `SweepGraphMailbox`: after a failing profile the other profiles are still
+  swept and old idempotency records are still purged, unless the message transport is down. The failure is thrown at the
+  end, so the exit code and the retry stay. Where the handler runs in a database transaction on the inbound connection
+  (`doctrine_transaction`), that failure still rolls back the stored links and the purge of the whole run, as before.
+- Graph inbound renewal (`nowo:mail-kit:graph:subscriptions` and `RenewGraphSubscriptions`): a failure of the host
+  application's mailbox provider that is not a `GraphException` no longer stops the next profiles.
+- Graph: when the HTTP client repeated a send by itself, a later refusal is no longer taken as the answer to the first
+  attempt.
+
 ## [2.18.0] - 2026-12-30
 
 ### Added

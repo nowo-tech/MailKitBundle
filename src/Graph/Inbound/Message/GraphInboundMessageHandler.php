@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Graph\Inbound\Message;
 
+use Closure;
+use Nowo\MailKitBundle\Concurrency\DispatchFailures;
 use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Graph\Inbound\GraphDeltaSweeper;
 use Nowo\MailKitBundle\Graph\Inbound\GraphInboundProcessor;
@@ -13,6 +15,7 @@ use Nowo\MailKitBundle\Graph\Inbound\Store\GraphInboundStore;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Clock\NativeClock;
+use Throwable;
 
 use function in_array;
 
@@ -48,14 +51,15 @@ final class GraphInboundMessageHandler
     }
 
     /**
-     * Sweeps one or every inbound profile, then purges old idempotency records.
+     * Sweeps one or every inbound profile, then purges old idempotency records. 2.18.1: a failing profile does not stop
+     * the others nor the purge, unless the message transport is down; the failure is thrown afterwards. In a
+     * transaction on the inbound connection (`doctrine_transaction`) that failure rolls back the links and the purge.
+     *
+     * @throws Throwable the last failure
      */
     public function sweep(SweepGraphMailbox $message): void
     {
-        foreach ($this->targets($message->profile) as $profile) {
-            $this->sweeper->sweep($profile, $this->maxPages);
-        }
-        $this->purge();
+        $this->each($message->profile, 'Microsoft Graph mailbox not swept.', fn (string $profile): array => $this->sweeper->sweep($profile, $this->maxPages));
     }
 
     /**
@@ -67,22 +71,42 @@ final class GraphInboundMessageHandler
     }
 
     /**
-     * Creates / renews the subscriptions of one or every inbound profile (a failing profile does not stop the others).
+     * Creates / renews the subscriptions of one or every inbound profile (a failing profile does not stop the others; the
+     * failure is thrown afterwards).
+     *
+     * @throws Throwable the last failure
      */
     public function renew(RenewGraphSubscriptions $message): void
     {
-        $failure = null;
-        foreach ($this->targets($message->profile) as $profile) {
+        $this->each($message->profile, 'Microsoft Graph subscription not renewed.', fn (string $profile): string => $this->subscriptions->ensure($profile, $message->reason, $message->subscriptionId));
+    }
+
+    /**
+     * Runs the work for one or every inbound profile, then the purge; a failure is logged (its class, and the reason and
+     * status of a Graph one) and the last one is thrown at the end, so Messenger or the command still sees it.
+     *
+     * @param Closure(string): mixed $work
+     *
+     * @throws Throwable
+     */
+    private function each(?string $only, string $warning, Closure $work): void
+    {
+        $last = null;
+        foreach ($this->targets($only) as $profile) {
             try {
-                $this->subscriptions->ensure($profile, $message->reason, $message->subscriptionId);
-            } catch (GraphException $exception) {
-                $this->logger?->warning('Microsoft Graph subscription not renewed.', ['bundle' => 'NowoMailKitBundle', 'profile' => $profile, 'reason' => $exception->reason, 'status' => $exception->status]);
-                $failure = $exception;
+                $work($profile);
+            } catch (Throwable $failure) {
+                $this->logger?->warning($warning, ['bundle' => 'NowoMailKitBundle', 'profile' => $profile, 'error' => $failure::class] + ($failure instanceof GraphException ? ['reason' => $failure->reason, 'status' => $failure->status] : []));
+                $last = $failure;
+                if (DispatchFailures::transportDown($failure) instanceof Throwable) {
+                    // Nothing more can be enqueued: no call to Graph for the next profiles.
+                    break;
+                }
             }
         }
         $this->purge();
-        if ($failure instanceof GraphException) {
-            throw $failure;
+        if ($last instanceof Throwable) {
+            throw $last;
         }
     }
 

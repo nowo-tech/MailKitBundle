@@ -70,6 +70,12 @@ final class MemoryMailboxPorts implements MailboxTokenProviderInterface, Mailbox
     /** @var (Closure(MailboxId): ?MailboxAccessToken)|null token override (throw to simulate the host's failures) */
     public ?Closure $tokenOverride = null;
 
+    /** @var (Closure(MailboxId): void)|null runs before mailbox() answers (throw to simulate the host's failures) */
+    public ?Closure $beforeMailbox = null;
+
+    /** @var (Closure(MailboxProvider): void)|null runs before activeMailboxes() lists (throw to simulate the host's failures) */
+    public ?Closure $beforeList = null;
+
     /** @var list<string> scopes of the tokens of Gmail mailboxes (Google's answer to `openid email gmail.send`) */
     public array $gmailScopes = ['openid', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/gmail.send'];
 
@@ -120,11 +126,18 @@ final class MemoryMailboxPorts implements MailboxTokenProviderInterface, Mailbox
 
     public function mailbox(MailboxId $mailbox): ?MailboxSettings
     {
+        if ($this->beforeMailbox instanceof Closure) {
+            ($this->beforeMailbox)($mailbox);
+        }
+
         return $this->mailboxes[$mailbox->value] ?? null;
     }
 
     public function activeMailboxes(MailboxProvider $provider): iterable
     {
+        if ($this->beforeList instanceof Closure) {
+            ($this->beforeList)($provider);
+        }
         foreach ($this->mailboxes as $settings) {
             if ($settings->provider === $provider && !$settings->paused) {
                 yield $settings->id;

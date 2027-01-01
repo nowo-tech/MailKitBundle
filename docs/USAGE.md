@@ -1728,7 +1728,9 @@ framework:
 Make the webhook path public and stateless in the firewall and keep it out of your HTTP log. Schedule
 `nowo:mail-kit:mailbox:sweep` every 5 minutes (a lost notification costs at most one interval) and
 `nowo:mail-kit:mailbox:subscriptions` hourly and `nowo:mail-kit:mailbox:purge` daily (send rows after
-`send.retention`). `nowo:mail-kit:mailbox:status <id>` prints the status without personal data. Without
+`send.retention`). A mailbox that fails does not stop the others: the sweep, the subscriptions and the purge with `--drafts`
+log one warning for it (id and error class only), go on, and exit 1 with the number of mailboxes that failed.
+`nowo:mail-kit:mailbox:status <id>` prints the status without personal data. Without
 `graph.webhook.notification_url` MailKit creates no subscriptions and the sweep is the only reader.
 
 **Legal hold (2.17.0).** Alias `Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface` to a service of yours

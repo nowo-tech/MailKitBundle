@@ -20,6 +20,7 @@ use Nowo\MailKitBundle\Mailbox\Exception\MailboxTokenUnavailable;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\DeliverSentCopy;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\ReconcileMailboxSend;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxPurgeRun;
 use Nowo\MailKitBundle\Mailbox\Value\ExclusionDecision;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxAccessToken;
@@ -1079,6 +1080,93 @@ final class MailboxSenderTest extends TestCase
         self::assertSame(['key-other-000001'], $this->mailboxConnection->fetchFirstColumn('SELECT idempotency_key FROM mail_kit_mailbox_send'));
         self::assertSame(0, $command->execute([]));
         self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send'), 'without --drafts every settled row goes');
+    }
+
+    public function testAMailboxTheDirectoryCannotAnswerForDoesNotStopTheDraftPurge(): void
+    {
+        // 2.18.1: the directory throws for one mailbox (settings over the folder limit, a failed read) on every run.
+        $this->ports->add(MemoryMailboxPorts::settings('mbx-bad', 'ana@example.com'));
+        $this->engine->start(new MailboxId('mbx-bad'));
+        foreach ([['mbx-bad', 'LEFT-1'], ['mbx-bad', 'LEFT-2'], ['mbx-ana', 'LEFT-3'], ['mbx-ana', null]] as [$mailbox, $draft]) {
+            $this->mailboxConnection->executeStatement('INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0)', [$mailbox, 'key-' . ($draft ?? 'NONE-1') . '-00001', 'h', 'released', 't', $draft]);
+            if ($draft !== null) {
+                $this->graph->messages[$draft] = MailboxGraphFake::message($draft, ['isDraft' => true]);
+            }
+        }
+        $this->clock->modify('+8 days');
+        $this->log->records         = [];
+        $this->ports->beforeMailbox = static fn (MailboxId $id): null => $id->value === 'mbx-bad' ? throw new RuntimeException('ana@example.com') : null;
+
+        $command = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, $this->sender, logger: $this->log));
+        self::assertSame(1, $command->execute(['--drafts' => true]));
+        self::assertStringContainsString('1 leftover draft(s) deleted.', $command->getDisplay());
+        self::assertStringContainsString('2 send row(s) deleted.', $command->getDisplay());
+        self::assertStringContainsString('1 mailbox(es) failed; see the log.', $command->getDisplay());
+        self::assertSame(['LEFT-3'], $this->graph->deleted);
+        self::assertSame(['key-LEFT-1-00001', 'key-LEFT-2-00001'], $this->mailboxConnection->fetchFirstColumn('SELECT idempotency_key FROM mail_kit_mailbox_send ORDER BY idempotency_key'), 'kept for the next run');
+        $warnings = array_values(array_filter($this->log->records, static fn (array $record): bool => $record['level'] === 'warning'));
+        self::assertSame([[
+            'level'   => 'warning',
+            'message' => 'Mailbox orphan drafts not deleted: the mailbox could not be read; the next purge retries them.',
+            'context' => ['bundle' => 'NowoMailKitBundle', 'mailbox' => 'mbx-bad', 'error' => RuntimeException::class],
+        ]], $warnings, 'one line per mailbox');
+
+        $this->ports->beforeMailbox = null;
+        self::assertSame(0, $command->execute(['--drafts' => true]));
+        self::assertStringContainsString('2 leftover draft(s) deleted.', $command->getDisplay());
+    }
+
+    public function testMoreThanABatchOfDraftsOfUnreadableMailboxesDoesNotBlockTheOthers(): void
+    {
+        // 2.18.1: the oldest rows are read first, 500 per batch; two mailboxes that always fail have 501 each.
+        $statement = $this->mailboxConnection->prepare('INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, ?)');
+        $insert    = static function (string $mailbox, string $id, int $updated) use ($statement): void {
+            foreach ([$mailbox, 'key-' . $id . '-00001', 'h', 'released', 't', $id, $updated] as $index => $value) {
+                $statement->bindValue($index + 1, $value);
+            }
+            $statement->executeStatement();
+        };
+        // The oldest row belongs to a healthy mailbox and fails at Graph: tried once, although later batches read it again.
+        $insert('mbx-ana', 'ERR-1', 0);
+        foreach (['mbx-bad', 'mbx-worse'] as $age => $mailbox) {
+            $this->ports->add(MemoryMailboxPorts::settings($mailbox, 'ana@example.com'));
+            $this->engine->start(new MailboxId($mailbox));
+            for ($i = 0; $i <= 500; ++$i) {
+                $insert($mailbox, $mailbox . '-' . $i, 1 + $age);
+            }
+        }
+        $insert('mbx-ana', 'LEFT-1', 3);
+        foreach (['ERR-1', 'LEFT-1'] as $draft) {
+            $this->graph->messages[$draft] = MailboxGraphFake::message($draft, ['isDraft' => true]);
+        }
+        $this->graph->override      = static fn (string $method, string $path): ?MockResponse => $method === 'DELETE' && str_contains($path, 'ERR-1') ? MailboxGraphFake::json([], 500) : null;
+        $this->ports->beforeMailbox = static fn (MailboxId $id): null => $id->value !== 'mbx-ana' ? throw new RuntimeException('x') : null;
+        $this->clock->modify('+8 days');
+        $this->log->records = [];
+
+        $run = new MailboxPurgeRun();
+        self::assertSame(1, $this->sender->purgeOrphanDrafts($this->clock->now()->getTimestamp(), $run));
+        self::assertSame(2, $run->failed());
+        self::assertCount(1, $this->graph->matching('ERR-1', 'DELETE'));
+        self::assertCount(2, array_filter($this->log->records, static fn (array $record): bool => str_contains($record['message'], 'Mailbox orphan drafts not deleted')), 'one line per mailbox');
+        self::assertSame(1002, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send WHERE mailbox_id <> ? AND provider_message_id IS NOT NULL', ['mbx-ana']));
+    }
+
+    public function testTheDraftPurgeStopsAfterFiftyBatches(): void
+    {
+        // 2.18.1: 51 mailboxes that always fail, one per batch of 500 rows, then a healthy one the run does not reach.
+        $this->mailboxConnection->executeStatement("INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 25499) SELECT 'mbx-bad-' || (i / 500), 'key-many-' || i, 'h', 'released', 't', 'DRAFT-' || i, 1, 0, 0, i / 500 FROM n");
+        for ($i = 0; $i <= 50; ++$i) {
+            $this->mailboxStore->insertMailbox(new MailboxId('mbx-bad-' . $i), MailboxProvider::Graph);
+        }
+        $this->mailboxConnection->executeStatement("INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES ('mbx-ana', 'key-left-0000001', 'h', 'released', 't', 'LEFT-1', 1, 0, 0, 51)");
+        $this->graph->messages['LEFT-1'] = MailboxGraphFake::message('LEFT-1', ['isDraft' => true]);
+        $this->ports->beforeMailbox      = static fn (MailboxId $id): null => $id->value !== 'mbx-ana' ? throw new RuntimeException('x') : null;
+
+        $run = new MailboxPurgeRun();
+        self::assertSame(0, $this->sender->purgeOrphanDrafts($this->clock->now()->getTimestamp(), $run));
+        self::assertSame(50, $run->failed());
+        self::assertSame([], $this->graph->deleted);
     }
 
     public function testAHeldMailboxKeepsItsLeftoverDraftsAndTheirRows(): void

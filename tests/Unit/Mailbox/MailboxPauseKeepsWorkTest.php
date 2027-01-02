@@ -57,7 +57,7 @@ use function tempnam;
 use function unlink;
 
 /**
- * 2.19.0: a pause, by the host or by a grant failure, loses no queued fetch and no sent copy, however long it lasts. The
+ * 2.20.0: a pause, by the host or by a grant failure, loses no queued fetch and no sent copy, however long it lasts. The
  * ids wait in `mail_kit_mailbox_held` and the sweep after the resume queues them again with their origin; an unknown or
  * disconnected mailbox drops them. A cursor lost during a long pause resyncs from the last complete sweep.
  */

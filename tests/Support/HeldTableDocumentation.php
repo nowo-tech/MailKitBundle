@@ -22,7 +22,7 @@ use function trim;
 
 /**
  * The definition of `mail_kit_mailbox_held` that docs/UPGRADING.md gives to hosts that write their own migration
- * (2.19.0), read from the document, so the tests compare it with what the schema command creates.
+ * (2.20.0), read from the document, so the tests compare it with what the schema command creates.
  */
 final class HeldTableDocumentation
 {

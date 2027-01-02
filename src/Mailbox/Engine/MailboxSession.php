@@ -19,7 +19,7 @@ use Throwable;
  * operation and dropped with it, never kept by a service (FrankenPHP worker mode). It asks the host's token port once
  * and keeps the token for the operation only; a 401 drops it (the host is told the fingerprint) so the retry gets a
  * fresh one. Every provider call is reported to the host's observer; an observer failure is logged and ignored,
- * unless it may have ended the transaction that this operation is part of (2.19.0).
+ * unless it may have ended the transaction that this operation is part of (2.20.0).
  *
  * @internal
  */
@@ -33,7 +33,7 @@ final class MailboxSession
     /**
      * @param string|null $address the directory's address (lower-case), when known
      * @param string|null $accountHash SHA-256 of the provider account id MailKit bound to the mailbox, when known
-     * @param bool $stopOnConflict 2.19.0: a storage conflict met by the host's code stops the operation: it started inside an
+     * @param bool $stopOnConflict 2.20.0: a storage conflict met by the host's code stops the operation: it started inside an
      *                             open transaction (asked then: a deadlock can close the connection), or it is a disconnect
      */
     public function __construct(
@@ -88,7 +88,7 @@ final class MailboxSession
 
     /**
      * Reports one provider call to the host's observer. Its failure is only logged, except a storage conflict when
-     * the operation stops on one (2.19.0). Never for `acknowledge`: the message has already left the folder, so a rollback
+     * the operation stops on one (2.20.0). Never for `acknowledge`: the message has already left the folder, so a rollback
      * of the caller would lose it.
      *
      * @param string $operation one of {@see ProviderCall::OPERATIONS}

@@ -253,7 +253,7 @@ final readonly class MailboxSender implements MailboxSenderInterface
      *
      * 2.17.0 (LH-PURGE-HOOKS): the run's hold hook is asked for the mailboxes of the batch (again with the next rows
      * while a full batch has kept mailboxes, so they never block the others), and once more for each draft right before
-     * it is deleted: the provider calls take time and cannot run in a transaction (2.19.0: also right before a mailbox
+     * it is deleted: the provider calls take time and cannot run in a transaction (2.20.0: also right before a mailbox
      * that the directory no longer knows is disconnected, which deletes all its rows). The drafts of a kept mailbox are left
      * alone (counted on `$run`), and their rows stay for the next run.
      *
@@ -305,7 +305,7 @@ final readonly class MailboxSender implements MailboxSenderInterface
                 }
                 if (!is_array($context)) {
                     if ($context === MailboxAbsence::GoneFromDirectory) {
-                        // 2.19.0: the disconnect deletes every row, so a hold placed since the batch was asked counts.
+                        // 2.20.0: the disconnect deletes every row, so a hold placed since the batch was asked counts.
                         $held += $run->held([$row['mailbox_id']], $this->store->connection());
                         if (isset($held[$row['mailbox_id']])) {
                             continue;

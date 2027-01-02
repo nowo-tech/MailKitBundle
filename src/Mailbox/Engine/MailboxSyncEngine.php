@@ -77,7 +77,7 @@ use const DATE_ATOM;
  * - **Cursor compare-and-set** on its version and the lease owner after every page (the page's fetches are enqueued
  *   first: at least once; the sink deduplicates). A lost lease stops the run without writing.
  * - **Lost cursor** (Graph 410): cleared in the holder's CAS, {@see MailboxResyncedEvent}, restart from the resync
- *   window, or from the last complete sweep when that is longer ago (2.19.0).
+ *   window, or from the last complete sweep when that is longer ago (2.20.0).
  * - **Grant failure**: one conditional transition to `PausedGrant`; only its winner dispatches
  *   {@see MailboxGrantFailedEvent}; the failure is rethrown (the Messenger handler makes it unrecoverable). Transient
  *   errors never pause.
@@ -99,7 +99,7 @@ use const DATE_ATOM;
  * - **Missing folder** (2.13.0): recorded as `folder_missing` with one event; the folder then gets no provider call and
  *   no subscription, its messages are not reported as removed, and the cursor is kept. start(), resume() and a sweep()
  *   that names the folder ask once more; a good answer goes on from the kept cursor.
- * - **Pause** (2.19.0): a queued fetch or sent copy that meets a pause of either kind, and the one that finds the grant
+ * - **Pause** (2.20.0): a queued fetch or sent copy that meets a pause of either kind, and the one that finds the grant
  *   failure, are kept as ids ({@see MailboxStore::hold()}); after the resume the sweep, once it has checked the account,
  *   queues them again with their origin. For an unknown or disconnected mailbox they are dropped.
  */
@@ -261,7 +261,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                         ++$deleted;
                     } catch (Throwable $failure) {
                         if (StorageConflicts::isConflict($failure)) {
-                            // 2.19.0: the host's token provider or observer met it, perhaps on this connection: MySQL then
+                            // 2.20.0: the host's token provider or observer met it, perhaps on this connection: MySQL then
                             // ends the whole transaction, and deleting now would commit half of the caller's work.
                             throw $failure instanceof TransientStorageFailure ? $failure : TransientStorageFailure::fromPrevious($failure);
                         }
@@ -320,7 +320,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             // The account behind the token is checked on every run (audit ZAT-L1): a token of another account never
             // pages this folder; the fetches the run enqueues inherit the check.
             if ($this->checkAccount($settings, $gateway, $session)) {
-                // 2.19.0: first what waited for the end of a pause (it does not depend on the cursor).
+                // 2.20.0: first what waited for the end of a pause (it does not depend on the cursor).
                 $again = $this->release($settings, $folder, $owner);
                 $again = $this->page($settings, $gateway, $session, $folder, $owner) || $again;
                 // Audit ZOE-L1: a cursor lost twice ends the run without an answer about the folder.
@@ -364,7 +364,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
 
     /**
      * Fetches one message, applies the exclusion policy and hands it to the sink (Messenger {@see FetchMailboxMessage}).
-     * While the mailbox is paused the message is kept for the resume (2.19.0).
+     * While the mailbox is paused the message is kept for the resume (2.20.0).
      *
      * @throws MailboxGrantFailure the mailbox was paused
      * @throws MailboxProviderFailure
@@ -398,7 +398,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
      * `DeliverSentCopy`, Q-MB-6): read from Sent Items whether or not that folder is followed (Graph immutable ids keep
      * the draft's id), without the exclusion policy (the mailbox's own send, design section 17). False when the message
      * is not there yet (the handler tries again later). While the mailbox is paused the copy is kept for the resume
-     * (2.19.0; true).
+     * (2.20.0; true).
      *
      * @throws MailboxGrantFailure the mailbox was paused
      * @throws MailboxProviderFailure
@@ -435,7 +435,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     }
 
     /**
-     * Keeps a fetch or a sent copy that cannot run now (2.19.0): the mailbox is paused, by the host or by a grant failure,
+     * Keeps a fetch or a sent copy that cannot run now (2.20.0): the mailbox is paused, by the host or by a grant failure,
      * or its provider has no gateway (a configuration fault; logged). Dropped when MailKit does not have the mailbox, or
      * when the directory no longer knows it (a null is final: its rows go too, as for an active one). A directory that
      * throws says nothing: the work is kept.
@@ -472,7 +472,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     }
 
     /**
-     * Queues again what was kept during a pause (2.19.0): the work of this folder and of folders that are not followed (a
+     * Queues again what was kept during a pause (2.20.0): the work of this folder and of folders that are not followed (a
      * sent copy when Sent Items is not; a fetch of such a folder is dropped). Each row is deleted after its message is
      * queued (at least once; the sink deduplicates). Runs under the lease, after the account check. True when more is
      * left (one more sweep).
@@ -700,7 +700,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
      * - On a synchronous transport, a transient failure of the provider (throttled, not answering, no token right now):
      *   the round ends for that provider, so it gets no more calls; the next provider goes on.
      * - The mailboxes of a provider cannot be read: the next provider goes on.
-     * - 2.19.0: any storage conflict in a round that started inside an open transaction ends the round.
+     * - 2.20.0: any storage conflict in a round that started inside an open transaction ends the round.
      *
      * @internal
      */
@@ -822,7 +822,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     }
 
     /**
-     * What {@see active()} writes for an answer of {@see peek()} without a session (2.19.0): the rows of a mailbox gone
+     * What {@see active()} writes for an answer of {@see peek()} without a session (2.20.0): the rows of a mailbox gone
      * from the directory are deleted; one paused there is paused here.
      */
     public function absent(MailboxId $mailbox, MailboxAbsence $absence): void
@@ -835,7 +835,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     }
 
     /**
-     * Whether the operation that starts now is part of an open transaction (2.19.0). Its code of the host may meet a storage
+     * Whether the operation that starts now is part of an open transaction (2.20.0). Its code of the host may meet a storage
      * conflict on this connection; MySQL and MariaDB then roll the whole transaction back, so going on would keep only what
      * follows: the conflict must reach the caller, who repeats the transaction. Asked at the start, never after the
      * failure: whoever met the deadlock may have closed the connection, and then no transaction is active any more.
@@ -886,7 +886,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         $since   = $this->now() - MailboxSyncOptions::seconds($settings->initialWindow ?? $this->options->initialWindow);
         $last    = $cursor === null ? $this->store->lastCompleteSweep($mailbox, $folder->key) : null;
         if ($last !== null) {
-            // 2.19.0: a resync that ended before its first page goes on as one; it is not a first sync.
+            // 2.20.0: a resync that ended before its first page goes on as one; it is not a first sync.
             $origin = MessageOrigin::Resync;
             $since  = $this->resyncSince($mailbox, $last, $since);
         }
@@ -948,7 +948,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     }
 
     /**
-     * Start of the sweep after a lost cursor (2.19.0): the resync window or, when that is longer ago, the folder's last
+     * Start of the sweep after a lost cursor (2.20.0): the resync window or, when that is longer ago, the folder's last
      * complete sweep (a cursor lost during a long pause), at most the longest first-sync window. A folder that never had a
      * complete sweep was still in its first one, so its first-sync window counts.
      *

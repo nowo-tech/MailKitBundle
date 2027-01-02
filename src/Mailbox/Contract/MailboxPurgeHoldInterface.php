@@ -16,12 +16,12 @@ namespace Nowo\MailKitBundle\Mailbox\Contract;
  * between runs, so a lift releases the rows on the next run.
  * The send rows, writers, tracked links and drafts of a kept mailbox stay as they are; the run counts them (`kept`).
  *
- * 2.19.0: `--dry-run` asks it too, to report what would be kept. `--drafts` also asks it right before it disconnects a
+ * 2.19.0: `--dry-run` asks it too, to report what would be kept. 2.20.0: `--drafts` also asks it right before it disconnects a
  * mailbox that the directory no longer knows.
  *
  * It covers this command only: any other disconnect of a mailbox deletes its rows without asking. For a mailbox under a hold do not
  * call `disconnect()`, do not let the directory answer null, and do not stop following a folder and then resume (the next
- * sweep drops the messages of that folder that waited for the resume). Pausing is safe (2.19.0).
+ * sweep drops the messages of that folder that waited for the resume). Pausing is safe (2.20.0).
  */
 interface MailboxPurgeHoldInterface
 {

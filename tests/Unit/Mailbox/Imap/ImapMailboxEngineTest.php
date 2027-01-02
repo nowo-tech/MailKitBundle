@@ -165,7 +165,7 @@ final class ImapMailboxEngineTest extends TestCase
 
     public function testAnObserverConflictAfterTheMoveKeepsTheStoredMessage(): void
     {
-        // 2.19.0: the fetch runs in a transaction of the host; the sink and the observer write on the same connection.
+        // 2.20.0: the fetch runs in a transaction of the host; the sink and the observer write on the same connection.
         $connection = $this->store->connection();
         $connection->executeStatement('CREATE TABLE host_message (id VARCHAR(64) NOT NULL PRIMARY KEY)');
         $this->ports->beforeStore = static function (SyncedMessage $message) use ($connection): void {

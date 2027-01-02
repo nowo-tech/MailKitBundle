@@ -1175,7 +1175,7 @@ final class MailboxSenderTest extends TestCase
 
     public function testAHoldPlacedAfterTheBatchWasAskedStopsTheDisconnect(): void
     {
-        // 2.19.0: the directory no longer knows the mailbox; the hold comes between the question of the batch and its turn.
+        // 2.20.0: the directory no longer knows the mailbox; the hold comes between the question of the batch and its turn.
         $this->mailboxStore->insertMailbox(new MailboxId('mbx-gone'), MailboxProvider::Graph);
         $this->mailboxConnection->executeStatement("INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES ('mbx-gone', 'key-left-0000001', 'h', 'released', 't', 'LEFT-1', 1, 0, 0, 0)");
         $this->clock->modify('+8 days');

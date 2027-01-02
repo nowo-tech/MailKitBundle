@@ -9,7 +9,7 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 
 /**
  * A folder's cursor was lost (Graph 410 `syncStateNotFound` / `resyncRequired`) and its sweep restarted from the
- * resync window (2.5.0), or from the last complete sweep when that is longer ago (2.19.0). Already stored messages reach
+ * resync window (2.5.0), or from the last complete sweep when that is longer ago (2.20.0). Already stored messages reach
  * the sink again and answer Duplicate. Ids only.
  */
 final readonly class MailboxResyncedEvent

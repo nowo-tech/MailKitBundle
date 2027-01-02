@@ -52,7 +52,7 @@
 - [Delegated Outlook mailboxes (2.5.0)](#delegated-outlook-mailboxes-250)
   - [The ports you implement](#the-ports-you-implement)
   - [Starting, pausing, disconnecting](#starting-pausing-disconnecting)
-  - [What a pause keeps (2.19.0)](#what-a-pause-keeps-2190)
+  - [What a pause keeps (2.20.0)](#what-a-pause-keeps-2200)
   - [Choosing the folders (2.13.0)](#choosing-the-folders-2130)
   - [A followed folder that no longer exists (2.13.0)](#a-followed-folder-that-no-longer-exists-2130)
   - [What you receive](#what-you-receive)
@@ -1515,7 +1515,7 @@ final class MailboxTokens implements MailboxTokenProviderInterface
 - `MailboxCallObserverInterface::called(ProviderCall)` (optional) meters every Graph call per mailbox (operation,
   status, duration, bytes, Retry-After; never a URL, id, address or body). It must not throw: a failure is logged and
   ignored. A storage conflict (a deadlock, a lock wait timeout) stops `disconnect()`, and any operation that runs in a
-  transaction open on the mailbox connection (2.19.0). With a separate `mailboxes.connection`, a conflict on your own
+  transaction open on the mailbox connection (2.20.0). With a separate `mailboxes.connection`, a conflict on your own
   connection is only logged, except in `disconnect()`.
 - `MailboxMessageIndexInterface::contains(MailboxId, FolderRef, list<ProviderMessageId>)` (optional,
   `message_index`) answers which messages of a change page you already store **in that folder**. The sweep asks once
@@ -1541,7 +1541,7 @@ A revoked grant, missing consent or scope, a mailbox without Exchange Online, or
 start, resume, every renewal and every sweep run) pauses the mailbox **once**: one `MailboxGrantFailedEvent` (listen
 to it for the bell notice). The failing Messenger message is **acknowledged** (logged, not thrown), so a
 `doctrine_transaction` middleware commits the pause; queued fetches and sent copies are kept for the resume
-([below](#what-a-pause-keeps-2190)), other queued work is dropped on the status check, and nothing retries
+([below](#what-a-pause-keeps-2200)), other queued work is dropped on the status check, and nothing retries
 until you call `resume()`. A 403 on one item or attachment ends that call only. Throttling, 408, 425, 5xx and timeouts never
 pause: a sweep is acknowledged (the next scheduled sweep covers the folder), a fetch or renewal with Retry-After is
 re-enqueued after that delay (at most one hour) up to 10 times, then handed to your transport's retry strategy and
@@ -1562,7 +1562,7 @@ A folder's first delta asks Graph for the first-sync window with `$filter=receiv
 to that filter (any code but a sync-state one), MailKit asks once more without it and drops the older messages itself,
 on every page of that cursor and on its later deltas, so the window holds; a second refusal is recorded as above.
 
-### What a pause keeps (2.19.0)
+### What a pause keeps (2.20.0)
 
 A sweep queues the fetch of each new message and then saves its cursor. When such a fetch, or the copy of a sent message, runs
 while the mailbox is paused, MailKit stores its folder, provider message id and origin in `mail_kit_mailbox_held` and
@@ -1949,7 +1949,7 @@ and the purge keeps the send rows, writers, tracked links and leftover drafts of
 once per batch (never per row) inside the purge's transaction, after the batch's rows are locked, so two overlapping
 runs never delete a kept row; a hook that throws keeps the batch (one warning, ids only). With `--drafts` the drafts are
 deleted at the provider, which cannot be part of a transaction: the hook is asked for each batch and again for each draft
-right before it is deleted, and right before a mailbox that your directory no longer knows is disconnected (2.19.0). The run prints and logs how many rows it kept (`kept`); nothing is remembered between runs,
+right before it is deleted, and right before a mailbox that your directory no longer knows is disconnected (2.20.0). The run prints and logs how many rows it kept (`kept`); nothing is remembered between runs,
 so a lift releases the rows on the next run.
 
 - Return the ids as you received them. They are compared exactly (another case is another mailbox); an integer is read as

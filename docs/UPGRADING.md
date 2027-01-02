@@ -114,7 +114,7 @@
 ### Paused mailboxes: one new table (required with `mailboxes.enabled`)
 
 A message that a sweep had queued, or the copy of a sent one, was lost when its job ran while the mailbox was paused. Now its
-ids wait in `mail_kit_mailbox_held` until the resume ([USAGE](USAGE.md#what-a-pause-keeps-2190)).
+ids wait in `mail_kit_mailbox_held` until the resume ([USAGE](USAGE.md#what-a-pause-keeps-2200)).
 
 1. Create the table first, then stop **all** old workers, then start the new ones. Pause and disconnect no mailbox in between: an
    old worker still loses the waiting messages, and its `disconnect()` leaves rows in the new table. To create it: `bin/console nowo:mail-kit:mailbox:schema --force`, or
@@ -129,7 +129,7 @@ ids wait in `mail_kit_mailbox_held` until the resume ([USAGE](USAGE.md#what-a-pa
    uses its first-sync window, counted from the resume and not from the start of the import: after a long pause raise that window
    before `resume()`, and set it back after the first complete sweep, or the oldest messages are not read. After a long pause you can get more messages with the origin `resync` than before.
 6. When you erase a person's account, call `disconnect()` for every mailbox of that person, paused ones too: deleting your own
-   row is not enough. For a mailbox under a legal hold see [USAGE](USAGE.md#what-a-pause-keeps-2190).
+   row is not enough. For a mailbox under a legal hold see [USAGE](USAGE.md#what-a-pause-keeps-2200).
 7. **If you catch a lock conflict of `pause()`**, catch `Nowo\TransactionContract\TransientStorageFailure` instead of
    `Doctrine\DBAL\Exception\RetryableException`; the DBAL exception is its previous one. `disconnect()` throws it too, now also
    when your token provider or call observer met the conflict. Outside a transaction call the method again; inside yours repeat

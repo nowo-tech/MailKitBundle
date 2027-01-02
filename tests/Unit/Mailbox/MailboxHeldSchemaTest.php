@@ -29,7 +29,7 @@ use function substr;
 use function trim;
 
 /**
- * 2.19.0: the definition of `mail_kit_mailbox_held` in docs/UPGRADING.md, which hosts copy into their migration, is the
+ * 2.20.0: the definition of `mail_kit_mailbox_held` in docs/UPGRADING.md, which hosts copy into their migration, is the
  * one the schema command creates: names, types, lengths, nulls, collations, key and index.
  */
 final class MailboxHeldSchemaTest extends TestCase

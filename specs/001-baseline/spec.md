@@ -356,7 +356,7 @@ reaches the sink with that attachment listed as unavailable, and it is never rea
   asked for when Graph reports them or the HTML body refers to a `cid:` image; no other message costs a request.
 - **FR-MBX-014** — `SyncedMessage::$boundReason` (`BoundReason`) says why a message arrived without body or files.
 
-### Work kept during a pause (2.19.0)
+### Work kept during a pause (2.20.0)
 
 - **FR-MBX-015** — A queued fetch or sent copy that meets a pause of the mailbox, by the host or by a grant failure, and the one
   that finds that failure, is kept (`mail_kit_mailbox_held`) and queued again by the sweeps after the resume, after the account

@@ -201,7 +201,7 @@ final class MailboxRoundIsolationTest extends TestCase
 
     public function testAConflictOfAListInsideATransactionEndsTheRound(): void
     {
-        // 2.19.0: MySQL may have ended the transaction; the next provider would write outside it.
+        // 2.20.0: MySQL may have ended the transaction; the next provider would write outside it.
         $imap = $this->createStub(MailboxGatewayInterface::class);
         $imap->method('provider')->willReturn(MailboxProvider::Imap);
         $engine                  = new MailboxSyncEngine($this->mailboxStore, $this->ports, $this->ports, $this->ports, $this->ports, $this->ports, ['imap' => $imap, 'graph' => $this->gateway], $this->bus, logger: $this->log);

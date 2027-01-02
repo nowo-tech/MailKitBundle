@@ -50,7 +50,7 @@ use Nowo\MigrationsKitContracts\Collation\ExactKeyColumnsInterface;
  *   for (primary key) and the host user id the GDPR export / erasure match on.
  * - `mail_kit_mailbox_send_link.mailbox_id`, `.idempotency_key` (2.11.0) — the tracked send whose links are restored on
  *   its sent copy.
- * - `mail_kit_mailbox_held.mailbox_id`, `.folder_key`, `.message_id` (2.19.0) — the work held during a pause: queued again
+ * - `mail_kit_mailbox_held.mailbox_id`, `.folder_key`, `.message_id` (2.20.0) — the work held during a pause: queued again
  *   with exactly these ids (provider ids are case-sensitive).
  * - `mail_kit_template.id`, `.tenant`, `.owner_id`, `.template_key`, `.locale`, `.created_by`, `.updated_by` (2.7.0) —
  *   the template id, the tenant of every query, the owner of a personal row, the unique key, and the author

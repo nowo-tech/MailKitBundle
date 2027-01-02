@@ -79,7 +79,7 @@ use const DATE_ATOM;
  *   URL and the tracking send id of each link a tracked send rewrote, so any synced message quoting it reaches the sink
  *   with the original links; kept for `tracking.retention` (as its tracking row), deleted by the tracking erasure of
  *   the recipient and by `disconnect()`;
- * - `<prefix>mail_kit_mailbox_held` (2.19.0): the fetches and sent copies that met a pause (folder, provider message id
+ * - `<prefix>mail_kit_mailbox_held` (2.20.0): the fetches and sent copies that met a pause (folder, provider message id
  *   and origin), queued again by the sweep after the resume ({@see hold()}, {@see held()}); deleted then and by
  *   `disconnect()`.
  *
@@ -106,7 +106,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
     /** 2.11.0 (audit ZFX-M2): tracked link => original link of a tracked send, to restore its sent copy. */
     public const LINK_TABLE = 'mail_kit_mailbox_send_link';
 
-    /** 2.19.0: fetches and sent copies that wait for the end of a pause. */
+    /** 2.20.0: fetches and sent copies that wait for the end of a pause. */
     public const HELD_TABLE = 'mail_kit_mailbox_held';
 
     /** Width of the cursor's `sync_error` column since 2.10.1: the longest folder sync error stored. */
@@ -194,7 +194,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
     }
 
     /**
-     * Prefixed name of the held-work table (2.19.0).
+     * Prefixed name of the held-work table (2.20.0).
      */
     public function heldTable(): string
     {
@@ -392,7 +392,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
 
     /**
      * Active → paused by the host; true when this call made the transition. One unit of work, as {@see deleteMailbox()}
-     * (2.19.0): a host calls both in the transaction that erases an account, and a lock conflict has one class.
+     * (2.20.0): a host calls both in the transaction that erases an account, and a lock conflict has one class.
      *
      * @throws TransientStorageFailure on a deadlock or a lock wait timeout (nothing was written)
      */
@@ -442,7 +442,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
     }
 
     /**
-     * Keeps a fetch or a sent copy that met a pause (2.19.0) until a sweep queues it again: true when it is kept, false
+     * Keeps a fetch or a sent copy that met a pause (2.20.0) until a sweep queues it again: true when it is kept, false
      * when MailKit no longer has the mailbox (nothing is written), null without the table.
      *
      * One transaction that first locks the mailbox row, which {@see deleteMailbox()} deletes before the held ones: no row
@@ -486,7 +486,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
     }
 
     /**
-     * The oldest held work a sweep of `$folder` queues again (2.19.0): its own, and that of folders outside `$followed`
+     * The oldest held work a sweep of `$folder` queues again (2.20.0): its own, and that of folders outside `$followed`
      * (a sent copy when Sent Items is not followed). Empty without the table.
      *
      * @param list<string> $followed keys of the followed folders
@@ -517,7 +517,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
     }
 
     /**
-     * Forgets held work that was queued again (2.19.0), unless it was held once more since it was read (another token).
+     * Forgets held work that was queued again (2.20.0), unless it was held once more since it was read (another token).
      */
     public function forgetHeld(MailboxId $mailbox, string $hash, string $token): bool
     {
@@ -525,7 +525,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
     }
 
     /**
-     * Starts the retention of a sent message's row again (2.19.0): its copy waited for the end of a pause, perhaps longer
+     * Starts the retention of a sent message's row again (2.20.0): its copy waited for the end of a pause, perhaps longer
      * than `send.retention`, and is queued now; without the row it would be refused ({@see isSentMessage()}).
      */
     public function renewSentMessage(MailboxId $mailbox, string $providerMessageId): void
@@ -630,7 +630,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
     }
 
     /**
-     * When the folder's last complete sweep ended (2.19.0), or null when it never had one.
+     * When the folder's last complete sweep ended (2.20.0), or null when it never had one.
      */
     public function lastCompleteSweep(MailboxId $mailbox, string $folder): ?int
     {
@@ -1750,7 +1750,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
 
     /**
      * The mailbox tables in the order {@see deleteMailbox()} deletes them, which is the order the other writers lock them
-     * in (2.19.0): the cursor first, as a sweep does (its lease); writers before sends, as the purge does; the mailbox and
+     * in (2.20.0): the cursor first, as a sweep does (its lease); writers before sends, as the purge does; the mailbox and
      * then the held work, as {@see hold()} does, so that it adds no row this delete does not see.
      *
      * @return list<string>
@@ -1770,7 +1770,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMa
 
     /**
      * The tables that exist: a host that never sends on behalf may not have created the two of 2.11.0, nor yet the one of
-     * 2.19.0.
+     * 2.20.0.
      *
      * @return list<string>
      */

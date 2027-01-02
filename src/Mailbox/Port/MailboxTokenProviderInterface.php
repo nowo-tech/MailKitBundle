@@ -15,7 +15,7 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
  * Messenger message (or service call) and never caches, logs or stores the token.
  *
  * Let a storage exception through (a deadlock, a lock wait timeout): MailKit cannot see it behind a
- * {@see MailboxTokenUnavailable}, which carries no previous exception, and `disconnect()` would go on (2.19.0).
+ * {@see MailboxTokenUnavailable}, which carries no previous exception, and `disconnect()` would go on (2.20.0).
  *
  * Scopes the host requests for Microsoft Graph: `Mail.ReadWrite`, `Mail.Send`, `offline_access`, `User.Read`.
  */

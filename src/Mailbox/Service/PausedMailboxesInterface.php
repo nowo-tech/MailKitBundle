@@ -10,7 +10,7 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
 use Nowo\MailKitBundle\Mailbox\Value\PausedMailbox;
 
 /**
- * The paused mailboxes MailKit knows, for the host's administration (2.19.0). Every mailbox of the application: MailKit
+ * The paused mailboxes MailKit knows, for the host's administration (2.20.0). Every mailbox of the application: MailKit
  * knows no tenant, so the host maps the ids to its own and shows each person only what they may see. No provider call.
  */
 interface PausedMailboxesInterface

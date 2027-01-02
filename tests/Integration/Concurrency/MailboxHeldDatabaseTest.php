@@ -34,7 +34,7 @@ use function str_starts_with;
 use function time;
 
 /**
- * 2.19.0: the work held during a pause on MySQL, MariaDB and PostgreSQL (MAIL_KIT_TEST_DATABASE_URL; skipped on SQLite),
+ * 2.20.0: the work held during a pause on MySQL, MariaDB and PostgreSQL (MAIL_KIT_TEST_DATABASE_URL; skipped on SQLite),
  * with two connections: the documented definition, a hold against a disconnect and against a release, the purge and the
  * list of paused mailboxes. Lock waits are capped at one second.
  */

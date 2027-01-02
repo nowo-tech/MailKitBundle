@@ -8,7 +8,7 @@ use DateTimeImmutable;
 use Nowo\MailKitBundle\Mailbox\Service\PausedMailboxesInterface;
 
 /**
- * One paused mailbox of {@see PausedMailboxesInterface} (2.19.0): its id, which pause it is and since when. No address,
+ * One paused mailbox of {@see PausedMailboxesInterface} (2.20.0): its id, which pause it is and since when. No address,
  * tenant or grant-failure reason.
  */
 final readonly class PausedMailbox

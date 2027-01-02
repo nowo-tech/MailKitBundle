@@ -25,7 +25,7 @@ interface MailboxSyncInterface
     /**
      * Host pause: every handler skips the mailbox and its notifications are acknowledged without work.
      *
-     * @throws TransientStorageFailure on a deadlock or a lock wait timeout (2.19.0; nothing was written): call it again, or
+     * @throws TransientStorageFailure on a deadlock or a lock wait timeout (2.20.0; nothing was written): call it again, or
      *                                 repeat your whole transaction when it runs inside one
      */
     public function pause(MailboxId $mailbox): MailboxSyncStatus;
@@ -52,7 +52,7 @@ interface MailboxSyncInterface
      * of the mailbox (GDPR erasure on MailKit's side).
      *
      * @throws TransientStorageFailure on a deadlock or a lock wait timeout, also one met by your token provider or call
-     *                                 observer (2.19.0; no row was deleted): call it again, or repeat your whole
+     *                                 observer (2.20.0; no row was deleted): call it again, or repeat your whole
      *                                 transaction when it runs inside one
      */
     public function disconnect(MailboxId $mailbox): DisconnectResult;

@@ -167,7 +167,7 @@ when not every admin may change the transport.
   and stores the same row as a Mailer send (see below). Writer ids are matched across mailboxes and tenants: use
   application-wide unique ids. The sent copy and Sent Items messages reach the sink without MailKit's pixel and with
   the original links (ZFX-M2), so the team's own reading or clicking is never recorded as the recipient's.
-- **Messages held during a pause** (2.19.0): `mail_kit_mailbox_held` keeps mailbox id, folder, provider message id, origin and
+- **Messages held during a pause** (2.20.0): `mail_kit_mailbox_held` keeps mailbox id, folder, provider message id, origin and
   time: no address, subject, content or token. The rows go after the resume and with `disconnect()`; there is no other retention, so
   disconnect a mailbox that will not be resumed. Nothing is released before the account behind the token was checked again.
 - **Stored e-mail templates** (2.7.0, `templates.enabled`): a person's personal templates and snippets are personal

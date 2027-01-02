@@ -43,7 +43,7 @@ linked feature specification.
 - [Internal-sender verdict (2.15.0)](#internal-sender-verdict-2150)
 - [Credential health (2.16.0)](#credential-health-2160)
 - [Mailbox purge and synced message details (2.15.0 – 2.17.0)](#mailbox-purge-and-synced-message-details-2150--2170)
-- [Work kept during a pause (2.19.0)](#work-kept-during-a-pause-2190)
+- [Work kept during a pause (2.20.0)](#work-kept-during-a-pause-2200)
 - [Coverage summary](#coverage-summary)
 
 ## Bundle and dependency injection
@@ -648,12 +648,12 @@ linked feature specification.
 | `src/Mailbox/Value/AttachmentUnavailableReason.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-013 |
 | `src/Mailbox/Value/BoundReason.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-014 |
 
-## Work kept during a pause (2.19.0)
+## Work kept during a pause (2.20.0)
 
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
-| `src/Mailbox/Service/PausedMailboxesInterface.php` | Work kept during a pause (2.19.0) | FR-MBX-016 |
-| `src/Mailbox/Value/PausedMailbox.php` | Work kept during a pause (2.19.0) | FR-MBX-016 |
+| `src/Mailbox/Service/PausedMailboxesInterface.php` | Work kept during a pause (2.20.0) | FR-MBX-016 |
+| `src/Mailbox/Value/PausedMailbox.php` | Work kept during a pause (2.20.0) | FR-MBX-016 |
 
 ## Coverage summary
 
@@ -692,5 +692,5 @@ linked feature specification.
 | Internal-sender verdict (2.15.0) | 11 | 11 |
 | Credential health (2.16.0) | 14 | 14 |
 | Mailbox purge and synced message details (2.15.0 – 2.17.0) | 7 | 7 |
-| Work kept during a pause (2.19.0) | 2 | 2 |
+| Work kept during a pause (2.20.0) | 2 | 2 |
 | **Total** | **439** | **439** |

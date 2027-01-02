@@ -549,7 +549,8 @@ final class MailboxSyncEngineTest extends TestCase
     {
         $this->engine->start($this->ana);
         $this->drain();
-        $this->graph->override = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/me/messages/') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorAccessDenied']], 403) : null;
+        $this->graph->messages['m1'] = MailboxGraphFake::message('m1');
+        $this->graph->override       = static fn (string $method, string $path): ?MockResponse => str_contains($path, '/me/messages/') ? MailboxGraphFake::json(['error' => ['code' => 'ErrorAccessDenied']], 403) : null;
         $this->bus->dispatch(new FetchMailboxMessage('mbx-ana', 'inbox', 'm1'));
         self::assertSame([], $this->drain());
         self::assertSame(GrantFailureReason::ConsentMissing, $this->engine->status($this->ana)->reason);
@@ -563,6 +564,8 @@ final class MailboxSyncEngineTest extends TestCase
         self::assertSame([], $this->drain());
         self::assertSame(GrantFailureReason::MailboxNotFound, $this->engine->status($this->ana)->reason);
         self::assertCount(2, $this->events->of(MailboxGrantFailedEvent::class));
+        self::assertArrayHasKey("mbx-ana\nm1", $this->ports->stored, 'the fetch kept during the pause ran after the resume');
+        self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_held'));
     }
 
     public function testRenewalsAndLifecycleEvents(): void

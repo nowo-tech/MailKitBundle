@@ -149,6 +149,28 @@ final class MailboxPauseKeepsWorkTest extends TestCase
         }
     }
 
+    public function testAResumeWhileTheGrantStillFailsPausesAgainAndKeepsTheMessages(): void
+    {
+        $this->sweepThree();
+        $this->ports->revoked['mbx-ana'] = GrantFailureReason::Revoked;
+        self::assertSame([], $this->drain());
+        self::assertSame(MailboxStatus::PausedGrant, $this->engine->status($this->ana)->status);
+
+        // Resumed without a repair: the first replayed fetch finds the grant failure again.
+        $this->engine->resume($this->ana);
+        self::assertSame([], $this->drain());
+        self::assertSame(MailboxStatus::PausedGrant, $this->engine->status($this->ana)->status);
+        self::assertSame(['m1', 'm2', 'm3'], $this->heldIds());
+        self::assertSame([], $this->ports->stored);
+        self::assertCount(2, $this->events->of(MailboxGrantFailedEvent::class));
+
+        unset($this->ports->revoked['mbx-ana']);
+        self::assertSame(MailboxStatus::Active, $this->engine->resume($this->ana)->status);
+        self::assertSame([], $this->drain());
+        self::assertSame(["mbx-ana\nm1", "mbx-ana\nm2", "mbx-ana\nm3"], array_keys($this->ports->stored));
+        self::assertSame([], $this->heldIds());
+    }
+
     public function testAResyncedMessageKeepsItsOrigin(): void
     {
         $this->graph->messages['m1'] = MailboxGraphFake::message('m1');

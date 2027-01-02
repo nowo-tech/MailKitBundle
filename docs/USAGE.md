@@ -1574,6 +1574,8 @@ acknowledges the job. The same for the fetch that finds the grant failure.
 - They wait as long as the pause lasts. `disconnect()`, or a directory that answers `null`, deletes them; so does the first
   sweep after the resume when the folder is no longer followed.
 - A message deleted at the provider meanwhile is not delivered.
+- If the grant still fails at `resume()`, the first replayed fetch pauses the mailbox again (one more
+  `MailboxGrantFailedEvent`); the message stays held until the next resume.
 - When the mailbox's provider is not enabled, its queued messages wait in the same way, with a warning in the log.
 - The rows have no limit in time. If you delete a paused mailbox on your side without `disconnect()`, nobody asks for it any more
   and its rows stay, as its cursors and send rows do: call `disconnect()` for each mailbox you delete, and for every mailbox of a

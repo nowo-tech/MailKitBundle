@@ -43,6 +43,9 @@ use const FILTER_VALIDATE_EMAIL;
  * Sender of the mailer test: the host {@see SenderIdentityProviderInterface} when `mailer.sender_provider` is set (the same
  * sender as real mail, 1.6), else the `mailer` settings. Without Instance Settings `$settings` is null: no stored
  * test recipient and no Resend test.
+ *
+ * 2.19.0: with `mailer.test_composer` the host writes the content ({@see TestMailWriter}); the sender, recipient, tag and
+ * transport stay MailKit's, and its own text goes out when the host's service fails.
  */
 final readonly class TestMailSender
 {
@@ -53,6 +56,7 @@ final readonly class TestMailSender
      * @param MailSettings|null $settings the `mailer` settings; null without Instance Settings (host providers)
      * @param bool $requirePublicDomain `sender.require_public_domain`
      * @param SenderIdentityProviderInterface|null $senderProvider host sender port (`mailer.sender_provider`); wins over the settings
+     * @param TestMailWriter|null $writer the host's content (`mailer.test_composer`, 2.19.0); null = MailKit's text
      */
     public function __construct(
         private RuntimeTransport $transport,
@@ -61,32 +65,37 @@ final readonly class TestMailSender
         private bool $requirePublicDomain = true,
         private ?LoggerInterface $logger = null,
         private ?SenderIdentityProviderInterface $senderProvider = null,
+        private ?TestMailWriter $writer = null,
     ) {
     }
 
     /**
      * Test of the current mailer configuration.
+     *
+     * @param string|null $locale locale of the page, for the host's composer (2.19.0)
      */
-    public function sendMailer(?string $to = null, ?object $user = null): TestMailResult
+    public function sendMailer(?string $to = null, ?object $user = null, ?string $locale = null): TestMailResult
     {
         // The host sender port when one is wired (same sender as real mail), else the `mailer` settings.
         $from = $this->senderProvider instanceof SenderIdentityProviderInterface
             ? SenderPolicy::toMime($this->senderProvider, $this->senderProvider->defaultFrom(), 'from', $this->logger)
             : $this->settings?->from();
 
-        return $this->send('mailer', $from, $to, $user);
+        return $this->send(TestMailComposerInterface::CHANNEL_MAILER, $from, $to, $user, $locale);
     }
 
     /**
      * Test of the stored Resend key (also while another provider is selected).
+     *
+     * @param string|null $locale locale of the page, for the host's composer (2.19.0)
      */
-    public function sendResend(?string $to = null, ?object $user = null): TestMailResult
+    public function sendResend(?string $to = null, ?object $user = null, ?string $locale = null): TestMailResult
     {
         if (!$this->settings instanceof MailSettings || $this->settings->resendApiKey() === null) {
             return new TestMailResult(TestMailOutcome::NotConfigured);
         }
 
-        return $this->send('resend', $this->settings->resendFrom(), $to, $user);
+        return $this->send(TestMailComposerInterface::CHANNEL_RESEND, $this->settings->resendFrom(), $to, $user, $locale);
     }
 
     /**
@@ -104,7 +113,10 @@ final readonly class TestMailSender
         return null;
     }
 
-    private function send(string $channel, ?Address $from, ?string $to, ?object $user): TestMailResult
+    /**
+     * @param TestMailComposerInterface::CHANNEL_* $channel
+     */
+    private function send(string $channel, ?Address $from, ?string $to, ?object $user, ?string $locale): TestMailResult
     {
         $recipient = $this->recipient($to, $user);
         if ($recipient === null) {
@@ -117,15 +129,9 @@ final readonly class TestMailSender
             return new TestMailResult(TestMailOutcome::InvalidSender, $recipient);
         }
 
-        $resend = $channel === 'resend' ? $this->settings?->resendDsn() : null;
+        $resend = $channel === TestMailComposerInterface::CHANNEL_RESEND ? $this->settings?->resendDsn() : null;
         $label  = $resend instanceof RuntimeDsn ? $resend->label() : $this->transport->currentLabel();
-        $text   = $this->trans('test_email.body', ['%transport%' => $label, '%from%' => $from->getAddress()]);
-        $email  = (new Email())
-            ->from($from)
-            ->to($recipient)
-            ->subject($this->trans('test_email.subject'))
-            ->text($text)
-            ->html('<p>' . nl2br(htmlspecialchars($text, ENT_QUOTES | ENT_HTML5)) . '</p>');
+        $email  = $this->writer?->write($channel, $label, $from, new Address($recipient), $locale) ?? $this->defaultEmail($label, $from, $recipient);
         MailHeaders::tag($email, self::TAG);
 
         try {
@@ -144,6 +150,21 @@ final readonly class TestMailSender
         $this->logger?->info('Test e-mail sent.', ['bundle' => 'NowoMailKitBundle', 'channel' => $channel, 'transport' => $label]);
 
         return new TestMailResult(TestMailOutcome::Sent, $recipient);
+    }
+
+    /**
+     * MailKit's own test e-mail.
+     */
+    private function defaultEmail(string $label, Address $from, string $recipient): Email
+    {
+        $text = $this->trans('test_email.body', ['%transport%' => $label, '%from%' => $from->getAddress()]);
+
+        return (new Email())
+            ->from($from)
+            ->to($recipient)
+            ->subject($this->trans('test_email.subject'))
+            ->text($text)
+            ->html('<p>' . nl2br(htmlspecialchars($text, ENT_QUOTES | ENT_HTML5)) . '</p>');
     }
 
     private function userEmail(?object $user): ?string

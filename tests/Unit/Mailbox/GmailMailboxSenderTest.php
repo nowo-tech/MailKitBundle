@@ -33,7 +33,9 @@ use Nowo\MailKitBundle\Mailbox\Value\OutgoingKind;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingMailboxMail;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderCall;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
+use Nowo\MailKitBundle\Mailbox\Value\SentMessage;
 use Nowo\MailKitBundle\Sender\MailAddress;
+use Nowo\MailKitBundle\Tests\Support\FullTemporaryDisk;
 use Nowo\MailKitBundle\Tests\Support\HostTrackingPolicy;
 use Nowo\MailKitBundle\Tests\Support\MailboxGmailFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxTeamPorts;
@@ -53,9 +55,11 @@ use Symfony\Component\Clock\MockClock;
 use Symfony\Component\HttpClient\Response\MockResponse;
 
 use function array_map;
+use function base64_encode;
 use function count;
 use function quoted_printable_decode;
 use function str_repeat;
+use function str_replace;
 
 /**
  * Phase B2: sending from a send-only Gmail mailbox on SQLite with the fake Google endpoints. One submit per key, decided
@@ -141,6 +145,34 @@ final class GmailMailboxSenderTest extends TestCase
         self::assertTrue($again->replayed);
         self::assertSame([$sent->id->value, $sent->internetMessageId, 'provider:gmail:18c0000000000001'], [$again->id->value, $again->internetMessageId, $again->threadKey->value]);
         self::assertCount(1, $this->google->sent);
+    }
+
+    public function testAnAttachmentCutByAFullDiskIsNeverSent(): void
+    {
+        $bytes = str_repeat('0123456789', 10);
+        $send  = fn (): SentMessage => $this->sender->send($this->ana, $this->mail(attachments: [OutgoingAttachment::fromString($bytes, 'plan.txt', 'text/plain')]));
+
+        foreach ([0, 40, 99] as $room) {
+            $failure = FullTemporaryDisk::during($room, static function () use ($send): ?MailboxProviderFailure {
+                try {
+                    $send();
+                } catch (MailboxProviderFailure $failure) {
+                    return $failure;
+                }
+
+                return null;
+            });
+            self::assertInstanceOf(MailboxProviderFailure::class, $failure, (string) $room);
+            self::assertTrue($failure->isRetryable());
+            self::assertSame([1, 0], [FullTemporaryDisk::$opened, FullTemporaryDisk::$open], 'the partial file is closed');
+            self::assertNull($this->store->sendRow($this->ana, self::KEY), 'the key is still free');
+            self::assertSame([], $this->google->requests);
+        }
+
+        // The retry, with the same key, sends the whole file.
+        $send();
+        self::assertCount(1, $this->google->sent);
+        self::assertStringContainsString(base64_encode($bytes), str_replace(["\r", "\n"], '', $this->google->sent[0]));
     }
 
     public function testRepliesAreRefusedBeforeTheClaim(): void

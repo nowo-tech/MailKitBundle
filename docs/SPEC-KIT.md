@@ -206,7 +206,7 @@ find src -type f | wc -l
 
 The **Total production sources** row in `code-inventory.md` must match this count.
 
-In **MailKitBundle**, the baseline inventory covers **430/430** files under `src/` — see [`specs/001-baseline/code-inventory.md`](../specs/001-baseline/code-inventory.md).
+In **MailKitBundle**, the baseline inventory covers **437/437** files under `src/` — see [`specs/001-baseline/code-inventory.md`](../specs/001-baseline/code-inventory.md).
 
 ---
 

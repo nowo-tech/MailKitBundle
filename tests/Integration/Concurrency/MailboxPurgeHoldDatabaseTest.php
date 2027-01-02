@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Tests\Integration\Concurrency;
 use Closure;
 use Doctrine\DBAL\Exception as DbalException;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSendOptions;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
@@ -323,15 +324,59 @@ final class MailboxPurgeHoldDatabaseTest extends TestCase
         self::assertSame([3, 4, 0], $this->counts('mbx-a'));
     }
 
+    public function testADryRunAnnouncesWhatTheRunThenDeletesOnEveryDatabase(): void
+    {
+        // 2.19.0. Ids are compared exactly: mbx-a and MBX-A are two mailboxes, and 12 is an id like any other.
+        foreach (['mbx-a', 'MBX-A', '12'] as $mailbox) {
+            PurgeHoldFixtures::seed($this->mailboxConnection, self::PREFIX, $mailbox, 3, $this->old);
+        }
+        $recent = $this->clock->now()->getTimestamp() - 3_600;
+        $this->send('mbx-a', 'key-recent-00001', 'sent', 'MSG-1', $recent, $this->old);
+        $this->send('mbx-a', 'key-sent-0000001', 'sent', 'MSG-2', $this->old, $recent);
+        $hook    = static fn (): array => ['12'];
+        $display = $this->purge($hook, options: ['--dry-run' => true]);
+        self::assertStringContainsString('Mailbox mbx-a: 4 send row(s), drafts not read (use --drafts), 4 writer row(s), 6 tracked link row(s).', $display);
+        self::assertStringContainsString('Mailbox MBX-A: 3 send row(s), drafts not read (use --drafts), 3 writer row(s), 6 tracked link row(s).', $display);
+        self::assertStringContainsString('Mailbox 12, kept: 3 send row(s), 0 row(s) with a draft, 3 writer row(s), 6 tracked link row(s).', $display);
+        self::assertSame([5, 5, 6], $this->counts('mbx-a'), 'nothing was deleted');
+
+        // One mailbox first, then the others: the rows announced are the rows that go.
+        $this->purge($hook, options: ['--mailbox' => 'mbx-a']);
+        self::assertSame([1, 1, 0], $this->counts('mbx-a'));
+        self::assertSame([3, 3, 6], $this->counts('MBX-A'));
+        $this->purge($hook);
+        self::assertSame([0, 0, 0], $this->counts('MBX-A'));
+        self::assertSame([3, 3, 6], $this->counts('12'));
+    }
+
+    public function testADryRunDoesNotWaitForRowsAnotherConnectionHolds(): void
+    {
+        if ($this->mailboxConnection->getDatabasePlatform() instanceof SQLitePlatform) {
+            self::markTestSkipped('SQLite has no row locks.');
+        }
+        PurgeHoldFixtures::seed($this->mailboxConnection, self::PREFIX, 'mbx-a', 2, $this->old);
+        $other = HealthDatabase::connect();
+        $other->beginTransaction();
+
+        try {
+            $other->executeStatement('UPDATE ' . self::PREFIX . 'mail_kit_mailbox_send SET attempts = attempts + 1');
+            self::assertStringContainsString('Total: 2 send row(s)', $this->purge(static fn (): array => [], options: ['--dry-run' => true]));
+        } finally {
+            $other->rollBack();
+            $other->close();
+        }
+    }
+
     /**
      * Runs the purge command with this hook; returns its output.
      *
      * @param Closure(list<string>): array<mixed> $answer
+     * @param array<string, bool|string> $options
      */
-    private function purge(Closure $answer, bool $drafts = false): string
+    private function purge(Closure $answer, bool $drafts = false, array $options = []): string
     {
         $command = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, $this->sender, 'P365D', 'P30D', false, self::hook($answer), $this->log));
-        self::assertSame(0, $command->execute($drafts ? ['--drafts' => true] : []));
+        self::assertSame(0, $command->execute(($drafts ? ['--drafts' => true] : []) + $options));
 
         return $command->getDisplay();
     }

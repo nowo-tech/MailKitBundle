@@ -8,6 +8,7 @@ use InvalidArgumentException;
 use LogicException;
 use Nowo\MailKitBundle\Graph\Send\AttachmentFilename;
 use Nowo\MailKitBundle\Graph\Send\GraphAttachment;
+use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
 
 use function assert;
 use function basename;
@@ -136,12 +137,19 @@ final class OutgoingAttachment
 
     /**
      * Attachment from bytes held in memory.
+     *
+     * @throws MailboxProviderFailure transient, when the temporary file does not take every byte (a full disk); no
+     *                                provider was called
      */
     public static function fromString(string $bytes, ?string $filename, ?string $contentType = null, bool $inline = false, ?string $contentId = null): self
     {
         $stream = fopen('php://temp/maxmemory:1048576', 'w+');
         assert(is_resource($stream));
-        fwrite($stream, $bytes);
+        if (@fwrite($stream, $bytes) !== strlen($bytes)) {
+            fclose($stream);
+
+            throw new MailboxProviderFailure('The attachment could not be written to its temporary file.', MailboxProviderFailure::TRANSIENT);
+        }
         rewind($stream);
 
         return new self($stream, false, $filename, $contentType, $inline, $contentId, strlen($bytes));

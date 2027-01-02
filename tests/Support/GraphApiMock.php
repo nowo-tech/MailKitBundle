@@ -81,8 +81,16 @@ final class GraphApiMock
 
     private int $subscriptionCount = 0;
 
-    /** isDraft reported by GET …/messages/{id}?$select=isDraft (null = answer 500). */
+    /** isDraft reported by GET …/messages/{id}?$select=isDraft,… (null = answer 500). */
     public ?bool $draftState = true;
+
+    public const DELETED_ITEMS = 'folder-deleteditems';
+
+    /** parentFolderId of the same answer (null = the property is absent). */
+    public ?string $draftFolder = 'folder-drafts';
+
+    /** conversationId of the same answer (null = the property is absent). */
+    public ?string $draftConversation = null;
 
     /** internetMessageId Graph reports for drafts (null = the MIME Message-ID). */
     public ?string $reportedMessageId = null;
@@ -257,6 +265,9 @@ final class GraphApiMock
         if ($method === 'GET' && $path === '/mailFolders/inbox?$select=id') {
             return self::json(['id' => 'inbox-' . $mailbox]);
         }
+        if ($method === 'GET' && $path === '/mailFolders/deleteditems?$select=id') {
+            return self::json(['id' => self::DELETED_ITEMS]);
+        }
         if ($method === 'POST' && $path === '/messages') {
             ++$this->drafts;
             $mime = (string) base64_decode($body, true);
@@ -269,12 +280,12 @@ final class GraphApiMock
                 'isDraft'           => true,
             ], 201);
         }
-        if ($method === 'GET' && preg_match('#^/messages/[^/?]+\?\$select=isDraft$#', $path) === 1) {
+        if ($method === 'GET' && preg_match('#^/messages/[^/?]+\?\$select=isDraft,conversationId,parentFolderId$#', $path) === 1) {
             if ($this->draftStates !== []) {
                 $this->draftState = array_shift($this->draftStates);
             }
 
-            return $this->draftState === null ? self::json(['error' => ['code' => 'ErrorInternalServerError']], 500) : self::json(['isDraft' => $this->draftState]);
+            return $this->draftState === null ? self::json(['error' => ['code' => 'ErrorInternalServerError']], 500) : self::json(['isDraft' => $this->draftState] + ($this->draftFolder !== null ? ['parentFolderId' => $this->draftFolder] : []) + ($this->draftConversation !== null ? ['conversationId' => $this->draftConversation] : []));
         }
         if ($method === 'GET' && preg_match('#^/messages/([^/?]+)(?:/attachments(?:/([^/?]+)(/\$value)?)?)?(?:\?.*)?$#', $path, $parts) === 1) {
             $id      = rawurldecode($parts[1]);

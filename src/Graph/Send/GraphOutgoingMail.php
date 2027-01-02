@@ -46,7 +46,7 @@ final class GraphOutgoingMail
     /** Subject without line breaks. */
     public readonly string $subject;
 
-    /** Own Message-ID (no brackets), or null to generate one. */
+    /** Own Message-ID (no brackets), or null to generate one. The clean-up events carry this value (2.19.0). */
     public readonly ?string $messageId;
 
     /** Parent Message-ID (no brackets), or null. */

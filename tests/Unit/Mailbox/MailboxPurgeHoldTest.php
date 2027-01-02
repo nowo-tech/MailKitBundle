@@ -11,15 +11,19 @@ use Nowo\MailKitBundle\Mailbox\Infrastructure\Command\MailboxPurgeCommand;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxPurgeRun;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
 use Nowo\MailKitBundle\Mailbox\Port\NoMailboxPurgeHold;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Tests\Support\PurgeHoldFixtures;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
 use Nowo\MailKitBundle\Tests\Support\RecordingPurgeHold;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Clock\MockClock;
+use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 
 use function array_keys;
 use function count;
+use function implode;
 use function json_encode;
 
 /**
@@ -76,6 +80,124 @@ final class MailboxPurgeHoldTest extends TestCase
         self::assertSame(0, $command->execute([]));
         self::assertSame("3 send row(s) deleted.\n0 writer row(s) deleted.\n6 tracked link row(s) deleted.\n0 row(s) kept.\n", $command->getDisplay());
         self::assertSame([0, 0, 0], $this->counts('mbx-held'));
+    }
+
+    public function testADryRunCountsWithTheRealConditionsAndWritesNothing(): void
+    {
+        // 2.19.0: what the dry run announces is what the real run then deletes and keeps.
+        $hold    = new RecordingPurgeHold(['mbx-held']);
+        $command = new CommandTester(new MailboxPurgeCommand($this->store, 'P7D', $this->clock, null, 'P365D', 'P30D', false, $hold, $this->log));
+
+        self::assertSame(0, $command->execute(['--dry-run' => true]));
+        self::assertSame(implode("\n", [
+            'Dry run: nothing is deleted.',
+            'Mailbox mbx-free: 3 send row(s), drafts not read (use --drafts), 3 writer row(s), 6 tracked link row(s).',
+            'Mailbox mbx-held, kept: 3 send row(s), 0 row(s) with a draft, 3 writer row(s), 6 tracked link row(s).',
+            'Mailbox mbx-other: 3 send row(s), drafts not read (use --drafts), 3 writer row(s), 6 tracked link row(s).',
+            'Total: 6 send row(s), drafts not read (use --drafts), 6 writer row(s), 12 tracked link row(s).',
+            '12 row(s) kept.',
+            '',
+        ]), $command->getDisplay());
+        self::assertCount(3, $hold->calls, 'one question per kind');
+        foreach (['mbx-held', 'mbx-free', 'mbx-other'] as $mailbox) {
+            self::assertSame([3, 3, 6], $this->counts($mailbox));
+        }
+        $dry = $this->record('Mailbox purge dry run finished.');
+        self::assertSame(['sends' => 6, 'writers' => 6, 'links' => 12, 'drafts' => 0], $dry['due']);
+        self::assertSame(0, $dry['unreadable']);
+
+        self::assertSame(0, $command->execute([]));
+        self::assertSame($dry['kept_by_kind'], $this->record('Mailbox purge finished.')['kept_by_kind']);
+        self::assertSame([3, 3, 6], $this->counts('mbx-held'));
+        self::assertSame([0, 0, 0], $this->counts('mbx-free'));
+        self::assertSame([0, 0, 0], $this->counts('mbx-other'));
+
+        // Nothing left to delete but the kept rows.
+        $hold->held = [];
+        $this->connection->executeStatement('DELETE FROM mail_kit_mailbox_send');
+        $this->connection->executeStatement('DELETE FROM mail_kit_mailbox_send_writer');
+        $this->connection->executeStatement('DELETE FROM mail_kit_mailbox_send_link');
+        self::assertSame(0, $command->execute(['--dry-run' => true]));
+        self::assertSame("Dry run: nothing is deleted.\nTotal: 0 send row(s), drafts not read (use --drafts), 0 writer row(s), 0 tracked link row(s).\n0 row(s) kept.\n", $command->getDisplay());
+    }
+
+    public function testADryRunWithoutTheOptionalRetentionsCountsOnlyWhatGoes(): void
+    {
+        // A sent message keeps its writer; without link retention no link goes.
+        $this->connection->executeStatement("UPDATE mail_kit_mailbox_send SET status = 'sent', provider_message_id = idempotency_key WHERE mailbox_id = 'mbx-other'");
+        $command = new CommandTester(new MailboxPurgeCommand($this->store, 'P7D', $this->clock));
+        self::assertSame(0, $command->execute(['--dry-run' => true, '--mailbox' => 'mbx-other']));
+        self::assertStringContainsString("Mailbox mbx-other: 3 send row(s), drafts not read (use --drafts), 0 writer row(s), 0 tracked link row(s).\n", $command->getDisplay());
+        self::assertStringNotContainsString('mbx-free', $command->getDisplay());
+
+        // A host without the two tables of 2.11.0.
+        $this->connection->executeStatement('DROP TABLE mail_kit_mailbox_send_writer');
+        $this->connection->executeStatement('DROP TABLE mail_kit_mailbox_send_link');
+        $command = new CommandTester(new MailboxPurgeCommand($this->store, 'P7D', $this->clock, null, 'P365D', 'P30D'));
+        self::assertSame(0, $command->execute(['--dry-run' => true]));
+        self::assertStringContainsString("Total: 9 send row(s), drafts not read (use --drafts), 0 writer row(s), 0 tracked link row(s).\n", $command->getDisplay());
+        self::assertTrue($this->store->knowsMailbox(new MailboxId('mbx-other')));
+        self::assertFalse($this->store->knowsMailbox(new MailboxId('mbx-nobody')));
+    }
+
+    public function testADryRunReadsEveryPageOfMailboxes(): void
+    {
+        // Pages of 500 mailboxes, and ids that PHP turns into integer keys.
+        $this->connection->executeStatement('DELETE FROM mail_kit_mailbox_send_writer');
+        $this->connection->executeStatement('DELETE FROM mail_kit_mailbox_send_link');
+        $this->connection->executeStatement('DELETE FROM mail_kit_mailbox_send');
+        for ($i = 1000; $i < 1501; ++$i) {
+            PurgeHoldFixtures::seed($this->connection, '', (string) $i, 1, 0);
+        }
+        $hold = new RecordingPurgeHold(['1500']);
+        $run  = new MailboxPurgeRun($hold, dryRun: true);
+        $this->store->previewPurge($this->clock->now()->getTimestamp(), false, null, null, $run);
+
+        $preview = $run->preview();
+        self::assertCount(501, $preview);
+        self::assertSame(1, $preview[1499]['due']['sends']);
+        self::assertSame([0, 1], [$preview[1500]['due']['sends'], $preview[1500]['kept']['sends']]);
+        self::assertSame(['sends' => 1, 'writers' => 1, 'links' => 0, 'drafts' => 0], $run->keptByKind());
+        self::assertCount(4, $hold->calls, 'two pages for the sends and two for the writers');
+    }
+
+    public function testOneMailboxIsPurgedAlone(): void
+    {
+        $command = new CommandTester(new MailboxPurgeCommand($this->store, 'P7D', $this->clock, null, 'P365D', 'P30D'));
+        self::assertSame(0, $command->execute(['--mailbox' => 'mbx-free']));
+        self::assertSame("3 send row(s) deleted.\n0 writer row(s) deleted.\n6 tracked link row(s) deleted.\n0 row(s) kept.\n", $command->getDisplay());
+        self::assertSame([0, 0, 0], $this->counts('mbx-free'));
+        self::assertSame([3, 3, 6], $this->counts('mbx-held'));
+        self::assertSame([3, 3, 6], $this->counts('mbx-other'));
+
+        // The writers left by their own retention, of that mailbox only.
+        $this->connection->executeStatement('DELETE FROM mail_kit_mailbox_send');
+        self::assertSame(0, $command->execute(['--mailbox' => 'mbx-held']));
+        self::assertStringContainsString('3 writer row(s) deleted.', $command->getDisplay());
+        self::assertSame([0, 3, 6], $this->counts('mbx-other'));
+    }
+
+    /**
+     * @return iterable<string, array{0: string, 1: string}>
+     */
+    public static function refusedMailboxes(): iterable
+    {
+        yield 'empty (an unset variable), never every mailbox' => ['', 'A mailbox id must be'];
+        yield 'malformed' => ['<b>mbx free</b>', 'A mailbox id must be'];
+        yield 'unknown' => ['mbx-nobody', 'Unknown mailbox: MailKit has no rows for this id; nothing was cleaned.'];
+        yield 'another case is another mailbox' => ['MBX-FREE', 'Unknown mailbox'];
+    }
+
+    #[DataProvider('refusedMailboxes')]
+    public function testARefusedMailboxExits2AndCleansNothing(string $id, string $message): void
+    {
+        foreach ([[], ['--dry-run' => true]] as $options) {
+            $command = new CommandTester(new MailboxPurgeCommand($this->store, 'P7D', $this->clock, null, 'P365D', 'P30D'));
+            self::assertSame(Command::INVALID, $command->execute(['--mailbox' => $id] + $options));
+            self::assertStringContainsString($message, $command->getDisplay());
+            self::assertStringNotContainsString('deleted', $command->getDisplay());
+            self::assertSame([3, 3, 6], $this->counts('mbx-free'));
+        }
     }
 
     public function testTheHookIsAskedOncePerBatchNeverPerRow(): void

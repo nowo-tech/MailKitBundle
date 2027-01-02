@@ -60,6 +60,46 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The outcome of an unclear Graph send reaches the host application.** With `graph.draft_cleanup.bus`, the delayed
+  clean-up after an `ambiguous` send dispatches one event: `GraphUnsentDraftDeletedEvent` (not sent: send it again),
+  `GraphDraftFoundSentEvent` (it was sent; with the `conversationId` when the same answer carries it) or
+  `GraphDraftCleanupUnresolvedEvent` (not certain: let a person decide; `reason` is `not_found`, `draft_in_deleted_items` or
+  `sent_unconfirmed`). They carry the profile, the Graph id of the draft, the Message-ID the host gave and the time.
+- `GraphException::$graphId`: the Graph id of the draft on every `GraphException` of `GraphMailSender::send()` once the draft
+  exists, the same as in the event. Never in the message or in the logs.
+- `GraphException::$clientRetries` is no longer internal: how often a retrying HTTP client repeated the request by itself, over the whole call.
+- The clean-up message remembers that MailKit deleted the draft, so when a listener fails, the retry reports the same outcome
+  again (`DeleteGraphDraft::$draftDeleted`).
+- The clean-up leaves a draft that is already in Deleted Items where it is, unless MailKit put it there, and never reports a
+  message in Deleted Items as sent. One more call to Graph for each clean-up.
+- `nowo:mail-kit:mailbox:purge --dry-run` prints per mailbox what a run would delete and keep, and writes nothing;
+  `--mailbox=<id>` limits a run, dry or real, to one mailbox (exit code 2 for a malformed or unknown id).
+- `mailer.test_composer`: a service of the host application (`TestMail\TestMailComposerInterface`) writes the test e-mail.
+  When it fails, the text of MailKit is sent with a warning in the log.
+- `TestMailSender::sendMailer()` and `sendResend()` accept a locale.
+
+### Changed
+
+- **A Graph send refused with HTTP 429 is retryable again when the clean-up bus is configured.** If the message still reads
+  as a draft and Graph confirms its deletion, `send()` throws the `throttled` error with `retryAfter` instead of `ambiguous`,
+  and no clean-up follows. Not after a repeat by the HTTP client itself, whose first attempt may have been accepted.
+- With the bus, a draft whose state cannot be read right after the send is now also cleaned up later. Before, it was kept.
+- The clean-up waits for the `Retry-After` of Graph when it is longer than `graph.draft_cleanup.delay_ms` (at most 600 s).
+- A clean-up that cannot read or delete the draft now fails its message, so Messenger retries it. Before, a state that could
+  not be read ended the clean-up without a trace in the queue. A malformed Graph id fails for good instead of being ignored.
+- When the clean-up cannot be dispatched, or ran at once on a synchronous transport and failed, the send is `ambiguous` and is
+  not retried: the transport may have stored the message all the same. Before, the draft was decided at once.
+- With the bus, an unexpected 2xx or 3xx answer to the send is `ambiguous`.
+- The message of an `ambiguous` `GraphException` no longer says that the draft state could not be read.
+
+### Fixed
+
+- Attachments read from Microsoft Graph or IMAP, and attachments to send that are given as a string: when the temporary file
+  cannot take all the bytes, for example on a full disk, the call now fails with an error that can be retried, and the
+  partial file is removed. Nothing is sent.
+
 ## [2.18.1] - 2027-01-01
 
 ### Fixed

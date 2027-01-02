@@ -194,6 +194,7 @@ use Nowo\MailKitBundle\Template\Service\TemplatePersonalDataInterface;
 use Nowo\MailKitBundle\Template\Service\TemplateRendererInterface;
 use Nowo\MailKitBundle\TestMail\TestMailGuard;
 use Nowo\MailKitBundle\TestMail\TestMailSender;
+use Nowo\MailKitBundle\TestMail\TestMailWriter;
 use Nowo\MailKitBundle\Tracking\Command\TrackingPurgeCommand;
 use Nowo\MailKitBundle\Tracking\Command\TrackingSchemaCommand;
 use Nowo\MailKitBundle\Tracking\ConfiguredTrackableLinkFilter;
@@ -450,7 +451,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         $config = $this->processConfiguration(new Configuration(), $configs);
         $this->assertLiteralBooleans($config);
 
-        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, fallback_counts_as_ready: bool}, dsn: array{allowed_schemes: list<string>, allowed_hosts: list<string>, allow_private_hosts: bool, allow_insecure_tls: bool, resolve_dns: bool, dns_timeout: float}, sender: array{default_from: string|null, default_from_name: string|null, require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}, bootstrap: array{mailer_dsn: string|null, resend_api_key: string|null}, test_email: array{rate_limit: int, rate_interval: string}, log: array{enabled: bool, map_entities: bool, store_bodies: bool, retention_days: int, purge_batch_size: int}, personal_data: array{enabled: bool, subject_resolver: string|null}, doctrine: array{table_prefix: string, entity_manager: string|null}, web_ui: array{enabled: bool, path_prefix: string, layout_template: string|null, templates: array<string, string>, page_size: int, export: array{enabled: bool, max_rows: int, access_roles: list<string>, include_bodies: bool, body_batch_bytes: int}}, security: array{access_roles: list<string>, access_checker: string|null, allow_unauthenticated: bool}, conflict_response: array{status: int, retry_after: int}, brand: array{mode: string, name: string|null, colors: array<string, string>, max_image_bytes: int, max_total_bytes: int, max_image_side: int}, graph: array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string, token_rate_limit: int, token_rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}}, tracking: array<string, mixed>, mailboxes: array<string, mixed>, inbound_mime: array{limits: array{max_raw_bytes: int, max_parts: int, max_depth: int, max_header_bytes: int, max_headers: int, max_file_bytes: int, max_text_bytes: int}}, health: array{enabled: bool, connection: string|null, graph_profiles: list<string>|null, graph_source: string|null, manage_route: string|null, manage_route_parameters: array<string, int|string>, manage_route_parameter: string|null}, templates: array{enabled: bool, permission: string|null, owner_resolver: string|null, connection: string|null, max_body_bytes: int, max_output_bytes: int, max_placeholders: int, max_per_scope: int}} $config */
+        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, test_composer: string|null, fallback_counts_as_ready: bool}, dsn: array{allowed_schemes: list<string>, allowed_hosts: list<string>, allow_private_hosts: bool, allow_insecure_tls: bool, resolve_dns: bool, dns_timeout: float}, sender: array{default_from: string|null, default_from_name: string|null, require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}, bootstrap: array{mailer_dsn: string|null, resend_api_key: string|null}, test_email: array{rate_limit: int, rate_interval: string}, log: array{enabled: bool, map_entities: bool, store_bodies: bool, retention_days: int, purge_batch_size: int}, personal_data: array{enabled: bool, subject_resolver: string|null}, doctrine: array{table_prefix: string, entity_manager: string|null}, web_ui: array{enabled: bool, path_prefix: string, layout_template: string|null, templates: array<string, string>, page_size: int, export: array{enabled: bool, max_rows: int, access_roles: list<string>, include_bodies: bool, body_batch_bytes: int}}, security: array{access_roles: list<string>, access_checker: string|null, allow_unauthenticated: bool}, conflict_response: array{status: int, retry_after: int}, brand: array{mode: string, name: string|null, colors: array<string, string>, max_image_bytes: int, max_total_bytes: int, max_image_side: int}, graph: array{enabled: bool, mailbox_provider: string|null, default_profile: string, profiles: array<string, array{tenant_id: string, client_id: string, client_secret: string, mailbox: string}>, http_client: string, token_cache: string, timeout: float, draft_cleanup: array{bus: string|null, delay_ms: int}, upload_hosts: list<string>, limits: array{max_attachments: int, max_attachment_bytes: int, max_message_bytes: int}, mailbox_check: array{rate_limit: int, rate_interval: string, token_rate_limit: int, token_rate_interval: string}, inbound: array{enabled: bool, webhook: array{path: string}}}, tracking: array<string, mixed>, mailboxes: array<string, mixed>, inbound_mime: array{limits: array{max_raw_bytes: int, max_parts: int, max_depth: int, max_header_bytes: int, max_headers: int, max_file_bytes: int, max_text_bytes: int}}, health: array{enabled: bool, connection: string|null, graph_profiles: list<string>|null, graph_source: string|null, manage_route: string|null, manage_route_parameters: array<string, int|string>, manage_route_parameter: string|null}, templates: array{enabled: bool, permission: string|null, owner_resolver: string|null, connection: string|null, max_body_bytes: int, max_output_bytes: int, max_placeholders: int, max_per_scope: int}} $config */
         $webUi = $config['web_ui'];
 
         $settings = $this->hasBundle($container, 'NowoInstanceSettingsBundle') || $container->hasExtension('nowo_instance_settings');
@@ -668,6 +669,8 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             $logger,
             is_string($graph['draft_cleanup']['bus']) && $graph['draft_cleanup']['bus'] !== '' ? new Reference($graph['draft_cleanup']['bus']) : null,
             $graph['draft_cleanup']['delay_ms'],
+            new Reference('event_dispatcher', ContainerInterface::NULL_ON_INVALID_REFERENCE),
+            new Reference('clock', ContainerInterface::NULL_ON_INVALID_REFERENCE),
         ]))->setPublic(true));
         if (is_string($graph['draft_cleanup']['bus']) && $graph['draft_cleanup']['bus'] !== '') {
             self::requireInterface(MessageBusInterface::class, 'NowoMailKitBundle: nowo_mail_kit.graph.draft_cleanup.bus requires symfony/messenger.');
@@ -1641,7 +1644,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      */
     private function registerMailer(ContainerBuilder $container, array $config, bool $settings): void
     {
-        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, fallback_counts_as_ready: bool}, log: array{enabled: bool}, tracking: array{enabled: bool}} $config */
+        /** @var array{mailer: array{decorate: bool, dsn_provider: string|null, sender_provider: string|null, test_composer: string|null, fallback_counts_as_ready: bool}, log: array{enabled: bool}, tracking: array{enabled: bool}} $config */
         $mailer   = $config['mailer'];
         $recorder = $config['log']['enabled'] ? new Reference(SentMailRecorder::class) : null;
 
@@ -1713,8 +1716,18 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
      */
     private function registerTestMail(ContainerBuilder $container, array $config, bool $settings): void
     {
-        /** @var array{mailer: array{sender_provider: string|null}, test_email: array{rate_limit: int, rate_interval: string}, sender: array{require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}} $config */
+        /** @var array{mailer: array{sender_provider: string|null, test_composer: string|null}, test_email: array{rate_limit: int, rate_interval: string}, sender: array{require_public_domain: bool}, resend: array{enabled: bool, api_timeout: float}} $config */
         $hostSender = is_string($config['mailer']['sender_provider']) && $config['mailer']['sender_provider'] !== '';
+        $composer   = $config['mailer']['test_composer'];
+        $writer     = null;
+        if (is_string($composer) && $composer !== '') {
+            $container->setDefinition(TestMailWriter::class, new Definition(TestMailWriter::class, [
+                new Reference($composer),
+                new Reference('twig.mime_body_renderer', ContainerInterface::NULL_ON_INVALID_REFERENCE),
+                new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE),
+            ]));
+            $writer = new Reference(TestMailWriter::class);
+        }
         $container->setDefinition(TestMailSender::class, (new Definition(TestMailSender::class, [
             new Reference(RuntimeTransport::class),
             $settings ? new Reference(MailSettings::class) : null,
@@ -1723,6 +1736,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
             new Reference('logger', ContainerInterface::NULL_ON_INVALID_REFERENCE),
             // The test e-mail uses the same sender as real mail (LL-MK-L2): the host port when one is set.
             !$settings || $hostSender ? new Reference(SenderIdentityProviderInterface::class) : null,
+            $writer,
         ]))->setPublic(true));
 
         $container->setDefinition(self::LIMITER_ID, new Definition(RateLimiterFactory::class, [

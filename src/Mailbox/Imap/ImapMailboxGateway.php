@@ -57,6 +57,7 @@ use SensitiveParameter;
 use function array_slice;
 use function assert;
 use function count;
+use function fclose;
 use function fopen;
 use function fread;
 use function fwrite;
@@ -442,7 +443,13 @@ final readonly class ImapMailboxGateway implements MailboxGatewayInterface, Ackn
         }
         $stream = fopen('php://temp/maxmemory:262144', 'w+');
         assert(is_resource($stream));
-        fwrite($stream, $part->content);
+        if (@fwrite($stream, $part->content) !== strlen($part->content)) {
+            // No space for the temporary file: never a cut file.
+            fclose($stream);
+            $this->logger?->warning('IMAP attachment not written to its temporary file.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox, 'operation' => 'get_attachment']);
+
+            throw new MailboxProviderFailure('IMAP attachment could not be written to its temporary file.', MailboxProviderFailure::TRANSIENT, operation: 'get_attachment');
+        }
         rewind($stream);
         $detected = (string) (new finfo(FILEINFO_MIME_TYPE))->buffer((string) fread($stream, self::SNIFF_BYTES));
         rewind($stream);

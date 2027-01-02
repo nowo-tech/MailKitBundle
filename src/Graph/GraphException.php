@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Nowo\MailKitBundle\Graph;
 
 use RuntimeException;
+use SensitiveParameter;
 
 use function in_array;
 use function preg_match;
@@ -30,12 +31,13 @@ final class GraphException extends RuntimeException
     /** 429 / 503: retry later (see {@see $retryAfter}). */
     public const REASON_THROTTLED = 'throttled';
 
-    /** Network failure, timeout or an unreadable answer. */
+    /** Network failure, timeout, an unreadable answer, or an attachment that could not be written to its temporary file. */
     public const REASON_TRANSPORT = 'transport';
 
     /**
      * The send call failed in a way that does not prove the message stayed unsent (timeout, 5xx, throttling) and its
-     * draft state could not be read: not retryable, to avoid a duplicate (audit NK-1).
+     * draft state did not settle it: not retryable, to avoid a duplicate (audit NK-1). With `graph.draft_cleanup.bus` the
+     * delayed clean-up reports the outcome later (2.19.0, `Graph\Event\*`).
      */
     public const REASON_AMBIGUOUS = 'ambiguous';
 
@@ -56,6 +58,13 @@ final class GraphException extends RuntimeException
      * @param int|null $retryAfter seconds from `Retry-After` on 429 / 503
      * @param string|null $entraCode 2.10.0: Entra's numeric error of a refused token request as `AADSTS<n>` (first of
      *                               `error_codes`; never the free-text `error_description`)
+     * @param int $clientRetries retries the HTTP client made by itself during the call, the repeat with a new token
+     *                           after a 401 included: with one, an earlier attempt may have had an effect that the last
+     *                           status does not show. 0 also when the client retries without reporting it (`retry_count`)
+     * @param string|null $graphId 2.19.0: immutable id of the draft of a failed {@see Send\GraphMailSender::send()}, whenever
+     *                             Graph had returned one (also when that draft is deleted by now). Null when it had not (the
+     *                             message or the mailbox was refused before, or creating the draft failed) and for every
+     *                             other Graph call. The clean-up events carry the same id. Never part of the message
      */
     public function __construct(
         string $message,
@@ -65,8 +74,8 @@ final class GraphException extends RuntimeException
         public readonly ?string $requestId = null,
         public readonly ?int $retryAfter = null,
         public readonly ?string $entraCode = null,
-        /** @internal retries the HTTP client made by itself during the call: an earlier attempt may have been accepted */
         public readonly int $clientRetries = 0,
+        public readonly ?string $graphId = null,
     ) {
         parent::__construct($message);
     }
@@ -96,6 +105,17 @@ final class GraphException extends RuntimeException
     }
 
     /**
+     * An attachment could not be written in full to its temporary file (no space, for example): retryable, whatever
+     * `$status` Graph answered. Null when Graph was not called (an attachment to send).
+     *
+     * @internal
+     */
+    public static function storage(string $operation, ?int $status = null, int $clientRetries = 0): self
+    {
+        return new self(sprintf('Microsoft Graph %s failed: the content could not be written to its temporary file.', $operation), self::REASON_TRANSPORT, $status, clientRetries: $clientRetries);
+    }
+
+    /**
      * A link returned by Graph points outside the allowed hosts.
      */
     public static function untrustedUrl(string $operation): self
@@ -104,7 +124,8 @@ final class GraphException extends RuntimeException
     }
 
     /**
-     * Error status of a call (2.10.0: `$entraCode`, the `AADSTS<n>` code of a refused token request).
+     * Error status of a call (2.10.0: `$entraCode`, the `AADSTS<n>` code of a refused token request) and
+     * `$clientRetries`, the retries of the HTTP client itself.
      */
     public static function status(string $operation, int $status, ?string $graphCode, ?string $requestId, ?int $retryAfter = null, ?string $entraCode = null, int $clientRetries = 0): self
     {
@@ -125,27 +146,40 @@ final class GraphException extends RuntimeException
     }
 
     /**
+     * The outcome of a send is unknown (see {@see REASON_AMBIGUOUS}); keeps the status, code, request id and draft id.
+     */
+    public static function ambiguous(self $cause): self
+    {
+        return new self(
+            'Microsoft Graph send outcome is unknown (' . $cause->getMessage() . '); not retried to avoid a duplicate.',
+            self::REASON_AMBIGUOUS,
+            $cause->status,
+            $cause->graphCode,
+            $cause->requestId,
+            clientRetries: $cause->clientRetries,
+            graphId: $cause->graphId,
+        );
+    }
+
+    /**
+     * The same failure with the id of the draft it left or deleted (2.19.0). A copy, because the properties are read-only;
+     * the original has nothing more to say, so it is not kept as `previous`.
+     *
+     * @internal
+     */
+    public function withGraphId(#[SensitiveParameter] string $graphId): self
+    {
+        return new self($this->getMessage(), $this->reason, $this->status, $this->graphCode, $this->requestId, $this->retryAfter, $this->entraCode, $this->clientRetries, $graphId);
+    }
+
+    /**
      * The same failure with retries of earlier attempts of the same call added.
      *
      * @internal
      */
     public function withEarlierRetries(int $retries): self
     {
-        return $retries === 0 ? $this : new self($this->getMessage(), $this->reason, $this->status, $this->graphCode, $this->requestId, $this->retryAfter, $this->entraCode, $this->clientRetries + $retries);
-    }
-
-    /**
-     * The outcome of a send is unknown (see {@see REASON_AMBIGUOUS}); keeps the status, code and request id.
-     */
-    public static function ambiguous(self $cause): self
-    {
-        return new self(
-            'Microsoft Graph send outcome is unknown (' . $cause->getMessage() . ' and the draft state could not be read); not retried to avoid a duplicate.',
-            self::REASON_AMBIGUOUS,
-            $cause->status,
-            $cause->graphCode,
-            $cause->requestId,
-        );
+        return $retries === 0 ? $this : new self($this->getMessage(), $this->reason, $this->status, $this->graphCode, $this->requestId, $this->retryAfter, $this->entraCode, $this->clientRetries + $retries, $this->graphId);
     }
 
     /**

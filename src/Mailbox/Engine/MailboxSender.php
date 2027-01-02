@@ -54,6 +54,7 @@ use function hash;
 use function hash_equals;
 use function htmlspecialchars;
 use function intdiv;
+use function is_array;
 use function mb_check_encoding;
 use function mb_strlen;
 use function nl2br;
@@ -259,6 +260,10 @@ final readonly class MailboxSender implements MailboxSenderInterface
      * counted on `$run`; the others go on. While a full batch has such mailboxes, the next rows are read without them, up
      * to {@see MAX_ORPHAN_DRAFT_BATCHES} batches; no row is tried twice in a run.
      *
+     * 2.19.0: in a dry run (`$run->dryRun`) the same rows are read, but nothing is deleted, forgotten, paused or
+     * disconnected; the drafts that would be deleted, and the send rows that would then go, are counted on `$run`. With
+     * `$run->only` only that mailbox is read.
+     *
      * @param MailboxPurgeRun|null $run the run's hold hook and counters (null: keeps nothing)
      */
     public function purgeOrphanDrafts(int $before, ?MailboxPurgeRun $run = null): int
@@ -268,11 +273,12 @@ final readonly class MailboxSender implements MailboxSenderInterface
         $run ??= new MailboxPurgeRun();
         $unread  = [];
         $seen    = [];
+        $absent  = [];
         $batches = 0;
         do {
             $known = count($unread);
             do {
-                $rows = $this->store->orphanDrafts($before, self::ORPHAN_DRAFT_BATCH, array_keys($held + $unread));
+                $rows = $this->store->orphanDrafts($before, self::ORPHAN_DRAFT_BATCH, array_keys($held + $unread), $run->only);
                 $ids  = [];
                 foreach ($rows as $row) {
                     $ids[$row['mailbox_id']] = $row['mailbox_id'];
@@ -282,14 +288,14 @@ final readonly class MailboxSender implements MailboxSenderInterface
             } while ($newlyHeld !== [] && count($rows) === self::ORPHAN_DRAFT_BATCH);
             foreach ($rows as $row) {
                 $key = $row['mailbox_id'] . "\n" . $row['idempotency_key'];
-                if (isset($held[$row['mailbox_id']]) || isset($unread[$row['mailbox_id']]) || isset($seen[$key])) {
+                if (isset($held[$row['mailbox_id']]) || isset($unread[$row['mailbox_id']]) || isset($absent[$row['mailbox_id']]) || isset($seen[$key])) {
                     continue;
                 }
                 $seen[$key] = true;
                 $mailbox    = new MailboxId($row['mailbox_id']);
 
                 try {
-                    $context = $this->engine->active($mailbox);
+                    $context = $run->dryRun ? $this->engine->peek($mailbox) : $this->engine->active($mailbox);
                 } catch (Throwable $failure) {
                     $unread[$row['mailbox_id']] = true;
                     $run->fail();
@@ -297,7 +303,12 @@ final readonly class MailboxSender implements MailboxSenderInterface
 
                     continue;
                 }
-                if ($context === null) {
+                if (!is_array($context)) {
+                    $absent[$row['mailbox_id']] = true;
+                    if ($context === MailboxAbsence::GoneFromDirectory) {
+                        $run->goneFromDirectory($mailbox->value);
+                    }
+
                     continue;
                 }
                 [, $gateway, $session] = $context;
@@ -306,6 +317,13 @@ final readonly class MailboxSender implements MailboxSenderInterface
                 try {
                     $state = $gateway->draftState($session, $draft);
                     if ($state === DraftState::Unreadable) {
+                        $run->unreadable();
+
+                        continue;
+                    }
+                    if ($run->dryRun) {
+                        $deleted += $this->countDraft($run, $mailbox, $state);
+
                         continue;
                     }
                     $held += $run->held([$row['mailbox_id']], $this->store->connection());
@@ -319,15 +337,29 @@ final readonly class MailboxSender implements MailboxSenderInterface
                     // Deleted, gone or sent by hand: nothing left to retry, so the row may be purged.
                     $this->store->forgetDraft($mailbox, $row['idempotency_key'], $row['token'], $row['status']);
                 } catch (Throwable $failure) {
+                    $run->unreadable();
                     $this->logger?->notice('Mailbox orphan draft not deleted; retried by the next purge until its row is purged.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
                 }
             }
         } while (count($unread) > $known && count($rows) === self::ORPHAN_DRAFT_BATCH && ++$batches < self::MAX_ORPHAN_DRAFT_BATCHES);
-        if ($held !== []) {
+        if ($held !== [] && !$run->dryRun) {
             $run->keep(MailboxPurgeRun::DRAFTS, $this->store->countOrphanDrafts($before, array_keys($held)));
         }
 
         return $deleted;
+    }
+
+    /**
+     * Counts what a real run would do with a draft it could read (2.19.0): the draft itself only while it is one, and its
+     * row in every case, because nothing is left to retry.
+     */
+    private function countDraft(MailboxPurgeRun $run, MailboxId $mailbox, DraftState $state): int
+    {
+        $drafts = $state === DraftState::Draft ? 1 : 0;
+        $run->count($mailbox->value, MailboxPurgeRun::DRAFTS, $drafts);
+        $run->count($mailbox->value, MailboxPurgeRun::SENDS, 1);
+
+        return $drafts;
     }
 
     /**

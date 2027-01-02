@@ -34,6 +34,7 @@
 - [Using it from a DDD / hexagonal application](#using-it-from-a-ddd--hexagonal-application)
 - [Microsoft Graph (shared mailbox)](#microsoft-graph-shared-mailbox)
   - [How a Graph send works](#how-a-graph-send-works)
+  - [Outcome of an unclear Graph send](#outcome-of-an-unclear-graph-send)
   - [Standard Symfony host: the mailer transport](#standard-symfony-host-the-mailer-transport)
   - [Getting the Graph id back: GraphMailSender](#getting-the-graph-id-back-graphmailsender)
   - [Threading and plus addressing](#threading-and-plus-addressing)
@@ -236,9 +237,43 @@ Both headers (and the internal log id) are removed before the message leaves the
 
 - **Admin UI:** "Send a test e-mail" next to Save on the mailer section. POST with a FormKit CSRF-only form; the user must pass the MailKit access checker **and** the Instance Settings access of the section (Instance Settings `AccessGuard`); `test_email.rate_limit` per `test_email.rate_interval` per user (client address for anonymous demo access). The flash shows the transport's own error (credentials scrubbed).
 - **CLI:** `php bin/console nowo:mail-kit:send-test [to] [--resend]` (exit code 1 on failure).
-- **PHP:** `Nowo\MailKitBundle\TestMail\TestMailSender::sendMailer(?string $to, ?object $user)` → `TestMailResult` (`outcome`, `recipient`, `error`).
+- **PHP:** `Nowo\MailKitBundle\TestMail\TestMailSender::sendMailer(?string $to, ?object $user, ?string $locale = null)` → `TestMailResult` (`outcome`, `recipient`, `error`).
 
 Recipient: the argument, else `mailer.test_recipient`, else the user's `getEmail()` (or an identifier that is an address). The message is sent synchronously through the current configuration, tagged `mail_kit_test`.
+
+**Your own text (2.19.0).** Set `mailer.test_composer` to a service that implements
+`Nowo\MailKitBundle\TestMail\TestMailComposerInterface` and the test looks like your other e-mails:
+
+```php
+use Nowo\MailKitBundle\TestMail\TestMailComposerInterface;
+use Symfony\Bridge\Twig\Mime\TemplatedEmail;
+use Symfony\Component\Mime\Address;
+use Symfony\Component\Mime\Email;
+
+final readonly class TestMailComposer implements TestMailComposerInterface
+{
+    public function compose(string $channel, string $transportLabel, Address $from, Address $to, ?string $locale): Email
+    {
+        return (new TemplatedEmail())
+            ->subject('Test e-mail')
+            ->locale($locale ?? 'en')
+            ->htmlTemplate('email/mail_test.html.twig')
+            ->context(['transport' => $transportLabel, 'resend' => $channel === self::CHANNEL_RESEND]);
+    }
+}
+```
+
+- MailKit takes only the subject, the text and HTML bodies, and the inline images and attachments. It sets the sender, the
+  recipient, the tag and the transport; every other header of your e-mail (`Cc`, `Bcc`, `Reply-To`, `X-Transport`…) is ignored.
+- `$channel` is `mailer` or `resend`. `$transportLabel` is `scheme://host[:port]` or `default`, never a credential.
+  `$locale` is the locale of the page, and null from the command.
+- If your service throws, or gives no usable content (no subject or no body, a subject of several lines or over 998
+  characters, a body over 256 KiB, attachments over 5 MiB together as encoded in the message, an attachment that cannot be
+  read), MailKit sends its own text and logs the warning
+  `Test e-mail composer failed; the default text was sent.` with the reason and the class of the error. A storage lock
+  conflict is passed on instead. So a test e-mail with the text of MailKit means: the transport works, check your log.
+- An attachment given as a stream must be rewindable, because the message is read more than once. With a pipe or a socket the
+  text of MailKit goes out and the warning has the reason `not_rewindable`.
 
 ## Resend
 
@@ -832,14 +867,22 @@ in [CONFIGURATION.md](CONFIGURATION.md#graph). Nothing changes while `graph.enab
    upload session in 3.75 MiB chunks read from the stream).
 4. The draft is sent (`POST …/send`) and saved in Sent Items with the same immutable id. A failure in step 3, or a
    definite refusal of the send (another 4xx), deletes the draft. An ambiguous send failure (network error, timeout, 408,
-   425, 429 or 5xx) reads `isDraft` first:
+   425, 429 or 5xx, an unexpected 2xx or 3xx, and **any** failure after the HTTP client repeated the request by
+   itself) reads `isDraft` first:
    - sent → success;
-   - unknown → the draft is kept and the send fails with the non-retryable reason `ambiguous`;
-   - still a draft, **with** `graph.draft_cleanup.bus` (1.9) → a delayed `DeleteGraphDraft` (default 5 s) is
-     dispatched, which deletes the message later only if it is still a draft, and the send fails with `ambiguous`
-     (not retried: Exchange may still send it); the worker never waits. Route `DeleteGraphDraft` to a transport that
-     supports delays (Doctrine, Redis, AMQP; a `sync://` transport ignores the delay);
-   - still a draft, **without** a bus (or when the dispatch fails) → `isDraft` is read once more at once: still a
+   - refused with **429** and still a draft, **with** `graph.draft_cleanup.bus` (2.19.0) → the draft is deleted at once and
+     the original (retryable) error is rethrown, with `retryAfter`. Only when the HTTP client did not repeat the request
+     itself and Graph confirms the delete; otherwise the next case applies. MailKit takes a 429 as "not accepted": that is
+     what the status means, and the read and the confirmed delete guard it;
+   - still a draft, or unknown (2.19.0), **with** the bus (1.9) → a delayed `DeleteGraphDraft` (default 5 s, or the
+     `Retry-After` of Graph up to 10 minutes) is dispatched, which deletes the message later only if it is still a draft,
+     and the send fails with `ambiguous` (not retried: Exchange may still send it); the worker never waits. The outcome
+     comes later as [an event](#outcome-of-an-unclear-graph-send). Route `DeleteGraphDraft` to a transport that supports
+     delays (Doctrine, Redis, AMQP; a `sync://` transport ignores the delay). When the dispatch itself fails, the send is
+     `ambiguous` too (2.19.0), because the transport may have stored the message all the same: a warning is logged, and if no
+     event arrives a person has to look at the mailbox;
+   - unknown, **without** a bus → the draft is kept and the send fails with the non-retryable reason `ambiguous`;
+   - still a draft, **without** a bus → `isDraft` is read once more at once: still a
      draft → deleted and the original (retryable) error rethrown; a send Exchange completes after that read is still
      deleted with its draft (residual race).
 
@@ -847,6 +890,92 @@ in [CONFIGURATION.md](CONFIGURATION.md#graph). Nothing changes while `graph.enab
    not sent twice.
 
 The From address is always the mailbox (Graph sends as that mailbox); only its display name is yours.
+
+### Outcome of an unclear Graph send
+
+Since 2.19.0, with `graph.draft_cleanup.bus`, a send that failed with `ambiguous` is settled by the clean-up, which
+dispatches one of three events (`Nowo\MailKitBundle\Graph\Event\`):
+
+| Event | What Graph said | What you do |
+| --- | --- | --- |
+| `GraphUnsentDraftDeletedEvent` | Still a draft, now deleted by MailKit (in rare cases inferred, see below) | Send the e-mail again |
+| `GraphDraftFoundSentEvent` | Not a draft any more (`isDraft: false`), and not in Deleted Items | Mark it as sent; `conversationId` when the same answer carries it |
+| `GraphDraftCleanupUnresolvedEvent` | Not certain: see `reason` | Let a person decide; never send it again automatically |
+
+`GraphDraftCleanupUnresolvedEvent::$reason` has a stable value that you can show with your own text. It says what MailKit saw,
+not who did it:
+
+| `reason` | Seen | Possible causes |
+| --- | --- | --- |
+| `not_found` | Graph does not find the message | A person deleted it, or an earlier run of the clean-up did and could not report it (the worker died). Rarely, Exchange was still sending it |
+| `draft_in_deleted_items` | Still a draft, already in Deleted Items | A person threw it away, or an earlier run of the clean-up that could not report it. Not sent; it stays there |
+| `sent_unconfirmed` | Not a draft, but in Deleted Items, or its folder could not be checked (a lasting refusal) | Probably sent, and the sent copy deleted afterwards. After a `GraphUnsentDraftDeletedEvent`: an e-mail you sent again may be a duplicate |
+
+Each event has `profile`, `graphId`, `messageId` (the one you gave in `GraphOutgoingMail`, without `<` and `>`; null when you
+gave none) and `occurredAt`. No subject, address or body.
+
+```php
+use Nowo\MailKitBundle\Graph\Event\GraphUnsentDraftDeletedEvent;
+use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
+
+try {
+    $sender->send($mail);
+} catch (GraphException $e) {
+    // Every GraphException after the draft exists carries its id: store it with your attempt.
+    $attempt->failed($e->reason, $e->graphId);
+    // isRetryable(): send again after retryAfter; no event follows. `ambiguous`: wait for the event with this graphId.
+}
+
+#[AsEventListener]
+public function onUnsent(GraphUnsentDraftDeletedEvent $event): void
+{
+    $this->attempts->sendAgainOnce($event->graphId); // idempotent
+}
+```
+
+- **One draft gives at most one permission to send again**: a retryable error, or `ambiguous` and then
+  `GraphUnsentDraftDeletedEvent`. Never both.
+- **`graphId` identifies the attempt**, not the e-mail. Each attempt creates a new draft, also with the same Message-ID.
+  `GraphException::$graphId` is the same value. It is set on every `GraphException` of the send once Graph has returned the
+  draft, also when MailKit has deleted it already (a definite refusal or a 429: no event follows). It is null when there is
+  no draft (the message or the profile was refused before, or creating the draft failed) and on the exceptions of other
+  Graph calls. An error that is not a `GraphException`, such as that of an attachment stream closed too early, has no id:
+  the draft is deleted and nothing was sent. The id is not in the exception message or in the logs of MailKit. The `microsoft+graph://` transport keeps the `GraphException` as the previous
+  exception; the runtime transport of MailKit drops it, so call `GraphMailSender` directly when you need the id.
+- **Events can repeat** (at least once): when Messenger delivers the clean-up again, for example. Act once per `graphId`.
+- **When two events of one `graphId` disagree**, `GraphDraftFoundSentEvent` is the last word, whatever the order. After a
+  `GraphUnsentDraftDeletedEvent` it means that Exchange completed the send at the moment the draft was deleted, so an e-mail
+  you sent again is a duplicate. `GraphDraftCleanupUnresolvedEvent` after another event says nothing new, with one
+  exception: `sent_unconfirmed` after a `GraphUnsentDraftDeletedEvent` can be the only sign of that same duplicate, so let a
+  person look.
+- **"Deleted" is inferred in one case**: the answer of the delete was lost and the next try finds the draft in Deleted Items.
+  A person may have moved it there in that moment. It is still a draft, so it was not sent.
+- **The HTTP client must not repeat requests by itself** ([SECURITY](SECURITY.md#http-clients-that-retry-250-audits-zbu--zbu-v)).
+  MailKit sees the repeats of Symfony's `RetryableHttpClient` (`GraphException::$clientRetries`) and then takes no answer as a
+  refusal. It cannot see those of another decorator or of a proxy: a 429 or another 4xx after such a repeat looks like a
+  refusal, and the e-mail could be sent twice.
+- **What the folder check does not see.** The clean-up compares the folder of the message with Deleted Items (one more call
+  for each run, before the message is read). It does not recognise a
+  subfolder of Deleted Items, or Recoverable Items (deleted with Shift+Delete, or from Deleted Items) if Graph still shows
+  the message there: a draft there is deleted by MailKit and reported as unsent, and a message that is not a draft is
+  reported as sent. Nor does it see a person who deletes the draft between that check and the delete of MailKit. When the
+  folder of a draft cannot be read, nothing is deleted and the clean-up message fails, so Messenger retries it. For a
+  message that is not a draft this happens only after a 429, a 5xx or no answer.
+- "Sent" means submitted, not delivered. A person may also have sent the draft by hand from the mailbox.
+- When Graph does not answer, the delete fails or your listener throws, the clean-up message fails: give its transport
+  retries and a failure transport. Until it is handled there is no event, so watch the failure transport.
+- **After your listener fails**, the retry reports the same outcome again: the clean-up message remembers that MailKit deleted
+  the draft (`DeleteGraphDraft::$draftDeleted`), or tried to and got no answer (`$deleteTried`: a draft found in Deleted
+  Items afterwards was then deleted by MailKit, most probably). That memory is lost when the worker dies before the retry is stored, and
+  with Symfony's JSON serializer, which sends the received body again. The next run then reports
+  `GraphDraftCleanupUnresolvedEvent` (a person decides) instead of `GraphUnsentDraftDeletedEvent`. The same happens when the
+  answer of a delete was lost and Graph no longer finds the message. So do little in the listener: store the outcome or dispatch a message, and send the
+  e-mail from there.
+- Run the clean-up asynchronously. On a synchronous transport the event arrives before `send()` throws.
+- Do not send inside a database transaction that the failure rolls back when the clean-up goes to a Doctrine transport on
+  the same connection: its message would be rolled back too, and no event would follow.
+- Do not put this mailer transport inside `failover()` or `roundrobin()`: they send through the next transport after any
+  failure, `ambiguous` included.
 
 ### Standard Symfony host: the mailer transport
 
@@ -956,6 +1085,7 @@ Everything fails with `Nowo\MailKitBundle\Graph\GraphException` (the transport r
 `transport`, `invalid_message`, `untrusted_url`, `ambiguous`), `status`, `graphCode`, `requestId`, `retryAfter`, and
 `isRetryable()`. Messages contain only those — never a response body, a URL, a token, the secret or message content
 — and no `previous` exception. Throttling (429 / 503) is not retried in the request: retry later (Messenger).
+2.19.0: once the draft of a send exists, `graphId` is its Graph id ([outcome of an unclear send](#outcome-of-an-unclear-graph-send)).
 2.10.0: a refused token request also carries `entraCode`, Entra's numeric error as `AADSTS<n>` (e.g. `AADSTS7000215`
 for a wrong secret), taken from `error_codes`, never from the free-text description.
 
@@ -1574,6 +1704,9 @@ try {
   (Q-MB-7). Attachments are streamed: up to 2.9 MB in one request, larger ones in 3.75 MiB chunks of an upload
   session. The HTML is sanitised (no script, style or event handler; remote images dropped unless
   `html.remote_images: allowed`); reference inline images with `cid:` and an inline `OutgoingAttachment`.
+- **Build the attachments inside the same `try` as `send()`.** `OutgoingAttachment::fromString()` throws a transient
+  `MailboxProviderFailure` before `send()` when its temporary file cannot take all the bytes (a full disk). Nothing was sent
+  and the key is not taken: retry later.
 - **At most once per key** (Q-MB-20). The key is scoped to the mailbox. A second call with the same key and the same
   message answers the stored ids with `replayed: true`; with another message `MailboxSendKeyConflict`. A transient or
   grant failure **before** the submit releases the key (retry with it at once); a submit whose outcome is ambiguous
@@ -1591,7 +1724,8 @@ try {
 - **Leftover drafts**: an attempt abandoned after its draft was created (a crash, a failed delete) can leave that
   draft in the mailbox's Drafts folder; it is never submitted. `nowo:mail-kit:mailbox:purge --drafts` deletes the
   drafts that settled `released` / `failed` rows still name, each only after Graph reads it as a draft; a row whose
-  draft could not be dealt with (paused mailbox, unreadable state, failed delete) is kept for the next run.
+  draft could not be dealt with (paused mailbox, unreadable state, failed delete) is kept for the next run. Look first
+  with `--dry-run` (see [the purge options](#purge-options)).
 - **Account check before every send**: a token of another account pauses the mailbox `AccountMismatch` and nothing
   is sent.
 - **The sent copy** is delivered only for a key MailKit recorded as `sent` with that id. It reaches your sink as `SyncedMessage` with `origin: SentCopy` and folder `sentitems`, a few seconds
@@ -1732,6 +1866,25 @@ Make the webhook path public and stateless in the firewall and keep it out of yo
 log one warning for it (id and error class only), go on, and exit 1 with the number of mailboxes that failed.
 `nowo:mail-kit:mailbox:status <id>` prints the status without personal data. Without
 `graph.webhook.notification_url` MailKit creates no subscriptions and the sweep is the only reader.
+
+#### Purge options
+
+- `--drafts`: first deletes the leftover drafts at the provider.
+- `--dry-run` (2.19.0): deletes nothing, here or at the provider, and prints what a run would delete and keep per mailbox.
+  It uses the conditions of the real run and asks your legal hold too. With `--drafts` it reads each leftover draft (one
+  provider call per draft) and counts those that are still drafts; without it no provider is called. It writes no row, so a
+  mailbox your directory no longer knows is reported, not disconnected. The numbers are those of that moment.
+- `--mailbox=<id>` (2.19.0): only that mailbox, with or without the other options. A malformed or empty id, or one MailKit has
+  no rows for, exits **2** and cleans nothing. Ids are compared exactly.
+
+```console
+$ php bin/console nowo:mail-kit:mailbox:purge --drafts --dry-run
+Dry run: nothing is deleted.
+Mailbox mbx-1: 12 send row(s), 2 leftover draft(s), 1 writer row(s), 4 tracked link row(s).
+Mailbox mbx-2, kept: 3 send row(s), 1 row(s) with a draft, 0 writer row(s), 0 tracked link row(s).
+Total: 12 send row(s), 2 leftover draft(s), 1 writer row(s), 4 tracked link row(s).
+4 row(s) kept.
+```
 
 **Legal hold (2.17.0).** Alias `Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface` to a service of yours
 and the purge keeps the send rows, writers, tracked links and leftover drafts of the mailboxes it returns. It is asked

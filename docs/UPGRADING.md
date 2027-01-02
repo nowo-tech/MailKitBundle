@@ -106,6 +106,36 @@
 
 ## Unreleased
 
+**Graph sends, mailbox purge and test e-mail.** No breaking change and no schema change; one new option
+(`mailer.test_composer`, off by default).
+
+- **If you set `graph.draft_cleanup.bus`:**
+  - Give the transport of `DeleteGraphDraft` retries and a failure transport. A clean-up that cannot read or delete the
+    draft now fails its message instead of ending quietly.
+  - Restart the workers together with the deployment. Messages queued by the previous version are still handled; their
+    events have a null `messageId`.
+  - A 429 whose draft MailKit could delete is now `throttled` (retryable) and no longer `ambiguous`. If your code sends an
+    e-mail again after a retryable error, check that it waits for `retryAfter`.
+  - A send whose clean-up could not be dispatched is now `ambiguous` instead of retryable. If the message transport is down,
+    no event follows: watch the warning `Microsoft Graph draft clean-up may not be scheduled`.
+  - Keep the listeners small (store the outcome, or dispatch a message). After a listener fails, the retry reports the same
+    outcome again, but in rare cases only `GraphDraftCleanupUnresolvedEvent`
+    ([USAGE](USAGE.md#outcome-of-an-unclear-graph-send)).
+  - Listen to the three events of `Graph\Event` if a person had to check every `ambiguous` send until now
+    ([USAGE](USAGE.md#outcome-of-an-unclear-graph-send)). Without a listener nothing else changes.
+  - The clean-up reads the id of the Deleted Items folder (`GET …/mailFolders/deleteditems`). The `Mail.ReadWrite` permission
+    that the send needs already allows it.
+- **`GraphException` has a new property**, `graphId`, as the last constructor argument, with a default; `clientRetries` is no
+  longer internal. Store `graphId` with your attempt when a send fails: the event that may follow has the same one. It is null when
+  the draft was never created; an error that is not a `GraphException` has none. When MailKit has already deleted the draft
+  (a definite refusal or a retryable 429) the id is still there, and no event follows.
+- If you compare the message of an `ambiguous` `GraphException`, compare `reason` instead: the text changed.
+- `nowo:mail-kit:mailbox:purge` without the new options behaves as before.
+
+**Attachments given as a string.** `OutgoingAttachment::fromString()` can now throw a transient `MailboxProviderFailure`, and
+`GraphAttachment::fromString()` a retryable `GraphException`, before `send()`: the temporary file could not take all the bytes
+(a full disk). Build the attachments inside the same `try` as `send()`, and treat it as any failure that can be retried.
+
 ## To 2.18.1
 
 From **2.18.0**:

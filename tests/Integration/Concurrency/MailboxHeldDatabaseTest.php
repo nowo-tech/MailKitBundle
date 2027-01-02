@@ -10,6 +10,7 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Schema\Schema;
+use Doctrine\DBAL\Schema\SchemaConfig;
 use Doctrine\DBAL\Tools\DsnParser;
 use Doctrine\Persistence\ManagerRegistry;
 use Nowo\MailKitBundle\Mailbox\Engine\SendState;
@@ -25,6 +26,7 @@ use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Throwable;
 
+use function array_intersect_key;
 use function array_key_last;
 use function array_map;
 use function getenv;
@@ -94,10 +96,18 @@ final class MailboxHeldDatabaseTest extends TestCase
         }
         self::assertSame([], $this->storeA->missingTablesSql());
 
-        $schema = new Schema();
-        $this->storeA->defineSchema($schema, $this->a);
         $manager = $this->a->createSchemaManager();
-        $diff    = $manager->createComparator()->compareTables($manager->introspectTable($this->storeA->heldTable()), $schema->getTable($this->storeA->heldTable()));
+        $actual  = $manager->introspectTable($this->storeA->heldTable());
+        // doctrine/dbal 3 on MySQL / MariaDB: its comparator drops a column charset equal to the charset of the column's
+        // own table, and a Schema without default table options gives the table none, so `CHARACTER SET utf8mb4` of the
+        // binary columns counted as a change that is none (the ALTER repeats the same charset and collation). The
+        // database's charset and collation as default table options, as a host's schema has them, remove that artefact;
+        // doctrine/dbal 4 compares with them already. PostgreSQL has no such option.
+        $config = new SchemaConfig();
+        $config->setDefaultTableOptions(array_intersect_key($actual->getOptions(), ['charset' => true, 'collation' => true]));
+        $schema = new Schema([], [], $config);
+        $this->storeA->defineSchema($schema, $this->a);
+        $diff = $manager->createComparator()->compareTables($actual, $schema->getTable($this->storeA->heldTable()));
         self::assertTrue($diff->isEmpty(), 'the documented table needs no change');
         self::assertTrue($this->storeA->hold($this->id, 'inbox', 'm1', MessageOrigin::Sync));
     }

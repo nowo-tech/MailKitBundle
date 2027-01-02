@@ -273,7 +273,8 @@ final readonly class TestMailComposer implements TestMailComposerInterface
   `Test e-mail composer failed; the default text was sent.` with the reason and the class of the error. A storage lock
   conflict is passed on instead. So a test e-mail with the text of MailKit means: the transport works, check your log.
 - An attachment given as a stream must be rewindable, because the message is read more than once. With a pipe or a socket the
-  text of MailKit goes out and the warning has the reason `not_rewindable`.
+  text of MailKit goes out and the warning has the reason `not_rewindable`. A symfony/mime that copies such a stream on its
+  first read (8.1) keeps the content, and your e-mail goes out.
 
 ## Resend
 

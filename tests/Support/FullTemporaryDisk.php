@@ -35,12 +35,12 @@ final class FullTemporaryDisk
     public const FILES = 'php://temp/maxmemory:';
 
     /** Attachment files opened and not closed yet. */
-    public static int $open = 0;
+    public static int $open = 0; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
 
     /** Attachment files opened since the last {@see during()} began. */
-    public static int $opened = 0;
+    public static int $opened = 0; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
 
-    private static int $room = 0;
+    private static int $room = 0; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
 
     /** @var resource|null */
     public $context;
@@ -61,9 +61,9 @@ final class FullTemporaryDisk
      */
     public static function during(int $room, Closure $call): mixed
     {
-        self::$room   = $room;
-        self::$open   = 0;
-        self::$opened = 0;
+        self::$room   = $room; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
+        self::$open   = 0; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
+        self::$opened = 0; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
         self::take();
 
         try {
@@ -94,8 +94,8 @@ final class FullTemporaryDisk
         $this->inner   = $inner;
         $this->limited = str_starts_with($path, self::FILES);
         if ($this->limited) {
-            ++self::$open;
-            ++self::$opened;
+            ++self::$open; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
+            ++self::$opened; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
         }
 
         return true;
@@ -105,7 +105,7 @@ final class FullTemporaryDisk
     {
         if ($this->limited) {
             $data = substr($data, 0, min(self::$room, strlen($data)));
-            self::$room -= strlen($data);
+            self::$room -= strlen($data); // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
         }
 
         return $data === '' || !is_resource($this->inner) ? 0 : (int) fwrite($this->inner, $data);
@@ -150,7 +150,7 @@ final class FullTemporaryDisk
             fclose($this->inner);
         }
         if ($this->limited) {
-            --self::$open;
+            --self::$open; // @phpstan-ignore frankenphp.worker.noMutableStaticProperty (test stream wrapper: PHP creates its instances)
         }
     }
 }

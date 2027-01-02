@@ -357,7 +357,7 @@ final class GraphMailSenderTest extends TestCase
         self::assertCount(0, $this->mock->matching('/messages/draft-', 'DELETE'));
         self::assertTrue($this->logger->has('clean-up may not be scheduled'));
         $this->mock->draftStates = [];
-        $this->mock->override = null;
+        $this->mock->override    = null;
 
         // The delayed message deletes only a draft, and refuses a malformed id for good (2.19.0).
         $handler                = new DeleteGraphDraftHandler($this->sender());

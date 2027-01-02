@@ -1132,9 +1132,9 @@ final class MailboxSenderTest extends TestCase
             }
         }
         $this->graph->override      = static fn (string $method, string $path): ?MockResponse => str_contains($path, 'ERR-1') ? MailboxGraphFake::json([], 500) : null;
-        $this->ports->beforeMailbox = static fn (MailboxId $id) => $id->value === 'mbx-bad' ? throw new RuntimeException('ana@example.com') : null;
+        $this->ports->beforeMailbox = static fn (MailboxId $id): null => $id->value === 'mbx-bad' ? throw new RuntimeException('ana@example.com') : null;
         $this->clock->modify('+8 days');
-        $rows   = fn (): array => [
+        $rows = fn (): array => [
             $this->mailboxConnection->fetchAllAssociative('SELECT * FROM mail_kit_mailbox ORDER BY mailbox_id'),
             $this->mailboxConnection->fetchAllAssociative('SELECT * FROM mail_kit_mailbox_send ORDER BY idempotency_key'),
         ];

@@ -537,7 +537,7 @@ final class GraphMailSender
         $read         = $this->readDraft($mailbox, $messagePath);
         if ($read['state'] === GraphDraftState::Sent) {
             if (!$this->sentIsConfirmed($deletedItems, $read['folderId'])) {
-                return $this->unresolved($message, $messageId, GraphDraftCleanupUnresolvedEvent::REASON_SENT_UNCONFIRMED);
+                return $this->unresolved($message, $graphId, $messageId, GraphDraftCleanupUnresolvedEvent::REASON_SENT_UNCONFIRMED);
             }
             $this->logger?->info('Microsoft Graph draft clean-up: the message was sent; nothing deleted.', ['bundle' => 'NowoMailKitBundle', 'profile' => $profile]);
             $this->dispatcher?->dispatch(new GraphDraftFoundSentEvent($profile, $graphId, $messageId, $this->now(), $read['conversationId']));
@@ -547,7 +547,7 @@ final class GraphMailSender
         if (!$message->draftDeleted && $read['state'] === GraphDraftState::Draft) {
             if ($this->isInDeletedItems($deletedItems, $read['folderId'])) {
                 if (!$message->deleteTried) {
-                    return $this->unresolved($message, $messageId, GraphDraftCleanupUnresolvedEvent::REASON_DRAFT_IN_DELETED_ITEMS);
+                    return $this->unresolved($message, $graphId, $messageId, GraphDraftCleanupUnresolvedEvent::REASON_DRAFT_IN_DELETED_ITEMS);
                 }
                 // The delete of an earlier try had no usable answer, and here is the draft: that delete worked.
                 $message->draftDeleted = true;
@@ -556,7 +556,7 @@ final class GraphMailSender
             }
         }
         if (!$message->draftDeleted) {
-            return $this->unresolved($message, $messageId, GraphDraftCleanupUnresolvedEvent::REASON_NOT_FOUND);
+            return $this->unresolved($message, $graphId, $messageId, GraphDraftCleanupUnresolvedEvent::REASON_NOT_FOUND);
         }
         $this->logger?->notice('Microsoft Graph draft of an unsent message deleted.', ['bundle' => 'NowoMailKitBundle', 'profile' => $profile]);
         $this->dispatcher?->dispatch(new GraphUnsentDraftDeletedEvent($profile, $graphId, $messageId, $this->now()));
@@ -567,14 +567,15 @@ final class GraphMailSender
     /**
      * Ends a clean-up that can say neither "sent" nor "deleted by MailKit"; this run deleted nothing.
      *
+     * @param non-empty-string $graphId the id of the message, checked by {@see cleanUp()}
      * @param GraphDraftCleanupUnresolvedEvent::REASON_* $reason
      *
      * @return false
      */
-    private function unresolved(DeleteGraphDraft $message, ?string $messageId, string $reason): bool
+    private function unresolved(DeleteGraphDraft $message, string $graphId, ?string $messageId, string $reason): bool
     {
         $this->logger?->warning('Microsoft Graph draft clean-up: whether the message was sent is unknown; this run deleted nothing.', ['bundle' => 'NowoMailKitBundle', 'profile' => $message->profile, 'reason' => $reason]);
-        $this->dispatcher?->dispatch(new GraphDraftCleanupUnresolvedEvent($message->profile, $message->graphId, $messageId, $reason, $this->now()));
+        $this->dispatcher?->dispatch(new GraphDraftCleanupUnresolvedEvent($message->profile, $graphId, $messageId, $reason, $this->now()));
 
         return false;
     }

@@ -1169,6 +1169,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
         [$only, $onlyArgs] = $this->onlyMailbox($run, $column);
         do {
+            /** @var array<int|string, int> $counts a numeric mailbox id becomes an integer key */
             $counts = [];
             foreach ($connection->fetchAllAssociative(
                 $connection->getDatabasePlatform()->modifyLimitQuery('SELECT ' . $column . ' AS mailbox_id, COUNT(*) AS due FROM ' . $table . ' WHERE ' . $where . $only . ($last !== null ? ' AND ' . $column . ' > ?' : '') . ' GROUP BY ' . $column . ' ORDER BY ' . $column, self::PREVIEW_PAGE),

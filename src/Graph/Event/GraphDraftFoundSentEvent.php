@@ -23,7 +23,7 @@ final readonly class GraphDraftFoundSentEvent
     /**
      * @param string $profile mailbox profile
      * @param non-empty-string $graphId immutable Graph id of the draft, as in {@see GraphException::$graphId}
-     *                                (the sent copy keeps it)
+     *                                  (the sent copy keeps it)
      * @param string|null $messageId the Message-ID the host gave, without angle brackets (never the one Graph reports);
      *                               null when it gave none, or when the clean-up was queued before 2.19.0
      * @param DateTimeImmutable $occurredAt when the clean-up settled it (not when the message was sent)

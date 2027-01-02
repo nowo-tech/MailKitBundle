@@ -302,7 +302,7 @@ final class GraphDraftOutcomeTest extends TestCase
             $this->sendAnswers($status, null, $status === 429 ? 500 : null);
             $this->mock->requests = [];
             $this->bus->messages  = [];
-            $this->bus->before    = function (object $message): void {
+            $this->bus->before    = function (object $message): never {
                 $this->bus->messages[] = $message;
 
                 throw new RuntimeException('own-1@example.com lost');
@@ -313,7 +313,7 @@ final class GraphDraftOutcomeTest extends TestCase
             self::assertCount(1, $this->reads(), 'nothing is decided at once');
             self::assertCount($status === 429 ? 1 : 0, $this->deletes());
 
-            $stored = $this->bus->messages[0];
+            $stored = $this->firstDispatched();
             self::assertInstanceOf(DeleteGraphDraft::class, $stored);
             $this->mock->override = null;
             $this->events->events = [];
@@ -349,13 +349,15 @@ final class GraphDraftOutcomeTest extends TestCase
         foreach (['<a@b.example>' => 'a@b.example', 'a@b.example' => 'a@b.example'] as $given => $expected) {
             $this->bus->messages = [];
             $this->failure(mail: new GraphOutgoingMail([new GraphRecipient('client@example.net')], 'S', 'T', messageId: $given));
-            self::assertInstanceOf(DeleteGraphDraft::class, $this->bus->messages[0]);
-            self::assertSame($expected, $this->bus->messages[0]->messageId);
+            $dispatched = $this->firstDispatched();
+            self::assertInstanceOf(DeleteGraphDraft::class, $dispatched);
+            self::assertSame($expected, $dispatched->messageId);
         }
         $this->bus->messages = [];
         $this->failure(mail: new GraphOutgoingMail([new GraphRecipient('client@example.net')], 'S', 'T'));
-        self::assertInstanceOf(DeleteGraphDraft::class, $this->bus->messages[0]);
-        self::assertNull($this->bus->messages[0]->messageId);
+        $dispatched = $this->firstDispatched();
+        self::assertInstanceOf(DeleteGraphDraft::class, $dispatched);
+        self::assertNull($dispatched->messageId);
     }
 
     /**
@@ -382,7 +384,7 @@ final class GraphDraftOutcomeTest extends TestCase
     {
         // sync:// transport: the handler may have deleted the draft and reported it before its listener failed.
         $this->sendAnswers(503);
-        $this->bus->before = static fn (object $message) => throw new HandlerFailedException(new Envelope($message), [new RuntimeException('own-1@example.com')]);
+        $this->bus->before = static fn (object $message): never => throw new HandlerFailedException(new Envelope($message), [new RuntimeException('own-1@example.com')]);
 
         $failure = $this->failure();
         self::assertSame([GraphException::REASON_AMBIGUOUS, self::DRAFT], [$failure->reason, $failure->graphId]);
@@ -429,7 +431,7 @@ final class GraphDraftOutcomeTest extends TestCase
         };
         $failure = $this->failure();
         self::assertSame(['draft-projects@example.com-3', 403, 'ErrorSendAsDenied', 'req-9'], [$failure->graphId, $failure->status, $failure->graphCode, $failure->requestId]);
-        self::assertSame('Microsoft Graph send failed with HTTP 403 (ErrorSendAsDenied).', $failure->getMessage());
+        self::assertSame('Microsoft Graph send failed with HTTP 403 (ErrorSendAsDenied), request-id req-9.', $failure->getMessage());
         self::assertSame([], $this->bus->messages);
     }
 
@@ -870,7 +872,7 @@ final class GraphDraftOutcomeTest extends TestCase
     public function testABadIdReadsAndDeletesNothing(): void
     {
         try {
-            $this->handler()(new DeleteGraphDraft('acme', '../x'));
+            $this->handler()(new DeleteGraphDraft('acme', 'not an id'));
             self::fail('Expected an unrecoverable failure.');
         } catch (UnrecoverableMessageHandlingException) {
             self::assertSame([], $this->mock->requests);
@@ -991,6 +993,16 @@ final class GraphDraftOutcomeTest extends TestCase
     private function folderReads(): array
     {
         return $this->mock->matching('/mailFolders/deleteditems', 'GET');
+    }
+
+    /**
+     * The first message given to the bus (read through a method: the closures of the bus fill the list).
+     */
+    private function firstDispatched(): object
+    {
+        self::assertArrayHasKey(0, $this->bus->messages);
+
+        return $this->bus->messages[0];
     }
 
     private function handler(): DeleteGraphDraftHandler

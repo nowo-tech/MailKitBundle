@@ -25,9 +25,12 @@ use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\Messenger\Envelope;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Symfony\Component\Messenger\MessageBusInterface;
+use Symfony\Component\Messenger\Stamp\TransportMessageIdStamp;
 use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
 use Symfony\Component\Messenger\Worker;
 
+use function array_filter;
+use function array_values;
 use function count;
 use function sprintf;
 use function str_contains;
@@ -86,8 +89,8 @@ final class GraphDraftWorkerTest extends KernelTestCase
                 'routing' => [DeleteGraphDraft::class => 'cleanup'],
             ]]);
         });
-        $this->mock  = $this->service($this->kernel, GraphApiMock::class);
-        $clock       = $this->container($this->kernel)->get('clock');
+        $this->mock = $this->service($this->kernel, GraphApiMock::class);
+        $clock      = $this->container($this->kernel)->get('clock');
         self::assertInstanceOf(MockClock::class, $clock);
         $this->clock = $clock;
         foreach ([GraphUnsentDraftDeletedEvent::class, GraphDraftFoundSentEvent::class, GraphDraftCleanupUnresolvedEvent::class] as $class) {
@@ -104,7 +107,7 @@ final class GraphDraftWorkerTest extends KernelTestCase
     {
         $graphId = $this->unclearSend();
         self::assertSame([], $this->events);
-        self::assertSame(1, $this->transport('cleanup')->getMessageCount());
+        self::assertSame(1, self::pending($this->transport('cleanup')));
 
         $this->mock->draftStates = [null, true];
         $this->work('cleanup');
@@ -113,7 +116,7 @@ final class GraphDraftWorkerTest extends KernelTestCase
         self::assertInstanceOf(GraphUnsentDraftDeletedEvent::class, $this->events[0]);
         self::assertSame([$graphId, 'own-1@example.com'], [$this->events[0]->graphId, $this->events[0]->messageId]);
         self::assertCount(1, $this->mock->matching('/messages/draft-', 'DELETE'));
-        self::assertSame([0, 0], [$this->transport('cleanup')->getMessageCount(), $this->transport('failed')->getMessageCount()]);
+        self::assertSame([0, 0], [self::pending($this->transport('cleanup')), self::pending($this->transport('failed'))]);
     }
 
     public function testACleanUpThatNeverReadsTheStateEndsInTheFailureTransportAndCanBeRunAgain(): void
@@ -125,8 +128,8 @@ final class GraphDraftWorkerTest extends KernelTestCase
 
         self::assertSame([], $this->events, 'no outcome is invented');
         self::assertCount($reads + 1 + self::MAX_RETRIES, $this->mock->matching('$select=isDraft', 'GET'));
-        self::assertSame(0, $this->transport('cleanup')->getMessageCount());
-        $failed = $this->transport('failed')->all();
+        self::assertSame(0, self::pending($this->transport('cleanup')));
+        $failed = self::queued($this->transport('failed'));
         self::assertCount(1, $failed);
         self::assertEquals(new DeleteGraphDraft('acme', $graphId, 'own-1@example.com'), $failed[0]->getMessage());
 
@@ -136,7 +139,7 @@ final class GraphDraftWorkerTest extends KernelTestCase
         self::assertCount(1, $this->events);
         self::assertInstanceOf(GraphDraftFoundSentEvent::class, $this->events[0]);
         self::assertSame($graphId, $this->events[0]->graphId);
-        self::assertSame(0, $this->transport('failed')->getMessageCount());
+        self::assertSame(0, self::pending($this->transport('failed')));
     }
 
     public function testARetryAfterAFailingListenerReportsTheSameOutcomeWhenTheDraftIsGone(): void
@@ -178,7 +181,7 @@ final class GraphDraftWorkerTest extends KernelTestCase
         self::assertCount(1, $this->events);
         self::assertInstanceOf(GraphUnsentDraftDeletedEvent::class, $this->events[0], 'the retry carries the record of the delete');
         self::assertSame($graphId, $this->events[0]->graphId);
-        self::assertSame(0, $this->transport('failed')->getMessageCount());
+        self::assertSame(0, self::pending($this->transport('failed')));
     }
 
     public function testARetryAfterALostAnswerOfTheDeleteReportsTheDraftAsDeleted(): void
@@ -205,11 +208,11 @@ final class GraphDraftWorkerTest extends KernelTestCase
     {
         $this->unclearSend();
         $this->mock->override = null;
-        $this->listener       = static fn () => throw new RuntimeException('listener down');
+        $this->listener       = static fn (): never => throw new RuntimeException('listener down');
         $this->work('cleanup');
 
         self::assertSame([], $this->events);
-        $failed = $this->transport('failed')->all();
+        $failed = self::queued($this->transport('failed'));
         self::assertCount(1, $failed);
         $message = $failed[0]->getMessage();
         self::assertInstanceOf(DeleteGraphDraft::class, $message);
@@ -228,7 +231,7 @@ final class GraphDraftWorkerTest extends KernelTestCase
         self::assertCount(1, $this->events);
         self::assertInstanceOf(GraphUnsentDraftDeletedEvent::class, $this->events[0]);
         self::assertSame([$id, null], [$this->events[0]->graphId, $this->events[0]->messageId]);
-        self::assertSame(0, $this->transport('failed')->getMessageCount());
+        self::assertSame(0, self::pending($this->transport('failed')));
     }
 
     /**
@@ -263,7 +266,7 @@ final class GraphDraftWorkerTest extends KernelTestCase
                 return;
             }
             // The limit only keeps a broken test from running for ever.
-            if ($transport->getMessageCount() === 0 || ++$idle > 50) {
+            if (self::pending($transport) === 0 || ++$idle > 50) {
                 $event->getWorker()->stop();
             }
             $this->clock->sleep(30);
@@ -275,6 +278,35 @@ final class GraphDraftWorkerTest extends KernelTestCase
         } finally {
             $this->dispatcher()->removeListener(WorkerRunningEvent::class, $onRunning);
         }
+    }
+
+    /**
+     * Messages still queued, delayed ones included (`getMessageCount()` and `all()` exist only from Symfony 8.0 on).
+     */
+    private static function pending(InMemoryTransport $transport): int
+    {
+        return count(self::queued($transport));
+    }
+
+    /**
+     * @return list<Envelope> the envelopes sent to the transport and neither acknowledged nor rejected, in order
+     */
+    private static function queued(InMemoryTransport $transport): array
+    {
+        $done = [];
+        foreach ([...$transport->getAcknowledged(), ...$transport->getRejected()] as $envelope) {
+            $done[self::idOf($envelope)] = true;
+        }
+
+        return array_values(array_filter($transport->getSent(), static fn (Envelope $envelope): bool => !isset($done[self::idOf($envelope)])));
+    }
+
+    private static function idOf(Envelope $envelope): int
+    {
+        $id = $envelope->last(TransportMessageIdStamp::class)?->getId();
+        self::assertIsInt($id);
+
+        return $id;
     }
 
     private function transport(string $name): InMemoryTransport

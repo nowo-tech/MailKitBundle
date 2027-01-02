@@ -25,6 +25,7 @@ use Nowo\MailKitBundle\Tests\Support\StaticDsnProvider;
 use Nowo\MailKitBundle\Tests\Support\StorageFailures;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use ReflectionClass;
 use RuntimeException;
 use Symfony\Component\Mailer\SentMessage;
 use Symfony\Component\Mailer\Transport;
@@ -33,9 +34,11 @@ use Symfony\Component\Mime\BodyRendererInterface;
 use Symfony\Component\Mime\Email;
 use Symfony\Component\Mime\Message;
 use Symfony\Component\Mime\Part\DataPart;
+use Symfony\Component\Mime\Part\TextPart;
 use Symfony\Component\Mime\RawMessage;
 
 use function array_map;
+use function count;
 use function fclose;
 use function fopen;
 use function fwrite;
@@ -175,6 +178,17 @@ final class TestMailComposerTest extends TestCase
             $this->composer->answer = static fn (): Email => (new Email())->subject('S')->text('x')->addPart(new DataPart($reader, 'a.txt', 'text/plain', $encoding));
 
             self::assertSame(TestMailOutcome::Sent, $this->sender()->sendMailer('qa@example.com')->outcome);
+            if ((new ReflectionClass(TextPart::class))->hasMethod('rewindBody')) {
+                // Newer symfony/mime (8.1) copies such a stream on its first read: nothing is lost, the host's e-mail goes out.
+                $sent = $this->store->sentVia('fallback');
+                self::assertCount($encoding === 'base64' ? 1 : 2, $sent);
+                $email = $sent[count($sent) - 1]->getOriginalMessage();
+                self::assertInstanceOf(Email::class, $email);
+                self::assertSame(['S', 'x', 'content'], [$email->getSubject(), $email->getTextBody(), $email->getAttachments()[0]->getBody()]);
+                self::assertFalse($this->logger->has('composer failed'));
+
+                continue;
+            }
             $this->assertDefaultText();
             self::assertSame(['not_rewindable', null], [$this->logger->records[0]['context']['reason'], $this->logger->records[0]['context']['error']]);
         }

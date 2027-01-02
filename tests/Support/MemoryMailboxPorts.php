@@ -76,6 +76,12 @@ final class MemoryMailboxPorts implements MailboxTokenProviderInterface, Mailbox
     /** @var (Closure(MailboxProvider): void)|null runs before activeMailboxes() lists (throw to simulate the host's failures) */
     public ?Closure $beforeList = null;
 
+    /** @var (Closure(SyncedMessage): void)|null runs before a message is stored (the writes of a host's sink) */
+    public ?Closure $beforeStore = null;
+
+    /** @var (Closure(ProviderCall): void)|null runs before a provider call is recorded (throw to simulate the host's failures) */
+    public ?Closure $beforeCalled = null;
+
     /** @var list<string> scopes of the tokens of Gmail mailboxes (Google's answer to `openid email gmail.send`) */
     public array $gmailScopes = ['openid', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/gmail.send'];
 
@@ -158,6 +164,9 @@ final class MemoryMailboxPorts implements MailboxTokenProviderInterface, Mailbox
 
     public function store(SyncedMessage $message): StoreOutcome
     {
+        if ($this->beforeStore instanceof Closure) {
+            ($this->beforeStore)($message);
+        }
         $key = $message->mailbox->value . "\n" . $message->id->value;
         if (isset($this->stored[$key])) {
             $this->duplicates[] = $key;
@@ -183,6 +192,9 @@ final class MemoryMailboxPorts implements MailboxTokenProviderInterface, Mailbox
 
     public function called(ProviderCall $call): void
     {
+        if ($this->beforeCalled instanceof Closure) {
+            ($this->beforeCalled)($call);
+        }
         $this->calls[] = $call;
     }
 

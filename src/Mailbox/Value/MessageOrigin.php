@@ -12,7 +12,7 @@ enum MessageOrigin: string
     /** A change notification or a sweep. */
     case Sync = 'sync';
 
-    /** A sweep that restarted from the resync window after a lost cursor. */
+    /** A sweep that restarted from the resync window, or from the last complete sweep, after a lost cursor. */
     case Resync = 'resync';
 
     /** The copy of a message sent through MailKit (send PR of 2.5.0). */

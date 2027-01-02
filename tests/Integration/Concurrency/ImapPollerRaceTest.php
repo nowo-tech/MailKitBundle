@@ -89,7 +89,7 @@ final class ImapPollerRaceTest extends TestCase
         foreach ([$this->a, $this->b] as $connection) {
             $connection->executeStatement($connection->getDatabasePlatform() instanceof PostgreSQLPlatform ? "SET lock_timeout = '1s'" : 'SET SESSION innodb_lock_wait_timeout = 1');
         }
-        foreach (['mail_kit_mailbox_send_link', 'mail_kit_mailbox_send_writer', 'mail_kit_mailbox_send', 'mail_kit_mailbox_subscription', 'mail_kit_mailbox_cursor', 'mail_kit_mailbox'] as $table) {
+        foreach (['mail_kit_mailbox_held', 'mail_kit_mailbox_send_link', 'mail_kit_mailbox_send_writer', 'mail_kit_mailbox_send', 'mail_kit_mailbox_subscription', 'mail_kit_mailbox_cursor', 'mail_kit_mailbox'] as $table) {
             $this->a->executeStatement('DROP TABLE IF EXISTS ' . self::PREFIX . $table);
         }
         $this->server = new InMemoryImapServer('inbox@example.com', 'secret');

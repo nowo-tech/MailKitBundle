@@ -356,6 +356,15 @@ reaches the sink with that attachment listed as unavailable, and it is never rea
   asked for when Graph reports them or the HTML body refers to a `cid:` image; no other message costs a request.
 - **FR-MBX-014** — `SyncedMessage::$boundReason` (`BoundReason`) says why a message arrived without body or files.
 
+### Work kept during a pause (2.19.0)
+
+- **FR-MBX-015** — A queued fetch or sent copy that meets a pause of the mailbox, by the host or by a grant failure, and the one
+  that finds that failure, is kept (`mail_kit_mailbox_held`) and queued again by the sweeps after the resume, after the account
+  check and with its origin. A disconnected or unknown mailbox keeps nothing. The purge keeps the send row of a held sent copy. A
+  resync starts at the last complete sweep when that is before the resync window, at most the longest first-sync window back
+  (a warning when that is not enough), and a first import that lost its cursor starts its own window again.
+- **FR-MBX-016** — `PausedMailboxesInterface` lists the paused mailboxes in pages: id, status and since when.
+
 ### Requirements kept in a feature specification
 
 Their ids are used in the inventory next to the ids above.
@@ -380,7 +389,7 @@ Every table name takes the configured prefix (`doctrine.table_prefix`).
 | Sent mail | `mail_kit_sent_mail`, `mail_kit_sent_mail_body` | One row per message; bodies only with `log.store_bodies` |
 | Graph inbound record | `mail_kit_graph_inbound`, `mail_kit_graph_delta`, `mail_kit_graph_subscription` | Idempotency, delta links, subscriptions |
 | Tracked send | `mail_kit_tracking_send` | Opens per send id |
-| Delegated mailbox | `mail_kit_mailbox`, `mail_kit_mailbox_cursor`, `mail_kit_mailbox_subscription` | Status, cursors, subscriptions |
+| Delegated mailbox | `mail_kit_mailbox`, `mail_kit_mailbox_cursor`, `mail_kit_mailbox_subscription`, `mail_kit_mailbox_held` | Status, cursors, subscriptions, ids held during a pause |
 | Mailbox send | `mail_kit_mailbox_send`, `mail_kit_mailbox_send_writer`, `mail_kit_mailbox_send_link` | One row per idempotency key, its writer and its tracked links |
 | Stored template | `mail_kit_template` | Templates and snippets per tenant |
 | Credential outcome | `mail_kit_credential_health` | Last token outcome per app client secret, never the secret |
@@ -389,7 +398,7 @@ Every table name takes the configured prefix (`doctrine.table_prefix`).
 
 ## Success criteria
 
-- **SC-001** — Every file of `src/` is listed in [`code-inventory.md`](code-inventory.md): **437 / 437** mapped (2.18.0 and
+- **SC-001** — Every file of `src/` is listed in [`code-inventory.md`](code-inventory.md): **439 / 439** mapped (2.18.0 and
   the unreleased changes after it, audited 2026-12-31), with no stale row.
 - **SC-002** — 100% statement and element coverage of `src/` (CI gate).
 - **SC-003** — PHPStan level 8 with the FrankenPHP worker rules and an empty `ignoreErrors`; Igor clean.

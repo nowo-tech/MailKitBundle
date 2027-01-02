@@ -19,14 +19,19 @@ use Nowo\MailKitBundle\Doctrine\ExactCollation;
 use Nowo\MailKitBundle\Mailbox\Engine\SendState;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
+use Nowo\MailKitBundle\Mailbox\Service\PausedMailboxesInterface;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
+use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
 use Nowo\MailKitBundle\Mailbox\Value\OnBehalfOf;
+use Nowo\MailKitBundle\Mailbox\Value\PausedMailbox;
+use Nowo\TransactionContract\TransientStorageFailure;
 use Nowo\TransactionDoctrine\DoctrineTransactionRunner;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
+use RuntimeException;
 use SensitiveParameter;
 use Symfony\Component\Clock\NativeClock;
 use Throwable;
@@ -37,6 +42,7 @@ use function array_keys;
 use function array_map;
 use function array_values;
 use function assert;
+use function bin2hex;
 use function count;
 use function hash;
 use function hash_equals;
@@ -45,6 +51,7 @@ use function in_array;
 use function is_numeric;
 use function is_string;
 use function max;
+use function random_bytes;
 use function str_starts_with;
 use function strlen;
 use function substr;
@@ -71,7 +78,10 @@ use const DATE_ATOM;
  * - `<prefix>mail_kit_mailbox_send_link` (2.11.0, audit ZFX-M2 / V-M1): the tracked URL (and its SHA-256), the original
  *   URL and the tracking send id of each link a tracked send rewrote, so any synced message quoting it reaches the sink
  *   with the original links; kept for `tracking.retention` (as its tracking row), deleted by the tracking erasure of
- *   the recipient and by `disconnect()`.
+ *   the recipient and by `disconnect()`;
+ * - `<prefix>mail_kit_mailbox_held` (2.19.0): the fetches and sent copies that met a pause (folder, provider message id
+ *   and origin), queued again by the sweep after the resume ({@see hold()}, {@see held()}); deleted then and by
+ *   `disconnect()`.
  *
  * No table holds an address, a subject, a body, a token or a recipient (the writer table holds the writer's id and name). Every state change is one conditional
  * statement (REQ-RUNTIME-003): first rows are inserted with a caught duplicate key, status transitions and the lease
@@ -79,7 +89,7 @@ use const DATE_ATOM;
  * host transaction each statement runs in a savepoint ({@see SavepointWrites}); multi-statement swaps run through
  * transaction-doctrine. Times are UNIX seconds (BIGINT).
  */
-final class MailboxStore implements MailboxWriterPersonalDataInterface
+final class MailboxStore implements MailboxWriterPersonalDataInterface, PausedMailboxesInterface
 {
     /** Unprefixed table names. */
     public const MAILBOX_TABLE = 'mail_kit_mailbox';
@@ -95,6 +105,9 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /** 2.11.0 (audit ZFX-M2): tracked link => original link of a tracked send, to restore its sent copy. */
     public const LINK_TABLE = 'mail_kit_mailbox_send_link';
+
+    /** 2.19.0: fetches and sent copies that wait for the end of a pause. */
+    public const HELD_TABLE = 'mail_kit_mailbox_held';
 
     /** Width of the cursor's `sync_error` column since 2.10.1: the longest folder sync error stored. */
     public const SYNC_ERROR_LENGTH = 128;
@@ -178,6 +191,14 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     public function linkTable(): string
     {
         return $this->tablePrefix . self::LINK_TABLE;
+    }
+
+    /**
+     * Prefixed name of the held-work table (2.19.0).
+     */
+    public function heldTable(): string
+    {
+        return $this->tablePrefix . self::HELD_TABLE;
     }
 
     /**
@@ -370,13 +391,19 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     }
 
     /**
-     * Active → paused by the host; true when this call made the transition.
+     * Active → paused by the host; true when this call made the transition. One unit of work, as {@see deleteMailbox()}
+     * (2.19.0): a host calls both in the transaction that erases an account, and a lock conflict has one class.
+     *
+     * @throws TransientStorageFailure on a deadlock or a lock wait timeout (nothing was written)
      */
     public function pauseByHost(MailboxId $mailbox): bool
     {
-        return $this->write('UPDATE ' . $this->mailboxTable() . ' SET status = ?, updated_at = ? WHERE mailbox_id = ? AND status = ?', [
+        $connection = $this->connection();
+
+        // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+        return DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(fn (): int => (int) $connection->executeStatement('UPDATE ' . $this->mailboxTable() . ' SET status = ?, updated_at = ? WHERE mailbox_id = ? AND status = ?', [
             MailboxStatus::PausedByHost->value, $this->now(), $mailbox->value, MailboxStatus::Active->value,
-        ]) === 1;
+        ])) === 1;
     }
 
     /**
@@ -387,6 +414,134 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         return $this->write('UPDATE ' . $this->mailboxTable() . ' SET status = ?, reason = ?, updated_at = ? WHERE mailbox_id = ? AND status = ?', [
             MailboxStatus::PausedGrant->value, $reason->value, $this->now(), $mailbox->value, MailboxStatus::Active->value,
         ]) === 1;
+    }
+
+    /**
+     * {@inheritDoc}
+     *
+     * `updated_at` is only written by a change of status, so it is the start of the pause.
+     */
+    public function paused(MailboxStatus $status = MailboxStatus::PausedByHost, ?MailboxId $after = null, int $limit = 100): array
+    {
+        if ($status !== MailboxStatus::PausedByHost && $status !== MailboxStatus::PausedGrant) {
+            throw new InvalidArgumentException('The status must be a pause: paused_host or paused_grant.');
+        }
+        if ($limit < 1 || $limit > self::MAX_LIMIT) {
+            throw new InvalidArgumentException('The limit must be between 1 and 500.');
+        }
+        $connection = $this->connection();
+        $paused     = [];
+        foreach ($connection->fetchAllAssociative(
+            $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, updated_at FROM ' . $this->mailboxTable() . ' WHERE status = ?' . ($after instanceof MailboxId ? ' AND mailbox_id > ?' : '') . ' ORDER BY mailbox_id', $limit),
+            [$status->value, ...($after instanceof MailboxId ? [$after->value] : [])],
+        ) as $row) {
+            $paused[] = new PausedMailbox(new MailboxId((string) $row['mailbox_id']), $status, new DateTimeImmutable('@' . (int) $row['updated_at']));
+        }
+
+        return $paused;
+    }
+
+    /**
+     * Keeps a fetch or a sent copy that met a pause (2.19.0) until a sweep queues it again: true when it is kept, false
+     * when MailKit no longer has the mailbox (nothing is written), null without the table.
+     *
+     * One transaction that first locks the mailbox row, which {@see deleteMailbox()} deletes before the held ones: no row
+     * can outlive its mailbox.
+     * The status is not asked: work held just after a resume is queued by the next sweep. A row that exists already gets
+     * a new token, so a release that read it before does not delete it ({@see forgetHeld()}).
+     *
+     * @throws RuntimeException when the row changed under every try (Messenger retries the message)
+     */
+    public function hold(MailboxId $mailbox, string $folder, string $messageId, MessageOrigin $origin): ?bool
+    {
+        if (!$this->tableExists($this->heldTable())) {
+            return null;
+        }
+        $connection = $this->connection();
+        // A sent copy and a sync of one message are two pieces of work; `sync` and `resync` are the same one.
+        $hash = hash('sha256', ($origin === MessageOrigin::SentCopy ? 'sent_copy' : 'fetch') . "\n" . $folder . "\n" . $messageId);
+
+        // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
+        return DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, $folder, $messageId, $origin, $hash): bool {
+            if (!$this->lockMailbox($connection, $mailbox)) {
+                return false;
+            }
+            for ($i = 0; $i < 3; ++$i) {
+                $token = bin2hex(random_bytes(16));
+                if (SavepointWrites::insertOnce($connection, self::SAVEPOINT, $this->heldTable(), [
+                    'mailbox_id' => $mailbox->value,
+                    'work_hash'  => $hash,
+                    'folder_key' => $folder,
+                    'message_id' => $messageId,
+                    'origin'     => $origin->value,
+                    'hold_token' => $token,
+                    'held_at'    => $this->now(),
+                ]) || $this->write('UPDATE ' . $this->heldTable() . ' SET hold_token = ? WHERE mailbox_id = ? AND work_hash = ?', [$token, $mailbox->value, $hash]) === 1) {
+                    return true;
+                }
+            }
+
+            throw new RuntimeException('The held mailbox message changed under every try.');
+        });
+    }
+
+    /**
+     * The oldest held work a sweep of `$folder` queues again (2.19.0): its own, and that of folders outside `$followed`
+     * (a sent copy when Sent Items is not followed). Empty without the table.
+     *
+     * @param list<string> $followed keys of the followed folders
+     *
+     * @return list<array{hash: string, token: string, folder: string, message: string, origin: MessageOrigin}>
+     */
+    public function held(MailboxId $mailbox, string $folder, array $followed, int $limit): array
+    {
+        if (!$this->tableExists($this->heldTable())) {
+            return [];
+        }
+        $connection = $this->connection();
+        $held       = [];
+        foreach ($connection->fetchAllAssociative(
+            $connection->getDatabasePlatform()->modifyLimitQuery('SELECT work_hash, hold_token, folder_key, message_id, origin FROM ' . $this->heldTable() . ' WHERE mailbox_id = ? AND (folder_key = ?' . ($followed !== [] ? ' OR folder_key NOT IN (' . $this->marks($followed) . ')' : '') . ') ORDER BY held_at, work_hash', $limit),
+            [$mailbox->value, $folder, ...$followed],
+        ) as $row) {
+            $held[] = [
+                'hash'    => (string) $row['work_hash'],
+                'token'   => (string) $row['hold_token'],
+                'folder'  => (string) $row['folder_key'],
+                'message' => (string) $row['message_id'],
+                'origin'  => MessageOrigin::tryFrom((string) $row['origin']) ?? MessageOrigin::Sync,
+            ];
+        }
+
+        return $held;
+    }
+
+    /**
+     * Forgets held work that was queued again (2.19.0), unless it was held once more since it was read (another token).
+     */
+    public function forgetHeld(MailboxId $mailbox, string $hash, string $token): bool
+    {
+        return $this->write('DELETE FROM ' . $this->heldTable() . ' WHERE mailbox_id = ? AND work_hash = ? AND hold_token = ?', [$mailbox->value, $hash, $token]) === 1;
+    }
+
+    /**
+     * Starts the retention of a sent message's row again (2.19.0): its copy waited for the end of a pause, perhaps longer
+     * than `send.retention`, and is queued now; without the row it would be refused ({@see isSentMessage()}).
+     */
+    public function renewSentMessage(MailboxId $mailbox, string $providerMessageId): void
+    {
+        $this->write('UPDATE ' . $this->sendTable() . ' SET updated_at = ?, row_version = row_version + 1 WHERE mailbox_id = ? AND provider_message_id = ? AND status = ?', [$this->now(), $mailbox->value, $providerMessageId, SendState::Sent->value]);
+    }
+
+    /**
+     * Locks the mailbox row until the end of the transaction; false when there is none. SQLite serialises writers itself.
+     */
+    private function lockMailbox(Connection $connection, MailboxId $mailbox): bool
+    {
+        return $connection->fetchOne(
+            'SELECT mailbox_id FROM ' . $this->mailboxTable() . ' WHERE mailbox_id = ?' . ($connection->getDatabasePlatform() instanceof SQLitePlatform ? '' : ' FOR UPDATE'),
+            [$mailbox->value],
+        ) !== false;
     }
 
     /**
@@ -472,6 +627,16 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             'cursor'  => is_string($row['cursor_value'] ?? null) && $row['cursor_value'] !== '' ? $row['cursor_value'] : null,
             'version' => is_numeric($row['cursor_version'] ?? null) ? (int) $row['cursor_version'] : 0,
         ];
+    }
+
+    /**
+     * When the folder's last complete sweep ended (2.19.0), or null when it never had one.
+     */
+    public function lastCompleteSweep(MailboxId $mailbox, string $folder): ?int
+    {
+        $ended = $this->connection()->fetchOne('SELECT last_complete_at FROM ' . $this->cursorTable() . ' WHERE mailbox_id = ? AND folder_key = ?', [$mailbox->value, $folder]);
+
+        return is_numeric($ended) ? (int) $ended : null;
     }
 
     /**
@@ -1189,17 +1354,21 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /**
      * The condition (and its parameters) of the send rows a purge deletes: settled, not updated since `$before`, of the
-     * run's mailbox; with `$keepDrafts` without those that still name a draft.
+     * run's mailbox; with `$keepDrafts` without those that still name a draft. A send whose sent copy waits for the end of
+     * a pause stays: without its row the copy would be refused ({@see isSentMessage()}).
      *
      * @return array{0: string, 1: list<int|string>}
      */
     private function settledSends(int $before, bool $keepDrafts, MailboxPurgeRun $run): array
     {
         [$only, $onlyArgs] = $this->onlyMailbox($run);
+        $held              = $this->tableExists($this->heldTable());
+        $same              = $this->heldTable() . '.mailbox_id = ' . $this->sendTable() . '.mailbox_id AND ' . $this->heldTable() . '.message_id = ' . $this->sendTable() . '.provider_message_id';
 
         return [
-            'updated_at < ? AND status IN (' . $this->marks(self::SETTLED) . ')' . ($keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '') . $only,
-            [$before, ...self::SETTLED, ...($keepDrafts ? [SendState::Released->value, SendState::Failed->value] : []), ...$onlyArgs],
+            'updated_at < ? AND status IN (' . $this->marks(self::SETTLED) . ')' . ($keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '') . $only
+            . ($held ? ' AND NOT EXISTS (SELECT 1 FROM ' . $this->heldTable() . ' WHERE ' . $same . ' AND ' . $this->heldTable() . '.origin = ?)' : ''),
+            [$before, ...self::SETTLED, ...($keepDrafts ? [SendState::Released->value, SendState::Failed->value] : []), ...$onlyArgs, ...($held ? [MessageOrigin::SentCopy->value] : [])],
         ];
     }
 
@@ -1371,6 +1540,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     /**
      * Deletes every row of a mailbox in one transaction (disconnect, or a mailbox the host no longer knows); returns
      * the rows deleted.
+     *
+     * @throws TransientStorageFailure on a deadlock or a lock wait timeout (nothing was deleted)
      */
     public function deleteMailbox(MailboxId $mailbox): int
     {
@@ -1479,6 +1650,19 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
             $table->addIndex(['send_id'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_send');
             $table->addIndex(['recorded_at'], $this->tablePrefix . 'idx_mail_kit_mailbox_link_recorded');
         }
+        if (!$schema->hasTable($this->heldTable())) {
+            $table = $schema->createTable($this->heldTable());
+            $table->addColumn('mailbox_id', 'string', ['length' => 128] + $exact);
+            // The key: folder and message id together are longer than an index of MySQL takes.
+            $table->addColumn('work_hash', 'string', ['length' => 64]);
+            $table->addColumn('folder_key', 'string', ['length' => 255] + $exact);
+            $table->addColumn('message_id', 'string', ['length' => 512] + $exact);
+            $table->addColumn('origin', 'string', ['length' => 16]);
+            $table->addColumn('hold_token', 'string', ['length' => 32]);
+            $table->addColumn('held_at', 'bigint');
+            $table->setPrimaryKey(['mailbox_id', 'work_hash']);
+            $table->addIndex(['mailbox_id', 'held_at'], $this->tablePrefix . 'idx_mail_kit_mailbox_held_at');
+        }
     }
 
     /**
@@ -1565,13 +1749,15 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     }
 
     /**
-     * The mailbox tables, children first (the delete order of {@see deleteMailbox()}).
+     * The mailbox tables in the order {@see deleteMailbox()} deletes them, which is the order the other writers lock them
+     * in (2.19.0): the cursor first, as a sweep does (its lease); writers before sends, as the purge does; the mailbox and
+     * then the held work, as {@see hold()} does, so that it adds no row this delete does not see.
      *
      * @return list<string>
      */
     private function tables(): array
     {
-        return [$this->linkTable(), $this->writerTable(), $this->sendTable(), $this->subscriptionTable(), $this->cursorTable(), $this->mailboxTable()];
+        return [$this->cursorTable(), $this->subscriptionTable(), $this->linkTable(), $this->writerTable(), $this->sendTable(), $this->mailboxTable(), $this->heldTable()];
     }
 
     /**
@@ -1583,7 +1769,8 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     }
 
     /**
-     * The tables that exist: a host that never sends on behalf may not have created the two of 2.11.0.
+     * The tables that exist: a host that never sends on behalf may not have created the two of 2.11.0, nor yet the one of
+     * 2.19.0.
      *
      * @return list<string>
      */
@@ -1591,7 +1778,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     {
         $tables = [];
         foreach ($this->tables() as $table) {
-            if (($table !== $this->writerTable() && $table !== $this->linkTable()) || $this->tableExists($table)) {
+            if (!in_array($table, [$this->writerTable(), $this->linkTable(), $this->heldTable()], true) || $this->tableExists($table)) {
                 $tables[] = $table;
             }
         }

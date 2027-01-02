@@ -50,6 +50,8 @@ use Nowo\MigrationsKitContracts\Collation\ExactKeyColumnsInterface;
  *   for (primary key) and the host user id the GDPR export / erasure match on.
  * - `mail_kit_mailbox_send_link.mailbox_id`, `.idempotency_key` (2.11.0) — the tracked send whose links are restored on
  *   its sent copy.
+ * - `mail_kit_mailbox_held.mailbox_id`, `.folder_key`, `.message_id` (2.19.0) — the work held during a pause: queued again
+ *   with exactly these ids (provider ids are case-sensitive).
  * - `mail_kit_template.id`, `.tenant`, `.owner_id`, `.template_key`, `.locale`, `.created_by`, `.updated_by` (2.7.0) —
  *   the template id, the tenant of every query, the owner of a personal row, the unique key, and the author
  *   references the GDPR export and erasure match on.
@@ -132,6 +134,7 @@ final readonly class MailKitExactKeyColumns implements ExactKeyColumnsInterface
         $mailboxSend  = $this->tablePrefix . MailboxStore::SEND_TABLE;
         $writer       = $this->tablePrefix . MailboxStore::WRITER_TABLE;
         $link         = $this->tablePrefix . MailboxStore::LINK_TABLE;
+        $held         = $this->tablePrefix . MailboxStore::HELD_TABLE;
         $templates    = $this->templates ? null : self::TEMPLATES_CONDITION;
         $template     = $this->tablePrefix . TemplateStore::TABLE;
 
@@ -157,6 +160,9 @@ final readonly class MailKitExactKeyColumns implements ExactKeyColumnsInterface
             new ExactKeyColumn($writer, 'writer_id', self::OWNER, 'host user id of the writer: the key of the GDPR export and erasure', $mailboxes, $this->mailboxes),
             new ExactKeyColumn($link, 'mailbox_id', self::OWNER, 'delegated mailbox of the tracked send whose links are kept (primary key)', $mailboxes, $this->mailboxes),
             new ExactKeyColumn($link, 'idempotency_key', self::OWNER, 'idempotency key of the tracked send whose links are kept (primary key)', $mailboxes, $this->mailboxes),
+            new ExactKeyColumn($held, 'mailbox_id', self::OWNER, 'delegated mailbox of work held during a pause (primary key)', $mailboxes, $this->mailboxes),
+            new ExactKeyColumn($held, 'folder_key', self::OWNER, 'folder of the held work: queued again with that folder (provider folder ids are case-sensitive)', $mailboxes, $this->mailboxes),
+            new ExactKeyColumn($held, 'message_id', self::OWNER, 'provider message id of the held work, compared with the id of a send (case-sensitive)', $mailboxes, $this->mailboxes),
             new ExactKeyColumn($template, 'id', self::OWNER, 'id of one stored template: every read and write matches WHERE id = ? AND tenant = ? (primary key)', $templates, $this->templates),
             new ExactKeyColumn($template, 'tenant', self::OWNER, 'tenant of the template, compared with = in every query (tenant isolation)', $templates, $this->templates),
             new ExactKeyColumn($template, 'owner_id', self::OWNER, 'owner of a personal template: visibility and the GDPR export / erasure match on it', $templates, $this->templates),

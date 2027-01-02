@@ -31,8 +31,11 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxSettings;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxStatus;
 use Nowo\MailKitBundle\Mailbox\Value\MessageEnvelope;
+use Nowo\MailKitBundle\Mailbox\Value\MessageOrigin;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingKind;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingMailboxMail;
+use Nowo\MailKitBundle\Mailbox\Value\ProviderCall;
+use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Mailbox\Value\SyncedMessage;
 use Nowo\MailKitBundle\Sender\MailAddress;
 use Nowo\MailKitBundle\Tests\Support\Imap\InMemoryImapServer;
@@ -42,6 +45,7 @@ use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
 use Nowo\MailKitBundle\Tests\Support\RecordingBus;
 use Nowo\MailKitBundle\Tests\Support\RecordingEventDispatcher;
 use Nowo\MailKitBundle\Tests\Support\RecordingLogger;
+use Nowo\MailKitBundle\Tests\Support\StorageFailures;
 use Nowo\OutboundUrlGuardBundle\Dns\HostnameDnsLookupInterface;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Clock\MockClock;
@@ -157,6 +161,61 @@ final class ImapMailboxEngineTest extends TestCase
         self::assertSame([], $this->drain());
         self::assertNotContains('move 1 Processed', $this->server->log);
         self::assertCount(2, $this->server->messages('Processed'));
+    }
+
+    public function testAnObserverConflictAfterTheMoveKeepsTheStoredMessage(): void
+    {
+        // 2.19.0: the fetch runs in a transaction of the host; the sink and the observer write on the same connection.
+        $connection = $this->store->connection();
+        $connection->executeStatement('CREATE TABLE host_message (id VARCHAR(64) NOT NULL PRIMARY KEY)');
+        $this->ports->beforeStore = static function (SyncedMessage $message) use ($connection): void {
+            $connection->insert('host_message', ['id' => $message->id->value]);
+        };
+        $this->engine->start($this->ana);
+        self::assertSame([], $this->drain());
+        $this->server->deliver('INBOX', ImapMessages::text('one'), [], new DateTimeImmutable('2026-12-15 09:00 UTC'));
+
+        // Before the move the conflict stops the fetch, and the rollback loses nothing: the message is still in the folder.
+        $failsOn                   = 'get_message';
+        $this->ports->beforeCalled = static function (ProviderCall $call) use (&$failsOn): void {
+            if ($call->operation === $failsOn) {
+                throw StorageFailures::lockWaitTimeout();
+            }
+        };
+        $connection->beginTransaction();
+        $thrown = false;
+
+        try {
+            $this->engine->fetchMessage($this->ana, 'inbox', new ProviderMessageId('1-1'), MessageOrigin::Sync);
+        } catch (Throwable) {
+            $thrown = true;
+        }
+        $connection->rollBack();
+        self::assertTrue($thrown);
+        self::assertCount(1, $this->server->messages('INBOX'));
+
+        // After the move it does not: the message is stored after the commit.
+        $failsOn = 'acknowledge';
+        $connection->beginTransaction();
+        $this->engine->fetchMessage($this->ana, 'inbox', new ProviderMessageId('1-1'), MessageOrigin::Sync);
+        $connection->commit();
+        self::assertSame(['1-1'], $connection->fetchFirstColumn('SELECT id FROM host_message'));
+        self::assertSame([], $this->server->messages('INBOX'));
+        self::assertCount(1, $this->server->messages('Processed'));
+    }
+
+    public function testAFetchThatMeetsAPauseArrivesAfterTheResume(): void
+    {
+        $this->engine->start($this->ana);
+        self::assertSame([], $this->drain());
+        $this->server->deliver('INBOX', ImapMessages::text('one'), [], new DateTimeImmutable('2026-12-15 09:00 UTC'));
+        $this->engine->sweepFolder($this->ana, 'inbox');
+        $this->engine->pause($this->ana);
+        self::assertSame([], $this->drain());
+        self::assertSame([], $this->ports->stored);
+        $this->engine->resume($this->ana);
+        self::assertSame([], $this->drain());
+        self::assertCount(1, $this->ports->stored);
     }
 
     public function testANewUidValidityResyncsTheWindow(): void

@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.19.0](#to-2190)
 - [To 2.18.1](#to-2181)
 - [To 2.18.0](#to-2180)
 - [To 2.17.2](#to-2172)
@@ -105,6 +106,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.19.0
+
+From **2.18.1**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 **Graph sends, mailbox purge and test e-mail.** No breaking change and no schema change; one new option
 (`mailer.test_composer`, off by default).

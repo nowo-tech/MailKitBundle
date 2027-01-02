@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+- [To 2.20.0](#to-2200)
   - [Paused mailboxes: one new table (required with `mailboxes.enabled`)](#paused-mailboxes-one-new-table-required-with-mailboxesenabled)
 - [To 2.19.0](#to-2190)
 - [To 2.18.1](#to-2181)
@@ -107,6 +108,14 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+## To 2.20.0
+
+From **2.19.0**:
+
+```bash
+composer update nowo-tech/mail-kit-bundle
+```
 
 **With `mailboxes.enabled: true` there is one new table, `mail_kit_mailbox_held`: create it before the new workers start**
 ([below](#paused-mailboxes-one-new-table-required-with-mailboxesenabled)). No breaking change.

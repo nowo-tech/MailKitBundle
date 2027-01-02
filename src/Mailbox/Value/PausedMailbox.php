@@ -13,6 +13,10 @@ use Nowo\MailKitBundle\Mailbox\Service\PausedMailboxesInterface;
  */
 final readonly class PausedMailbox
 {
+    /**
+     * @param MailboxStatus $status {@see MailboxStatus::PausedByHost} or {@see MailboxStatus::PausedGrant}
+     * @param DateTimeImmutable $since last change of the mailbox row (`updated_at`)
+     */
     public function __construct(
         public MailboxId $mailbox,
         public MailboxStatus $status,

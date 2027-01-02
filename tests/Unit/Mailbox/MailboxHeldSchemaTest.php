@@ -22,9 +22,9 @@ use function preg_replace;
 use function preg_split;
 use function sort;
 use function str_starts_with;
+use function strpos;
 use function strrpos;
 use function strtolower;
-use function strpos;
 use function substr;
 use function trim;
 

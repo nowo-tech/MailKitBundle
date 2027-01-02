@@ -554,6 +554,8 @@ final class MailboxSyncEngineTest extends TestCase
         self::assertSame([], $this->drain());
         self::assertSame(GrantFailureReason::ConsentMissing, $this->engine->status($this->ana)->reason);
 
+        // The consent is back: the fetch kept during the pause runs again after the resume.
+        $this->graph->override = null;
         $this->engine->resume($this->ana);
         $this->drain();
         $this->graph->override = static fn (string $method, string $path): ?MockResponse => $path === '/v1.0/me?$select=id,mail,userPrincipalName' ? MailboxGraphFake::json(['error' => ['code' => 'MailboxNotEnabledForRESTAPI']], 404) : null;

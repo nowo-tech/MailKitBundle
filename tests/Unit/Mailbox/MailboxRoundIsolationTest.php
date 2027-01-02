@@ -206,7 +206,7 @@ final class MailboxRoundIsolationTest extends TestCase
         $imap->method('provider')->willReturn(MailboxProvider::Imap);
         $engine                  = new MailboxSyncEngine($this->mailboxStore, $this->ports, $this->ports, $this->ports, $this->ports, $this->ports, ['imap' => $imap, 'graph' => $this->gateway], $this->bus, logger: $this->log);
         $failure                 = StorageFailures::deadlock();
-        $this->ports->beforeList = static fn (MailboxProvider $provider) => $provider === MailboxProvider::Imap ? throw $failure : null;
+        $this->ports->beforeList = static fn (MailboxProvider $provider): null => $provider === MailboxProvider::Imap ? throw $failure : null;
         $calls                   = count($this->graph->requests);
 
         foreach ([$engine->sweepAll(...), $engine->renewAll(...)] as $round) {

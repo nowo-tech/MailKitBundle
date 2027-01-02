@@ -18,10 +18,10 @@ use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\DeliverSentCopy;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\FetchMailboxMessage;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\ReconcileMailboxSend;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\SyncMailboxFolder;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxPurgeRun;
 use Nowo\MailKitBundle\Mailbox\Port\MailboxMessageIndexInterface;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
-use Nowo\MailKitBundle\Mailbox\Value\MailAddress;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxSettings;
@@ -32,6 +32,7 @@ use Nowo\MailKitBundle\Mailbox\Value\OutgoingKind;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingMailboxMail;
 use Nowo\MailKitBundle\Mailbox\Value\PausedMailbox;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
+use Nowo\MailKitBundle\Sender\MailAddress;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
@@ -335,6 +336,43 @@ final class MailboxPauseKeepsWorkTest extends TestCase
         self::assertSame([], $this->heldIds());
     }
 
+    public function testADisconnectThatFailsInTheDraftPurgeCountsTheMailboxAsNotRead(): void
+    {
+        // The directory no longer knows the mailbox and its disconnect meets a lock conflict: nothing is deleted this run.
+        $conflict = $this->conflictOn('DELETE FROM mail_kit_mailbox WHERE');
+        $this->mailboxConnection->executeStatement("INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES ('mbx-ana', 'key-left-0000001', 'h', 'released', 't', 'LEFT-1', 1, 0, 0, 0)");
+        $this->ports->mailboxes = [];
+        $conflict['on']         = true;
+
+        $run = new MailboxPurgeRun();
+        self::assertSame(0, $this->sender->purgeOrphanDrafts(2_000_000_000, $run));
+        self::assertSame(1, $run->failed());
+        self::assertTrue($this->mailboxStore->knowsMailbox($this->ana));
+        self::assertSame(1, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send'));
+
+        $conflict['on'] = false;
+        $run            = new MailboxPurgeRun();
+        self::assertSame(0, $this->sender->purgeOrphanDrafts(2_000_000_000, $run));
+        self::assertSame(0, $run->failed());
+        self::assertFalse($this->mailboxStore->knowsMailbox($this->ana));
+    }
+
+    public function testAHoldThatNeverGetsItsRowFailsSoMessengerRetries(): void
+    {
+        // The row exists, so each insert fails, and each update finds nothing to change (a row deleted in between).
+        $this->build();
+        self::assertTrue($this->mailboxStore->hold($this->ana, 'inbox', 'm1', MessageOrigin::Sync));
+        $this->mailboxConnection->executeStatement('CREATE TRIGGER mk_held_gone BEFORE UPDATE ON mail_kit_mailbox_held BEGIN SELECT RAISE(IGNORE); END');
+
+        try {
+            $this->mailboxStore->hold($this->ana, 'inbox', 'm1', MessageOrigin::Sync);
+            self::fail('The hold should fail.');
+        } catch (RuntimeException $failure) {
+            self::assertSame('The held mailbox message changed under every try.', $failure->getMessage());
+        }
+        self::assertSame(['m1'], $this->heldIds());
+    }
+
     #[DataProvider('transactions')]
     public function testALockConflictOfAPauseIsATransientStorageFailure(bool $inTransaction): void
     {
@@ -365,7 +403,7 @@ final class MailboxPauseKeepsWorkTest extends TestCase
         self::assertSame(MailboxStatus::Active, $this->engine->status($this->ana)->status);
 
         // Any other failure of theirs is still best effort.
-        $this->ports->beforeCalled  = static fn (): never => throw new RuntimeException('metering is down');
+        $this->ports->beforeCalled = static fn (): never => throw new RuntimeException('metering is down');
         self::assertFalse($this->engine->disconnect($this->ana)->remoteCleanupFailed, 'already deleted at the provider: the same as deleted');
         self::assertSame(MailboxStatus::Unknown, $this->engine->status($this->ana)->status);
     }
@@ -379,7 +417,9 @@ final class MailboxPauseKeepsWorkTest extends TestCase
             static function (self $test): void {
                 $test->ports->beforeCalled = $test->conflict(...);
             },
-            static fn (self $test): mixed => $test->engine->sweepFolder($test->ana, 'inbox'),
+            static function (self $test): void {
+                $test->engine->sweepFolder($test->ana, 'inbox');
+            },
         ];
         yield 'the message index in a sweep' => [
             static function (self $test): void {
@@ -396,14 +436,18 @@ final class MailboxPauseKeepsWorkTest extends TestCase
                 $test->build(index: $index);
                 $test->graph->after['inbox'] = [['id' => 'm1']];
             },
-            static fn (self $test): mixed => $test->engine->sweepFolder($test->ana, 'inbox'),
+            static function (self $test): void {
+                $test->engine->sweepFolder($test->ana, 'inbox');
+            },
         ];
         yield 'the directory while a message is held' => [
             static function (self $test): void {
                 $test->engine->pause($test->ana);
                 $test->ports->beforeMailbox = $test->conflict(...);
             },
-            static fn (self $test): mixed => $test->engine->fetchMessage($test->ana, 'inbox', new ProviderMessageId('m1'), MessageOrigin::Sync),
+            static function (self $test): void {
+                $test->engine->fetchMessage($test->ana, 'inbox', new ProviderMessageId('m1'), MessageOrigin::Sync);
+            },
         ];
         yield 'the token provider in a round of renewals' => [
             static function (self $test): void {

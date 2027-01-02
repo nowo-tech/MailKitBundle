@@ -43,6 +43,7 @@ nowo_mail_kit:
         decorate: true                 # decorate mailer.mailer + mailer.transports (runtime DSN on every send)
         dsn_provider: null             # service id implementing MailerDsnProviderInterface (null = Instance Settings)
         sender_provider: null          # service id implementing SenderIdentityProviderInterface (null = Instance Settings, 1.5)
+        test_composer: null            # 2.19.0: service id implementing TestMail\TestMailComposerInterface (null = MailKit's text)
         fallback_counts_as_ready: false # MAILER_DSN counts for isOutboundMailReady() when nothing is stored
     dsn:
         allowed_schemes: [smtp, smtps, mailgun, mailgun+api, …, scaleway+smtp]   # sendmail / native / null refused
@@ -100,9 +101,9 @@ nowo_mail_kit:
             max_attachments: 50        # attachments per e-mail (0 … 250)
             max_attachment_bytes: 36700160  # one attachment (≤ 150 MiB, the Graph maximum)
             max_message_bytes: 36700160     # attachments + bodies of one e-mail
-        draft_cleanup:                 # 1.9: after an ambiguous send whose message is still a draft
+        draft_cleanup:                 # 1.9: after an ambiguous send; reports the outcome with an event (2.19.0)
             bus: null                  # Messenger bus of the delayed DeleteGraphDraft (null = read isDraft once more at once)
-            delay_ms: 5000
+            delay_ms: 5000             # a longer Retry-After of Graph counts instead (at most 600 s)
         mailbox_check:                 # 2.10.0: rate limits of GraphMailboxCheckerInterface::check()
             rate_limit: 10             # checks of one mailbox (tenant, client id, address) per rate_interval (1 … 100)
             rate_interval: 1 minute    # sliding window over cache.app
@@ -239,6 +240,7 @@ Unknown keys are rejected. Switches (`mailer.decorate`, `dsn.allow_private_hosts
 | `decorate` | `true` | Registers `nowo_mail_kit.mailer` (decorates `mailer.mailer`, the `MailerInterface`) and `RuntimeTransport` as decorator of `mailer.transports`, so the framework mailer **and** the Messenger `SendEmailMessage` handler use the runtime DSN. With `false`, the framework mailer is untouched; `RuntimeTransport` (fallback = `mailer.transports`), the test e-mail, readiness and the log still work for code that uses them directly. |
 | `dsn_provider` | `null` | Service id of a `MailerDsnProviderInterface`; the default reads the `mailer` settings. Since 1.6, with `sender_provider` also set, Instance Settings becomes optional ([USAGE](USAGE.md#using-it-from-a-ddd--hexagonal-application)). |
 | `sender_provider` | `null` | Since 1.5. Service id of a `Sender\SenderIdentityProviderInterface` (since 1.12, framework-free: `defaultFrom()` / `defaultReplyTo()` return a `Sender\MailAddress`) — the default `From` / `Reply-To` of messages without one. The default reads the `mailer` settings (`MailSettings`). A service, or a decorator of the sender, that does not implement the interface fails the container build; the Mime-typed `Sender\SenderProviderInterface` was removed in 2.0. Without Instance Settings, `dsn_provider` and `sender_provider` are both required. |
+| `test_composer` | `null` | 2.19.0. Service id of a `TestMail\TestMailComposerInterface`: your service writes the subject and body of the test e-mail; MailKit keeps the sender, the recipient, the tag and the transport ([USAGE](USAGE.md#test-e-mail)). Null sends the text of MailKit. |
 | `fallback_counts_as_ready` | `false` | `isOutboundMailReady()` is false while nothing is stored, because `MAILER_DSN` cannot be inspected through the framework transports. Set it to `true` when your `MAILER_DSN` is a real transport. |
 
 ## dsn
@@ -362,7 +364,7 @@ Profile names: letters, digits, `_`, `.`, `-` (at most 64 characters). The conta
 | --- | --- | --- |
 | `mailbox_check.rate_limit` / `mailbox_check.rate_interval` | `10` / `1 minute` | 2.10.0: checks of one mailbox (tenant, client id, address) by `Graph\Check\GraphMailboxCheckerInterface::check()` per window (1 … 100; a relative time such as `1 minute`; sliding window over `cache.app`, with `lock.factory` when available). Beyond it the check calls nothing and answers `rate_limited` with `retryAfter`. See [USAGE — Checking a mailbox](USAGE.md#checking-a-mailbox-before-the-first-send-graphmailboxcheckerinterface). |
 | `mailbox_check.token_rate_limit` / `mailbox_check.token_rate_interval` | `20` / `1 minute` | 2.10.0: checks of one app registration (tenant, client id), whatever the mailbox address, per window (1 … 200). Each check asks Entra for a fresh token; this bounds those requests. The keys do not include the secret. |
-| `draft_cleanup.bus` / `draft_cleanup.delay_ms` | `null` / `5000` | 1.9: after an ambiguous send failure (timeout, 408, 425, 429 or 5xx) whose message still reads as a draft, dispatch a delayed `Graph\Send\DeleteGraphDraft` on this bus (route it to a transport that supports delays); it deletes the message only if it is still a draft. Without a bus the state is read once more at once (a send Exchange completes after that read is still deleted: residual race). Never blocks the worker. |
+| `draft_cleanup.bus` / `draft_cleanup.delay_ms` | `null` / `5000` | 1.9: after an ambiguous send failure (timeout, 408, 425, 429 or 5xx) whose message still reads as a draft, or cannot be read (2.19.0), dispatch a delayed `Graph\Send\DeleteGraphDraft` on this bus (route it to a transport that supports delays); it deletes the message only if it is still a draft and [reports the outcome with an event](USAGE.md#outcome-of-an-unclear-graph-send) (2.19.0). When the dispatch fails, the send is `ambiguous` as well (2.19.0). The HTTP client must not repeat requests by itself ([SECURITY](SECURITY.md#http-clients-that-retry-250-audits-zbu--zbu-v)): MailKit cannot see the repeats of every client. A longer `Retry-After` of Graph counts instead of `delay_ms`, at most 600 s. A 429 with a draft MailKit can delete at once stays retryable and leaves no clean-up. Without a bus there are no events and the state is read once more at once (a send Exchange completes after that read is still deleted: residual race). Never blocks the worker. |
 
 ### graph.inbound
 
@@ -524,7 +526,7 @@ nowo_mail_kit:
 | `limits.max_attachment_bytes` | `26214400` | Ceiling of `MailboxAttachmentReaderInterface::open($maxBytes)`. |
 | `html.remote_images` | `blocked` | `blocked`: remote image URLs move to `data-mail-kit-remote-src` (load them through your image proxy on *Show images*); `dropped`: removed; `allowed`: kept (tracking pixels reach the sender). |
 | `send.stale_claim_seconds` | `300` | A send without progress for this long may be taken over by the next call with its key; an ambiguous submit is reconciled by its draft state after it (30 – 3600). Must exceed 8 × `timeout` (a call may last 4 × `timeout`, and its retry with a fresh token as long again), so no other worker reads the draft state while a submit is still in flight. A holder never submits later than half of it after `sending` was written. Worker clocks should be NTP-synced (skew well under half of it). |
-| `send.retention` | `P7D` | Settled send rows (`sent`, `failed`, `unknown`, `released`) are deleted by `nowo:mail-kit:mailbox:purge` after this; a key reused later is sent again. |
+| `send.retention` | `P7D` | Settled send rows (`sent`, `failed`, `unknown`, `released`) are deleted by `nowo:mail-kit:mailbox:purge` after this; a key reused later is sent again. Look first with [`--dry-run`](USAGE.md#purge-options) (2.19.0). |
 | `send.max_recipients` | `100` | To + Cc + Bcc of one message (at most 500). |
 | `send.max_attachments` / `send.max_attachment_bytes` | `50` / `36700160` | Attachments of one message and the largest one (upload sessions from 2.9 MB; Graph allows 150 MiB). |
 | `send.max_message_bytes` | `36700160` | Bodies plus attachments (Exchange applies its own limit, 35 MB by default). |

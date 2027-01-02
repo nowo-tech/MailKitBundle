@@ -4,7 +4,7 @@
 **Package**: `nowo-tech/mail-kit-bundle`  
 **Last audited**: 2026-12-31 (2.18.0 and the unreleased changes after it)
 
-Scope: every file under `src/`. Audit command: `git ls-files src | wc -l` → **430** (compared with the rows below: no
+Scope: every file under `src/`. Audit command: `git ls-files src | wc -l` → **437** (compared with the rows below: no
 unmapped file, no stale row). Requirement IDs are defined in [`spec.md`](spec.md#functional-requirements) or in the
 linked feature specification.
 
@@ -110,7 +110,9 @@ linked feature specification.
 
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
+| `src/TestMail/TestMailComposerInterface.php` | Test e-mail and Resend | FR-TEST-001 |
 | `src/TestMail/TestMailSender.php` | Test e-mail and Resend | FR-TEST-001 |
+| `src/TestMail/TestMailWriter.php` | Test e-mail and Resend | FR-TEST-001 |
 | `src/TestMail/TestMailGuard.php` | Test e-mail and Resend | FR-TEST-002 |
 | `src/TestMail/TestMailOutcome.php` | Test e-mail and Resend | FR-TEST-002 |
 | `src/TestMail/TestMailResult.php` | Test e-mail and Resend | FR-TEST-002 |
@@ -222,8 +224,11 @@ linked feature specification.
 | Source file | Spec section | Requirement IDs |
 | --- | --- | --- |
 | `src/Graph/ConfiguredGraphMailboxProvider.php` | Microsoft Graph sending | FR-GRS-001 |
+| `src/Graph/Event/GraphDraftCleanupUnresolvedEvent.php` | Microsoft Graph sending | FR-GRS-003 |
+| `src/Graph/Event/GraphDraftFoundSentEvent.php` | Microsoft Graph sending | FR-GRS-003 |
+| `src/Graph/Event/GraphUnsentDraftDeletedEvent.php` | Microsoft Graph sending | FR-GRS-003 |
 | `src/Graph/GraphApiClient.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-006 |
-| `src/Graph/GraphException.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-005, FR-GRS-006 |
+| `src/Graph/GraphException.php` | Microsoft Graph sending | FR-GRS-001, FR-GRS-003, FR-GRS-005, FR-GRS-006 |
 | `src/Graph/GraphMailbox.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphMailboxProviderInterface.php` | Microsoft Graph sending | FR-GRS-001 |
 | `src/Graph/GraphSecret.php` | Microsoft Graph sending | FR-GRS-001 |
@@ -232,7 +237,8 @@ linked feature specification.
 | `src/Graph/Send/DeleteGraphDraft.php` | Microsoft Graph sending | FR-GRS-003 |
 | `src/Graph/Send/DeleteGraphDraftHandler.php` | Microsoft Graph sending | FR-GRS-003 |
 | `src/Graph/Send/GraphAttachment.php` | Microsoft Graph sending | FR-GRS-002 |
-| `src/Graph/Send/GraphMailSender.php` | Microsoft Graph sending | FR-GRS-002, FR-GRS-006 |
+| `src/Graph/Send/GraphDraftState.php` | Microsoft Graph sending | FR-GRS-003 |
+| `src/Graph/Send/GraphMailSender.php` | Microsoft Graph sending | FR-GRS-002, FR-GRS-003, FR-GRS-006 |
 | `src/Graph/Send/GraphOutgoingMail.php` | Microsoft Graph sending | FR-GRS-002 |
 | `src/Graph/Send/GraphRecipient.php` | Microsoft Graph sending | FR-GRS-002 |
 | `src/Graph/Send/GraphSendLimits.php` | Microsoft Graph sending | FR-GRS-002 |
@@ -326,7 +332,7 @@ linked feature specification.
 | `src/Concurrency/StorageConflicts.php` | Storage-conflict classifier on top of transaction-doctrine's (deadlock, lock wait, serialization, transient runner failure, lost savepoint; never unique violations or lost connections) | FR-CONC-001 |
 | `src/EventListener/MailKitConflictListener.php` | Conflict answer (409 / 503 + `X-Conflict-Code` `CONFLICT_001` / `CONFLICT_002`) on the bundle's own routes | FR-CONC-001 |
 | `src/Concurrency/SavepointWrites.php` | Single-statement writes in savepoints inside a host transaction (Graph inbound store, mailbox store) | FR-CONC-001, FR-MBX-008 |
-| `src/Concurrency/DispatchFailures.php` | Cause of a failed Messenger dispatch behind synchronous transports (sweep rounds) | FR-MBX-002 |
+| `src/Concurrency/DispatchFailures.php` | Cause of a failed Messenger dispatch behind synchronous transports (sweep rounds, Graph draft clean-up) | FR-MBX-002, FR-GRS-003 |
 
 ## Delegated mailboxes: host ports and services
 
@@ -635,6 +641,7 @@ linked feature specification.
 | --- | --- | --- |
 | `src/Mailbox/Contract/MailboxPurgeHoldInterface.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-012 |
 | `src/Mailbox/Event/MailboxAttachmentUnavailableEvent.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-013 |
+| `src/Mailbox/Engine/MailboxAbsence.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-012 |
 | `src/Mailbox/Infrastructure/Store/MailboxPurgeRun.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-012 |
 | `src/Mailbox/Port/NoMailboxPurgeHold.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-012 |
 | `src/Mailbox/Value/AttachmentUnavailableReason.php` | Mailbox purge and synced message details (2.15.0 – 2.17.0) | FR-MBX-013 |
@@ -648,14 +655,14 @@ linked feature specification.
 | Settings | 6 | 6 |
 | DSN and sender | 18 | 18 |
 | Delivery | 5 | 5 |
-| Test e-mail and Resend | 7 | 7 |
+| Test e-mail and Resend | 9 | 9 |
 | Sent-mail log | 14 | 14 |
 | Readiness | 6 | 6 |
 | Admin UI | 20 | 20 |
 | Events | 5 | 5 |
 | Personal data (GDPR) | 17 | 17 |
 | Branded e-mail | 7 | 7 |
-| Microsoft Graph sending | 29 | 29 |
+| Microsoft Graph sending | 33 | 33 |
 | Microsoft Graph inbound | 28 | 28 |
 | Open and click tracking | 30 | 30 |
 | Concurrency | 4 | 4 |
@@ -676,5 +683,5 @@ linked feature specification.
 | Raw inbound messages (2.14.0) | 13 | 13 |
 | Internal-sender verdict (2.15.0) | 11 | 11 |
 | Credential health (2.16.0) | 14 | 14 |
-| Mailbox purge and synced message details (2.15.0 – 2.17.0) | 6 | 6 |
-| **Total** | **430** | **430** |
+| Mailbox purge and synced message details (2.15.0 – 2.17.0) | 7 | 7 |
+| **Total** | **437** | **437** |

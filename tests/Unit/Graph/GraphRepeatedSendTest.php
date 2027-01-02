@@ -68,7 +68,7 @@ final class GraphRepeatedSendTest extends TestCase
             self::assertSame([GraphException::REASON_AMBIGUOUS, false], [$e->reason, $e->isRetryable()]);
         }
         self::assertCount(0, $this->mock->matching('/messages/draft-', 'DELETE'));
-        self::assertCount($noSecondToken ? 0 : 1, $this->bus->messages);
+        self::assertCount(1, $this->bus->messages, 'also when the state cannot be read (2.19.0)');
     }
 
     public function testAMessageThatWasSentIsASuccess(): void

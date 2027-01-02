@@ -182,7 +182,7 @@ final class MailKitController extends AbstractController
     public function sendTest(Request $request): Response
     {
         $this->guardAction($request, SettingsActions::MAILER_TEST, MailerSettingsSection::NAME);
-        $result = $this->rateLimited($request) ? new TestMailResult(TestMailOutcome::RateLimited) : $this->testMail->sendMailer(null, $this->guard->user());
+        $result = $this->rateLimited($request) ? new TestMailResult(TestMailOutcome::RateLimited) : $this->testMail->sendMailer(null, $this->guard->user(), $request->getLocale());
         $this->flashResult($result);
 
         return $this->backTo(MailerSettingsSection::NAME);
@@ -232,7 +232,7 @@ final class MailKitController extends AbstractController
     public function resendTest(Request $request): Response
     {
         $this->guardAction($request, SettingsActions::RESEND_TEST, MailerSettingsSection::NAME);
-        $result = $this->rateLimited($request) ? new TestMailResult(TestMailOutcome::RateLimited) : $this->testMail->sendResend(null, $this->guard->user());
+        $result = $this->rateLimited($request) ? new TestMailResult(TestMailOutcome::RateLimited) : $this->testMail->sendResend(null, $this->guard->user(), $request->getLocale());
         $this->flashResult($result);
 
         return $this->backTo(MailerSettingsSection::NAME);

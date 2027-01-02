@@ -672,24 +672,38 @@ final class MailboxSyncEngine implements MailboxSyncInterface
      */
     public function active(MailboxId $mailbox): ?array
     {
+        $found = $this->peek($mailbox);
+        if ($found === MailboxAbsence::GoneFromDirectory) {
+            $this->disconnect($mailbox);
+        } elseif ($found === MailboxAbsence::PausedByHost) {
+            $this->store->pauseByHost($mailbox);
+        }
+
+        return $found instanceof MailboxAbsence ? null : $found;
+    }
+
+    /**
+     * The same answer as {@see active()} without its writes (2.19.0, the dry run of the purge): nothing is disconnected or
+     * paused.
+     *
+     * @return array{0: MailboxSettings, 1: MailboxGatewayInterface, 2: MailboxSession}|MailboxAbsence
+     */
+    public function peek(MailboxId $mailbox): array|MailboxAbsence
+    {
         $row = $this->store->mailbox($mailbox);
         if ($row === null || $row['status'] !== MailboxStatus::Active) {
-            return null;
+            return MailboxAbsence::NotActive;
         }
         $settings = $this->directory->mailbox($mailbox);
         if (!$settings instanceof MailboxSettings) {
-            $this->disconnect($mailbox);
-
-            return null;
+            return MailboxAbsence::GoneFromDirectory;
         }
         if ($settings->paused) {
-            $this->store->pauseByHost($mailbox);
-
-            return null;
+            return MailboxAbsence::PausedByHost;
         }
         $gateway = $this->gateways[$settings->provider->value] ?? null;
         if (!$gateway instanceof MailboxGatewayInterface) {
-            return null;
+            return MailboxAbsence::NotActive;
         }
 
         return [$settings, $gateway, new MailboxSession($mailbox, $settings->provider, $settings->address, $row['account_hash'], $this->tokens, $this->observer, $this->logger)];

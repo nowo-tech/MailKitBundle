@@ -2110,6 +2110,7 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         decorate?: bool|Param, // Decorate the framework mailer (mailer.mailer) and transports (mailer.transports) so every send resolves the DSN at runtime. false = only the MailKit services are available. // Default: true
  *         dsn_provider?: scalar|Param|null, // Service id implementing MailerDsnProviderInterface; null = the Instance Settings provider (mailer section). // Default: null
  *         sender_provider?: scalar|Param|null, // Service id implementing Sender\SenderIdentityProviderInterface (default From / Reply-To; the Mime-typed SenderProviderInterface was removed in 2.0); null = the Instance Settings mailer section. Since 1.5. // Default: null
+ *         test_composer?: scalar|Param|null, // 2.19.0: service id implementing TestMail\TestMailComposerInterface: the host writes the content of the test e-mail (MailKit keeps the sender, recipient, tag and transport); null = the text of MailKit. // Default: null
  *         fallback_counts_as_ready?: bool|Param, // Treat the framework transport (MAILER_DSN) as deliverable for isOutboundMailReady() when no runtime DSN is stored. // Default: false
  *     },
  *     dsn?: array{ // Validation of the DSNs stored from the admin UI (the framework MAILER_DSN fallback is trusted ops configuration).
@@ -2177,9 +2178,9 @@ use Symfony\Component\Config\Loader\ParamConfigurator as Param;
  *         http_client?: scalar|Param|null, // HTTP client service id. Keep the decorated "http_client" so HttpLog counts the calls under the outbound provider you declare for graph.microsoft.com, login.microsoftonline.com and the upload hosts (e.g. microsoft_graph); HttpLog never records bodies, query strings or headers. // Default: "http_client"
  *         token_cache?: scalar|Param|null, // PSR-6 cache pool service id of the access tokens (cached until 5 minutes before expiry). Use an encrypted pool (SodiumMarshaller) when the cache is shared. // Default: "cache.app"
  *         timeout?: float|Param, // Idle deadline of one Graph / token call, in seconds (REQ-RUNTIME-001). // Default: 30.0
- *         draft_cleanup?: array{ // 1.9: after an ambiguous send failure (timeout, 5xx, 429 / 503) whose message still reads as a draft, a delayed DeleteGraphDraft message deletes it later only if it is still a draft. Without a bus the state is read once more at once (residual race).
+ *         draft_cleanup?: array{ // 1.9: after an ambiguous send failure (timeout, 5xx, 429 / 503), a delayed DeleteGraphDraft message deletes the draft later only if it is still a draft and reports the outcome with an event (2.19.0). Without a bus the state is read once more at once (residual race).
  *             bus?: scalar|Param|null, // Messenger bus service id of the delayed clean-up (route DeleteGraphDraft to a transport that supports delays); null = no delayed clean-up. // Default: null
- *             delay_ms?: int|Param, // Delay of the clean-up message. // Default: 5000
+ *             delay_ms?: int|Param, // Delay of the clean-up message; a longer Retry-After of Graph counts instead (at most 600 s). // Default: 5000
  *         },
  *         upload_hosts?: list<scalar|Param|null>,
  *         limits?: array{

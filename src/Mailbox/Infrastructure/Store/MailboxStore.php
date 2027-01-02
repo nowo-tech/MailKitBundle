@@ -110,6 +110,12 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     /** Settled rows that still name a draft: the cut-off, `released` and `failed`. */
     private const ORPHAN_DRAFTS = 'updated_at < ? AND status IN (?, ?) AND provider_message_id IS NOT NULL';
 
+    /** Send states a purge deletes past the retention. */
+    private const SETTLED = [SendState::Sent->value, SendState::Failed->value, SendState::Unknown->value, SendState::Released->value];
+
+    /** Mailboxes per page of a dry run (2.19.0). */
+    private const PREVIEW_PAGE = 500;
+
     /** SQL test of the `folder_missing` state, with or without a provider code (2.13.0). */
     private const IS_MISSING = "SUBSTR(sync_error, 1, 14) = '" . MailboxProviderFailure::FOLDER_MISSING . "'";
 
@@ -282,11 +288,13 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $connection = $this->connection();
         $deleted    = 0;
         $held       = [];
+
+        [$only, $onlyArgs] = $this->onlyMailbox($run);
         do {
             $exclude = array_keys($held);
             $rows    = $connection->fetchAllAssociative(
-                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->linkTable() . ' WHERE recorded_at < ?' . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY recorded_at', $batch),
-                [$before, ...array_map('strval', $exclude)],
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key FROM ' . $this->linkTable() . ' WHERE recorded_at < ?' . $only . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY recorded_at', $batch),
+                [$before, ...$onlyArgs, ...array_map('strval', $exclude)],
             );
             $batchDeleted = 0;
             $newlyHeld    = [];
@@ -788,12 +796,14 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $connection = $this->connection();
         $deleted    = 0;
         $held       = [];
+
+        [$only, $onlyArgs] = $this->onlyMailbox($run);
         do {
             $exclude   = array_keys($held);
             $mailboxes = [];
             foreach ($connection->fetchFirstColumn(
-                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT DISTINCT mailbox_id FROM ' . $this->writerTable() . ' WHERE recorded_at < ?' . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY mailbox_id', $batch),
-                [$before, ...array_map('strval', $exclude)],
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT DISTINCT mailbox_id FROM ' . $this->writerTable() . ' WHERE recorded_at < ?' . $only . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY mailbox_id', $batch),
+                [$before, ...$onlyArgs, ...array_map('strval', $exclude)],
             ) as $mailbox) {
                 $mailboxes[] = (string) $mailbox;
             }
@@ -944,19 +954,19 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
 
     /**
      * Settled rows (`released`, `failed`) not updated since `$before` that still name a draft (audit ZAV-I4), without
-     * those of the mailboxes in `$exclude` (2.17.0).
+     * those of the mailboxes in `$exclude` (2.17.0), or only those of `$only` (2.19.0).
      *
      * @param list<int|string> $exclude
      *
      * @return list<array{mailbox_id: string, idempotency_key: string, token: string, status: SendState, draft: string}>
      */
-    public function orphanDrafts(int $before, int $limit = 500, array $exclude = []): array
+    public function orphanDrafts(int $before, int $limit = 500, array $exclude = [], ?MailboxId $only = null): array
     {
         $connection = $this->connection();
         $rows       = [];
         foreach ($connection->fetchAllAssociative(
-            $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key, claim_token, status, provider_message_id FROM ' . $this->sendTable() . ' WHERE ' . self::ORPHAN_DRAFTS . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY updated_at', $limit),
-            [$before, SendState::Released->value, SendState::Failed->value, ...array_map('strval', $exclude)],
+            $connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id, idempotency_key, claim_token, status, provider_message_id FROM ' . $this->sendTable() . ' WHERE ' . self::ORPHAN_DRAFTS . ($only instanceof MailboxId ? ' AND mailbox_id = ?' : '') . ($exclude !== [] ? ' AND mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY updated_at', $limit),
+            [$before, SendState::Released->value, SendState::Failed->value, ...($only instanceof MailboxId ? [$only->value] : []), ...array_map('strval', $exclude)],
         ) as $row) {
             $rows[] = [
                 'mailbox_id'      => (string) $row['mailbox_id'],
@@ -1052,18 +1062,14 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $run ??= new MailboxPurgeRun();
         $batch      = max(1, $batch);
         $connection = $this->connection();
-        $settled    = [SendState::Sent->value, SendState::Failed->value, SendState::Unknown->value, SendState::Released->value];
-        $in         = implode(', ', array_fill(0, count($settled), '?'));
-        $keep       = $keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '';
-        $keepArgs   = $keepDrafts ? [SendState::Released->value, SendState::Failed->value] : [];
         $deleted    = 0;
         $held       = [];
-        $where      = 'updated_at < ? AND status IN (' . $in . ')' . $keep;
-        $args       = [$before, ...$settled, ...$keepArgs];
+
+        [$where, $args] = $this->settledSends($before, $keepDrafts, $run);
         if ($this->writerTableExists()) {
             // A mailbox kept here stays kept for its sends, whatever the hook answers next: a send deleted without its
             // writer pass would leave a writer that never gets its message id (audit ZRX-L2).
-            $held = $this->purgeWritersOfSends($connection, $before, $batch, $settled, $run);
+            $held = $this->purgeWritersOfSends($connection, $before, $batch, self::SETTLED, $run);
             $run->sendsPurged($before);
             if ($held !== []) {
                 $run->keep(MailboxPurgeRun::SENDS, $this->countIn($connection, $this->sendTable(), $where, $args, array_keys($held)));
@@ -1103,6 +1109,111 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     }
 
     /**
+     * True when any table has a row of the mailbox (2.19.0). The host's directory is not asked.
+     */
+    public function knowsMailbox(MailboxId $mailbox): bool
+    {
+        $connection = $this->connection();
+        foreach ($this->presentTables() as $table) {
+            if ($connection->fetchOne($connection->getDatabasePlatform()->modifyLimitQuery('SELECT mailbox_id FROM ' . $table . ' WHERE mailbox_id = ?', 1), [$mailbox->value]) !== false) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Counts on `$run` what {@see purgeSends()}, {@see purgeWriters()} and {@see purgeTrackedLinks()} would delete, per
+     * mailbox (2.19.0, `--dry-run`). Reads only: no transaction, no row lock. The hold hook is asked once per page of
+     * mailboxes and kind; the rows of a kept mailbox count as kept. A writer that goes for two reasons (with its send, and
+     * by its own retention) counts once. With `$keepDrafts`, the rows that still name a draft are counted by the pass that
+     * reads the drafts; here only those of a kept mailbox.
+     *
+     * @param int $before cut-off of the sends (UNIX seconds)
+     * @param int|null $writersBefore cut-off of the writers (null: no retention of their own)
+     * @param int|null $linksBefore cut-off of the tracked links (null: not purged)
+     */
+    public function previewPurge(int $before, bool $keepDrafts, ?int $writersBefore, ?int $linksBefore, MailboxPurgeRun $run): void
+    {
+        [$where, $args] = $this->settledSends($before, $keepDrafts, $run);
+        $this->previewRows($run, MailboxPurgeRun::SENDS, $this->sendTable(), $where, $args);
+        if ($keepDrafts) {
+            $this->previewRows($run, MailboxPurgeRun::DRAFTS, $this->sendTable(), self::ORPHAN_DRAFTS, [$before, SendState::Released->value, SendState::Failed->value], true);
+        }
+        if ($this->writerTableExists()) {
+            [$where, $args] = $this->writersGoingWithTheirSend($before);
+            if ($writersBefore !== null) {
+                $where = '((' . $where . ') OR ' . $this->writerTable() . '.recorded_at < ?)';
+                $args  = [...$args, $writersBefore];
+            }
+            $this->previewRows($run, MailboxPurgeRun::WRITERS, $this->writerTable(), $where, $args);
+        }
+        if ($linksBefore !== null && $this->tableExists($this->linkTable())) {
+            $this->previewRows($run, MailboxPurgeRun::LINKS, $this->linkTable(), 'recorded_at < ?', [$linksBefore]);
+        }
+    }
+
+    /**
+     * Counts the rows of `$table` matching `$where` per mailbox, a page of mailboxes at a time.
+     *
+     * @param MailboxPurgeRun::DRAFTS|MailboxPurgeRun::LINKS|MailboxPurgeRun::SENDS|MailboxPurgeRun::WRITERS $what
+     * @param list<int|string> $args
+     * @param bool $heldOnly count only the mailboxes the hook keeps
+     */
+    private function previewRows(MailboxPurgeRun $run, string $what, string $table, string $where, array $args, bool $heldOnly = false): void
+    {
+        $connection = $this->connection();
+        $column     = $table . '.mailbox_id';
+        $last       = null;
+
+        [$only, $onlyArgs] = $this->onlyMailbox($run, $column);
+        do {
+            /** @var array<int|string, int> $counts a numeric mailbox id becomes an integer key */
+            $counts = [];
+            foreach ($connection->fetchAllAssociative(
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT ' . $column . ' AS mailbox_id, COUNT(*) AS due FROM ' . $table . ' WHERE ' . $where . $only . ($last !== null ? ' AND ' . $column . ' > ?' : '') . ' GROUP BY ' . $column . ' ORDER BY ' . $column, self::PREVIEW_PAGE),
+                [...$args, ...$onlyArgs, ...($last !== null ? [$last] : [])],
+            ) as $row) {
+                $last          = (string) $row['mailbox_id'];
+                $counts[$last] = (int) $row['due'];
+            }
+            $held = $run->held(array_map('strval', array_keys($counts)), $connection);
+            foreach ($counts as $mailbox => $due) {
+                if (isset($held[$mailbox]) || !$heldOnly) {
+                    $run->count((string) $mailbox, $what, $due, isset($held[$mailbox]));
+                }
+            }
+        } while (count($counts) === self::PREVIEW_PAGE);
+    }
+
+    /**
+     * The condition (and its parameters) of the send rows a purge deletes: settled, not updated since `$before`, of the
+     * run's mailbox; with `$keepDrafts` without those that still name a draft.
+     *
+     * @return array{0: string, 1: list<int|string>}
+     */
+    private function settledSends(int $before, bool $keepDrafts, MailboxPurgeRun $run): array
+    {
+        [$only, $onlyArgs] = $this->onlyMailbox($run);
+
+        return [
+            'updated_at < ? AND status IN (' . $this->marks(self::SETTLED) . ')' . ($keepDrafts ? ' AND NOT (status IN (?, ?) AND provider_message_id IS NOT NULL)' : '') . $only,
+            [$before, ...self::SETTLED, ...($keepDrafts ? [SendState::Released->value, SendState::Failed->value] : []), ...$onlyArgs],
+        ];
+    }
+
+    /**
+     * The condition that limits a purge to the run's mailbox (2.19.0); empty for every mailbox.
+     *
+     * @return array{0: string, 1: list<string>}
+     */
+    private function onlyMailbox(MailboxPurgeRun $run, string $column = 'mailbox_id'): array
+    {
+        return $run->only instanceof MailboxId ? [' AND ' . $column . ' = ?', [$run->only->value]] : ['', []];
+    }
+
+    /**
      * The writers of the sends {@see purgeSends()} is about to delete (2.11.0 / 2.11.1 rules), per batch of their
      * mailboxes (2.17.0): the hold hook is asked inside the unit of work that updates and deletes them; the writers of
      * a kept mailbox are left as they are. Returns the kept mailboxes.
@@ -1126,12 +1237,14 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         $due           = $writer . '.provider_message_id IS NULL AND EXISTS (SELECT 1 FROM ' . $send . ' WHERE ' . $same . ' AND ' . $send . '.status IN (' . $in . ') AND ' . $send . '.updated_at < ?)';
         $dueArgs       = [...$settled, $before];
         $held          = [];
+
+        [$only, $onlyArgs] = $this->onlyMailbox($run, $writer . '.mailbox_id');
         do {
             $exclude   = array_keys($held);
             $mailboxes = [];
             foreach ($connection->fetchFirstColumn(
-                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT DISTINCT ' . $writer . '.mailbox_id FROM ' . $writer . ' WHERE ' . $due . ($exclude !== [] ? ' AND ' . $writer . '.mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY ' . $writer . '.mailbox_id', $batch),
-                [...$dueArgs, ...array_map('strval', $exclude)],
+                $connection->getDatabasePlatform()->modifyLimitQuery('SELECT DISTINCT ' . $writer . '.mailbox_id FROM ' . $writer . ' WHERE ' . $due . $only . ($exclude !== [] ? ' AND ' . $writer . '.mailbox_id NOT IN (' . $this->marks($exclude) . ')' : '') . ' ORDER BY ' . $writer . '.mailbox_id', $batch),
+                [...$dueArgs, ...$onlyArgs, ...array_map('strval', $exclude)],
             ) as $mailbox) {
                 $mailboxes[] = (string) $mailbox;
             }
@@ -1266,11 +1379,7 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
         // @igor-ignore - Closure runs synchronously inside run(); it is not stored on the service.
         DoctrineTransactionRunner::forConnection($connection, null, $this->logger)->run(function () use ($connection, $mailbox, &$deleted): void {
             $deleted = 0;
-            foreach ($this->tables() as $table) {
-                if (($table === $this->writerTable() || $table === $this->linkTable()) && !$this->tableExists($table)) {
-                    // 2.11.0: a host that never sends on behalf may not have created it.
-                    continue;
-                }
+            foreach ($this->presentTables() as $table) {
                 $deleted += (int) $connection->executeStatement('DELETE FROM ' . $table . ' WHERE mailbox_id = ?', [$mailbox->value]);
             }
         });
@@ -1471,6 +1580,23 @@ final class MailboxStore implements MailboxWriterPersonalDataInterface
     private function text(mixed $value): ?string
     {
         return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
+     * The tables that exist: a host that never sends on behalf may not have created the two of 2.11.0.
+     *
+     * @return list<string>
+     */
+    private function presentTables(): array
+    {
+        $tables = [];
+        foreach ($this->tables() as $table) {
+            if (($table !== $this->writerTable() && $table !== $this->linkTable()) || $this->tableExists($table)) {
+                $tables[] = $table;
+            }
+        }
+
+        return $tables;
     }
 
     /**

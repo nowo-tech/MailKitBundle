@@ -227,7 +227,7 @@ Applications role still shows up as `ErrorSendAsDenied` on the first send.
 | `send failed with HTTP 403 (ErrorSendAsDenied)` | `Mail.Send` missing or restricted (also after a mailbox check answered `ok`: the check does not test sending). |
 | `create subscription failed with HTTP 400 (ValidationError)` | Graph could not validate the notification URL: not public HTTPS, blocked, behind authentication, or slower than 10 s. |
 | Notifications answered 403 | The `clientState` does not match a stored subscription (subscription created by another environment / database): run `nowo:mail-kit:graph:subscriptions --mailbox-profile=<name> --delete`, then the same command without `--delete`, to create it again. Without `--mailbox-profile`, `--delete` removes the subscriptions of **every** inbound profile. |
-| `failed with HTTP 429` | Graph throttling: MailKit reports `retryAfter`; let Messenger retry later. |
+| `failed with HTTP 429` | Graph throttling: MailKit reports `retryAfter`; let Messenger retry later. On the send itself the error is retryable only when MailKit could delete the draft; otherwise it is `ambiguous` ([USAGE](USAGE.md#outcome-of-an-unclear-graph-send)). |
 | Messages land as **Drafts** and stay there | The send call failed after the draft was created and the draft could not be deleted; check the logs (profile, operation, request-id). |
 
 Every error carries the Graph `request-id` when Graph sent one; Microsoft support needs it.

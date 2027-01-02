@@ -8,11 +8,14 @@ use Nowo\MailKitBundle\Log\SentMailRecorder;
 use Nowo\MailKitBundle\Log\SentMailRepository;
 use Nowo\MailKitBundle\Settings\MailSettings;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\KernelTestCase;
+use Nowo\MailKitBundle\Tests\Support\HostTestMailComposer;
 use Nowo\MailKitBundle\Tests\Support\ResendApiMock;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\Mime\Email;
+
+use function array_column;
 
 /**
  * Admin UI: the mailer section of Instance Settings with the MailKit fields and actions, the test e-mail action
@@ -69,6 +72,25 @@ final class AdminUiTest extends KernelTestCase
         $sent = $this->store($kernel)->sentVia('default');
         self::assertCount(1, $sent);
         self::assertSame('mail_kit_test', $this->connection($kernel)->fetchOne('SELECT tag FROM mail_kit_sent_mail'));
+    }
+
+    public function testTheTestActionGivesTheLocaleOfThePageToTheHostsComposer(): void
+    {
+        $kernel = $this->bootKernel(['mailer' => ['test_composer' => HostTestMailComposer::class]], extra: static function (ContainerConfigurator $container): void {
+            $container->services()->set(HostTestMailComposer::class)->public();
+        });
+        $this->settings($kernel)->save('mailer', ['from' => 'noreply@example.com', 'test_recipient' => 'qa@example.com']);
+        $client = $this->client($kernel);
+        $client->followRedirects();
+        $crawler = $client->request('GET', '/admin/settings/sections/mailer');
+        $client->submit($crawler->filter('[data-testid="nowo_mail_kit_test"]')->closest('form')?->form() ?? self::fail('No action form.'));
+
+        $this->assertResponseStatus($client, 200);
+        $message = $this->store($kernel)->sentVia('fallback')[0]->getOriginalMessage();
+        self::assertInstanceOf(Email::class, $message);
+        self::assertSame('Host subject', $message->getSubject());
+        self::assertSame([$client->getRequest()->getLocale()], array_column($this->service($kernel, HostTestMailComposer::class)->calls, 'locale'));
+        self::assertSame('mail_kit_test', $this->connection($kernel)->fetchOne('SELECT tag FROM mail_kit_sent_mail'), 'MailKit sets the tag');
     }
 
     public function testTheTestActionUsesTheUserAddressAndReportsMissingSenders(): void

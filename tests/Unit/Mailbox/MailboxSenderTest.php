@@ -33,7 +33,9 @@ use Nowo\MailKitBundle\Mailbox\Value\OutgoingKind;
 use Nowo\MailKitBundle\Mailbox\Value\OutgoingMailboxMail;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderCall;
 use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
+use Nowo\MailKitBundle\Mailbox\Value\SentMessage;
 use Nowo\MailKitBundle\Sender\MailAddress;
+use Nowo\MailKitBundle\Tests\Support\FullTemporaryDisk;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
@@ -50,7 +52,9 @@ use function array_filter;
 use function array_map;
 use function array_slice;
 use function array_values;
+use function base64_encode;
 use function count;
+use function explode;
 use function str_contains;
 use function str_ends_with;
 use function str_repeat;
@@ -136,6 +140,34 @@ final class MailboxSenderTest extends TestCase
         } catch (MailboxSendKeyConflict) {
         }
         self::assertSame(['DRAFT-1'], $this->graph->drafts);
+    }
+
+    public function testAnAttachmentCutByAFullDiskIsNeverSent(): void
+    {
+        $bytes = str_repeat('0123456789', 10);
+        $send  = fn (): SentMessage => $this->sender->send($this->ana, $this->mail(attachments: [OutgoingAttachment::fromString($bytes, 'plan.txt', 'text/plain')]));
+
+        foreach ([0, 40, 99] as $room) {
+            $failure = FullTemporaryDisk::during($room, static function () use ($send): ?MailboxProviderFailure {
+                try {
+                    $send();
+                } catch (MailboxProviderFailure $failure) {
+                    return $failure;
+                }
+
+                return null;
+            });
+            self::assertInstanceOf(MailboxProviderFailure::class, $failure, (string) $room);
+            self::assertTrue($failure->isRetryable());
+            self::assertSame([1, 0], [FullTemporaryDisk::$opened, FullTemporaryDisk::$open], 'the partial file is closed');
+            self::assertNull($this->mailboxStore->sendRow($this->ana, self::KEY), 'the key is still free');
+            self::assertSame([], $this->graph->drafts);
+        }
+
+        // The retry, with the same key, sends the whole file.
+        $send();
+        self::assertSame(['DRAFT-1'], $this->graph->sendCalls);
+        self::assertSame(base64_encode($bytes), $this->graph->added['DRAFT-1'][0]['contentBytes']);
     }
 
     public function testRepliesAndForwardsPutTheHostsRecipientsAndBodyOnTheDraft(): void
@@ -1080,6 +1112,76 @@ final class MailboxSenderTest extends TestCase
         self::assertSame(['key-other-000001'], $this->mailboxConnection->fetchFirstColumn('SELECT idempotency_key FROM mail_kit_mailbox_send'));
         self::assertSame(0, $command->execute([]));
         self::assertSame(0, (int) $this->mailboxConnection->fetchOne('SELECT COUNT(*) FROM mail_kit_mailbox_send'), 'without --drafts every settled row goes');
+    }
+
+    public function testADryRunWithDraftsReadsThemAndWritesNothing(): void
+    {
+        // 2.19.0: one read per leftover draft; no DELETE at the provider, no write here (no disconnect, no pause).
+        foreach (['mbx-gone', 'mbx-paused', 'mbx-off', 'mbx-bad', 'mbx-held'] as $mailbox) {
+            $this->mailboxStore->insertMailbox(new MailboxId($mailbox), MailboxProvider::Graph);
+        }
+        $this->mailboxStore->pauseByHost(new MailboxId('mbx-off'));
+        $this->ports->add(MemoryMailboxPorts::settings('mbx-paused', paused: true));
+        $this->ports->add(MemoryMailboxPorts::settings('mbx-bad'));
+        $this->ports->add(MemoryMailboxPorts::settings('mbx-held'));
+        $drafts = ['LEFT-1' => 'mbx-ana', 'SENT-1' => 'mbx-ana', 'GONE-1' => 'mbx-ana', 'ERR-1' => 'mbx-ana', 'OUT-1' => 'mbx-gone', 'OUT-2' => 'mbx-gone', 'OUT-3' => 'mbx-paused', 'OUT-4' => 'mbx-off', 'OUT-5' => 'mbx-bad', 'OUT-6' => 'mbx-held'];
+        foreach ($drafts as $draft => $mailbox) {
+            $this->mailboxConnection->executeStatement('INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, 1, 0, 0, 0)', [$mailbox, 'key-' . $draft . '-000001', 'h', 'released', 't', $draft]);
+            if ($draft !== 'GONE-1') {
+                $this->graph->messages[$draft] = MailboxGraphFake::message($draft, ['isDraft' => $draft !== 'SENT-1']);
+            }
+        }
+        $this->graph->override      = static fn (string $method, string $path): ?MockResponse => str_contains($path, 'ERR-1') ? MailboxGraphFake::json([], 500) : null;
+        $this->ports->beforeMailbox = static fn (MailboxId $id): null => $id->value === 'mbx-bad' ? throw new RuntimeException('ana@example.com') : null;
+        $this->clock->modify('+8 days');
+        $rows = fn (): array => [
+            $this->mailboxConnection->fetchAllAssociative('SELECT * FROM mail_kit_mailbox ORDER BY mailbox_id'),
+            $this->mailboxConnection->fetchAllAssociative('SELECT * FROM mail_kit_mailbox_send ORDER BY idempotency_key'),
+        ];
+        $before = $rows();
+
+        $command = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, $this->sender, null, null, false, new RecordingPurgeHold(['mbx-held']), $this->log));
+        self::assertSame(1, $command->execute(['--drafts' => true, '--dry-run' => true]), 'a mailbox failed, as in a real run');
+        self::assertSame([
+            'Dry run: nothing is deleted.',
+            'Mailbox mbx-ana: 3 send row(s), 1 leftover draft(s), 0 writer row(s), 0 tracked link row(s).',
+            'Mailbox mbx-gone: the directory no longer knows it; a run with --drafts disconnects it and deletes all its rows.',
+            'Mailbox mbx-held, kept: 0 send row(s), 1 row(s) with a draft, 0 writer row(s), 0 tracked link row(s).',
+            'Total: 3 send row(s), 1 leftover draft(s), 0 writer row(s), 0 tracked link row(s).',
+            '1 row(s) kept.',
+            '1 leftover draft(s) could not be read; not counted.',
+            '1 mailbox(es) failed; see the log.',
+            '',
+        ], explode("\n", $command->getDisplay()));
+        self::assertSame($before, $rows());
+        self::assertSame([], $this->graph->deleted);
+        self::assertCount(0, $this->graph->matching('/me/messages', 'DELETE'));
+        self::assertCount(0, $this->graph->matching('OUT-'), 'no call for a mailbox that is not usable');
+
+        // One mailbox: the others are neither read nor asked for.
+        $this->graph->requests = [];
+        self::assertSame(0, $command->execute(['--drafts' => true, '--mailbox' => 'mbx-paused', '--dry-run' => true]));
+        self::assertSame([], $this->graph->requests);
+        self::assertStringNotContainsString('mbx-ana', $command->getDisplay());
+
+        // The real run deletes what was announced, and disconnects the mailbox the directory no longer knows.
+        self::assertSame(0, $command->execute(['--drafts' => true, '--mailbox' => 'mbx-ana']));
+        self::assertStringContainsString("1 leftover draft(s) deleted.\n3 send row(s) deleted.\n", $command->getDisplay());
+        self::assertSame(['LEFT-1'], $this->graph->deleted);
+        self::assertSame(1, $command->execute(['--drafts' => true]));
+        self::assertFalse($this->mailboxStore->knowsMailbox(new MailboxId('mbx-gone')));
+        self::assertSame(['key-ERR-1-000001', 'key-OUT-3-000001', 'key-OUT-4-000001', 'key-OUT-5-000001', 'key-OUT-6-000001'], $this->mailboxConnection->fetchFirstColumn('SELECT idempotency_key FROM mail_kit_mailbox_send ORDER BY idempotency_key'));
+    }
+
+    public function testADryRunCountsADraftWhoseReadThrowsAsNotRead(): void
+    {
+        $this->mailboxConnection->executeStatement("INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES ('mbx-ana', 'key-left-0000001', 'h', 'released', 't', 'LEFT-1', 1, 0, 0, 0)");
+        $this->ports->revoked['mbx-ana'] = GrantFailureReason::Revoked;
+
+        $run = new MailboxPurgeRun(dryRun: true);
+        self::assertSame(0, $this->sender->purgeOrphanDrafts($this->clock->now()->getTimestamp(), $run));
+        self::assertSame([1, 0], [$run->unread(), $run->failed()]);
+        self::assertSame([], $run->preview());
     }
 
     public function testAMailboxTheDirectoryCannotAnswerForDoesNotStopTheDraftPurge(): void

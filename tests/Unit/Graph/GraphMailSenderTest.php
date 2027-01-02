@@ -26,6 +26,7 @@ use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\HttpClient\Exception\TransportException;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\Messenger\Envelope;
+use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Messenger\Stamp\DelayStamp;
 
@@ -340,10 +341,10 @@ final class GraphMailSenderTest extends TestCase
         $this->assertFailure($this->mail(), GraphException::REASON_AMBIGUOUS);
         self::assertCount(0, $this->mock->matching('/messages/draft-', 'DELETE'));
         self::assertCount(1, $this->mock->matching('$select=isDraft', 'GET'));
-        self::assertEquals([new DeleteGraphDraft('acme', 'draft-projects@example.com-4')], $bus->messages);
+        self::assertEquals([new DeleteGraphDraft('acme', 'draft-projects@example.com-4', 'own-1@example.com')], $bus->messages);
         self::assertEquals([new DelayStamp(5000)], $bus->stamps[0]);
 
-        // A failing dispatch never replaces the original error: the state is decided at once.
+        // A failing dispatch may have stored its message: nothing is decided at once and the send is not retried (2.19.0).
         $this->cleanupBus = new class implements MessageBusInterface {
             public function dispatch(object $message, array $stamps = []): Envelope
             {
@@ -352,18 +353,24 @@ final class GraphMailSenderTest extends TestCase
         };
         $this->mock->requests    = [];
         $this->mock->draftStates = [true, true];
-        $this->assertFailure($this->mail(), GraphException::REASON_THROTTLED);
-        self::assertCount(1, $this->mock->matching('/messages/draft-', 'DELETE'));
-        self::assertTrue($this->logger->has('clean-up could not be scheduled'));
-        $this->mock->override = null;
+        $this->assertFailure($this->mail(), GraphException::REASON_AMBIGUOUS);
+        self::assertCount(0, $this->mock->matching('/messages/draft-', 'DELETE'));
+        self::assertTrue($this->logger->has('clean-up may not be scheduled'));
+        $this->mock->draftStates = [];
+        $this->mock->override    = null;
 
-        // The delayed message deletes only a draft, and ignores a malformed id.
+        // The delayed message deletes only a draft, and refuses a malformed id for good (2.19.0).
         $handler                = new DeleteGraphDraftHandler($this->sender());
         $this->mock->requests   = [];
         $this->mock->draftState = false;
         $handler(new DeleteGraphDraft('acme', 'draft-x'));
         self::assertCount(0, $this->mock->matching('/messages/draft-x', 'DELETE'));
-        $handler(new DeleteGraphDraft('acme', '../bad id'));
+        try {
+            $handler(new DeleteGraphDraft('acme', '../bad id'));
+            self::fail('A malformed id must not be acknowledged as cleaned.');
+        } catch (UnrecoverableMessageHandlingException $e) {
+            self::assertStringNotContainsString('bad id', $e->getMessage());
+        }
         self::assertCount(0, $this->mock->matching('bad'));
         $this->mock->draftState = true;
         self::assertTrue($this->sender()->deleteDraftIfStillDraft('acme', 'draft-x'));

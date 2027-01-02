@@ -20,9 +20,11 @@ use Nowo\MailKitBundle\TestMail\TestMailOutcome;
 use Nowo\MailKitBundle\TestMail\TestMailSender;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\KernelTestCase;
 use Nowo\MailKitBundle\Tests\Integration\Kernel\MailKitTestKernel;
+use Nowo\MailKitBundle\Tests\Support\HostTestMailComposer;
 use Nowo\MailKitBundle\Tests\Support\RequestTenantSenderProvider;
 use Nowo\MailKitBundle\Tests\Support\SendMailController;
 use Nowo\MailKitBundle\Tests\Support\StaticDsnProvider;
+use Symfony\Bridge\Twig\Mime\TemplatedEmail;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\HttpKernel;
@@ -30,6 +32,7 @@ use Symfony\Component\Mime\Email;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 use Symfony\Component\Routing\RouterInterface;
 
+use function array_column;
 use function array_keys;
 use function gc_collect_cycles;
 use function interface_exists;
@@ -90,6 +93,41 @@ final class HostProvidersKernelTest extends KernelTestCase
         foreach (array_keys($router->getRouteCollection()->all()) as $name) {
             self::assertFalse(str_contains($name, 'nowo_mail_kit'), $name);
         }
+    }
+
+    public function testTheHostWritesTheTestEmailWithATwigTemplate(): void
+    {
+        // 2.19.0: the port needs no Instance Settings and no ORM; one kept-alive kernel, no answer kept between sends.
+        $kernel = $this->bootKernel(
+            ['mailer' => self::HOST_CONFIG['mailer'] + ['test_composer' => HostTestMailComposer::class]] + self::HOST_CONFIG,
+            without: ['instance_settings', 'doctrine'],
+            routes: static function (): void {
+            },
+            extra: function (ContainerConfigurator $container): void {
+                $this->hostServices($container);
+                $container->services()->set(HostTestMailComposer::class)->public();
+            },
+        );
+        $composer = $this->service($kernel, HostTestMailComposer::class);
+        $sender   = $this->service($kernel, TestMailSender::class);
+        foreach (['es', 'fr'] as $locale) {
+            $composer->answer = static fn (): Email => (new TemplatedEmail())->subject('Host ' . $locale)->htmlTemplate('@Twig/Exception/none.html.twig');
+            self::assertTrue($sender->sendMailer('ops@example.net', null, $locale)->isSent(), 'a template that does not exist falls back');
+            $composer->answer = static fn (): Email => (new TemplatedEmail())->subject('Host ' . $locale)->html('<p>' . $locale . '</p>');
+            self::assertTrue($sender->sendMailer('ops@example.net', null, $locale)->isSent());
+        }
+        $subjects = [];
+        foreach ($this->store($kernel)->sentVia('default') as $sent) {
+            $message = $sent->getOriginalMessage();
+            self::assertInstanceOf(Email::class, $message);
+            self::assertSame('ops@example.net', $message->getTo()[0]->getAddress());
+            $subjects[] = $message->getSubject();
+        }
+        self::assertCount(4, $subjects);
+        self::assertSame(['Host es', 'Host fr'], [$subjects[1], $subjects[3]]);
+        self::assertStringNotContainsString('Host', (string) $subjects[0]);
+        self::assertSame($subjects[0], $subjects[2]);
+        self::assertSame(['es', 'es', 'fr', 'fr'], array_column($composer->calls, 'locale'));
     }
 
     public function testBootsWithDoctrineButWithoutTheOrm(): void

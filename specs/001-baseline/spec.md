@@ -158,6 +158,9 @@ reaches the sink with that attachment listed as unavailable, and it is never rea
 ### Test e-mail and Resend
 
 - **FR-TEST-001** — `TestMailSender`: recipient resolution, sender checks, synchronous send, outcomes.
+  Optional host port `TestMailComposerInterface` (2.19.0, `mailer.test_composer`): only the subject, bodies and attachments of
+  its answer are used (`TestMailWriter`), within size limits; an error or invalid content sends MailKit's text with a warning, a storage lock
+  conflict is passed on.
 - **FR-TEST-002** — `TestMailGuard` rate limit; `TestMailOutcome` / `TestMailResult`; CLI `nowo:mail-kit:send-test`.
 - **FR-RES-001** — `ResendApiChecker` (deadline, no redirect, domains, sending-only keys, scrubbed errors).
 
@@ -223,7 +226,15 @@ reaches the sink with that attachment listed as unavailable, and it is never rea
 - **FR-GRS-002** — `GraphMailSender`: value objects in (`GraphOutgoingMail`, `GraphRecipient`, `GraphAttachment`,
   `PlusAddress`, `AttachmentFilename`), Graph id and internetMessageId out (`GraphSendResult`), limits
   (`GraphSendLimits`), upload sessions from 2.9 MB.
-- **FR-GRS-003** — `DeleteGraphDraft` + handler: delayed cleanup of an abandoned draft.
+- **FR-GRS-003** — `DeleteGraphDraft` + handler: delayed cleanup of an abandoned draft. 2.19.0: its outcome is one event
+  (`GraphUnsentDraftDeletedEvent`, `GraphDraftFoundSentEvent` only for an explicit `isDraft: false` outside Deleted
+  Items, `GraphDraftCleanupUnresolvedEvent` with `not_found`, `draft_in_deleted_items` or `sent_unconfirmed`), at least
+  once; an unreadable state or a failed delete fails the message; the confirmed delete is recorded on the message
+  (`$draftDeleted`; without an answer `$deleteTried`), so a retry reports it again. One draft gives at most one
+  permission to send again: a retryable error (a 429 not repeated by the HTTP client, read as a draft, deleted with a
+  204; no clean-up) or `ambiguous` and then `GraphUnsentDraftDeletedEvent`. Only a 4xx without a repeat by the HTTP
+  client is a refusal; a failed dispatch of the clean-up is `ambiguous`. `GraphException::$graphId` carries the same id
+  on every `GraphException` once the draft exists, and never appears in a message or log.
 - **FR-GRS-004** — `microsoft+graph://<profile>` mailer transport (`GraphTransportFactory`, `GraphTransport`,
   `GraphUnrecoverableTransportException`).
 - **FR-GRS-005** — Mailbox check (2.10.0): public port `Check\GraphMailboxCheckerInterface` (alias registered with
@@ -336,7 +347,9 @@ reaches the sink with that attachment listed as unavailable, and it is never rea
 
 - **FR-MBX-012** — `MailboxPurgeHoldInterface` (default keeps nothing) is asked once per batch inside the deleting unit
   of work; a failing hook keeps the batch; one `MailboxPurgeRun` per run. For leftover drafts (`--drafts`), deleted
-  at the provider outside a transaction, it is asked per batch and again before each draft.
+  at the provider outside a transaction, it is asked per batch and again before each draft. `--dry-run` (2.19.0) counts per
+  mailbox with the same conditions and hook and writes nothing, here or at the provider; `--mailbox` limits a run to one
+  mailbox and refuses (exit 2) a malformed or unknown id.
 - **FR-MBX-013** — During the sync, an attachment answering HTTP 404 or 410 is listed as unavailable with a reason,
   never read again, and announced by `MailboxAttachmentUnavailableEvent`. The Content-ID of an inline file is optional:
   any other permanent refusal of its lookup, HTTP 400 included, leaves it null and the file downloadable. Attachments are
@@ -376,7 +389,7 @@ Every table name takes the configured prefix (`doctrine.table_prefix`).
 
 ## Success criteria
 
-- **SC-001** — Every file of `src/` is listed in [`code-inventory.md`](code-inventory.md): **430 / 430** mapped (2.18.0 and
+- **SC-001** — Every file of `src/` is listed in [`code-inventory.md`](code-inventory.md): **437 / 437** mapped (2.18.0 and
   the unreleased changes after it, audited 2026-12-31), with no stale row.
 - **SC-002** — 100% statement and element coverage of `src/` (CI gate).
 - **SC-003** — PHPStan level 8 with the FrankenPHP worker rules and an empty `ignoreErrors`; Igor clean.

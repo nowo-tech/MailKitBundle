@@ -8,7 +8,10 @@ use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheck;
 use Nowo\MailKitBundle\Graph\Check\GraphMailboxChecker;
 use Nowo\MailKitBundle\Graph\Check\GraphMailboxCheckerInterface;
 use Nowo\MailKitBundle\Graph\ConfiguredGraphMailboxProvider;
+use Nowo\MailKitBundle\Graph\Event\GraphDraftFoundSentEvent;
+use Nowo\MailKitBundle\Graph\Event\GraphUnsentDraftDeletedEvent;
 use Nowo\MailKitBundle\Graph\GraphApiClient;
+use Nowo\MailKitBundle\Graph\GraphException;
 use Nowo\MailKitBundle\Graph\GraphMailboxProviderInterface;
 use Nowo\MailKitBundle\Graph\GraphTokenProvider;
 use Nowo\MailKitBundle\Graph\Send\GraphMailSender;
@@ -25,7 +28,9 @@ use Nowo\MailKitBundle\Tests\Support\StaticDsnProvider;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Tester\ApplicationTester;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\EventDispatcher\EventDispatcherInterface;
 use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\HttpKernel;
 use Symfony\Component\Mailer\Transport;
@@ -36,6 +41,7 @@ use function explode;
 use function gc_collect_cycles;
 use function memory_get_usage;
 use function preg_replace;
+use function str_ends_with;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 /**
@@ -89,6 +95,48 @@ final class GraphKernelTest extends KernelTestCase
         $result = $this->service($kernel, GraphMailSender::class)->send(new GraphOutgoingMail([new GraphRecipient('client@example.net')], 'Hi', 'Hi'));
         self::assertSame('acme', $result->profile);
         self::assertSame(1, $mock->tokensIssued, 'The token is cached in cache.app.');
+    }
+
+    public function testAHostListenerReceivesTheOutcomeOfEveryUnclearSendInOneWorker(): void
+    {
+        // 2.19.0. No routing here, so the clean-up runs at once; the same services serve every send.
+        $kernel = $this->bootKernel(['graph' => [
+            'enabled'         => true,
+            'default_profile' => 'acme',
+            'profiles'        => $this->profiles(),
+            'http_client'     => 'test.graph_http_client',
+            'draft_cleanup'   => ['bus' => 'messenger.default_bus'],
+        ]], extra: self::mockClient(...));
+        $mock           = $this->service($kernel, GraphApiMock::class);
+        $mock->override = static fn (string $method, string $url): ?MockResponse => str_ends_with($url, '/send') ? new MockResponse('', ['http_code' => 503]) : null;
+        $events         = [];
+        $dispatcher     = $this->container($kernel)->get('event_dispatcher');
+        self::assertInstanceOf(EventDispatcherInterface::class, $dispatcher);
+        foreach ([GraphUnsentDraftDeletedEvent::class, GraphDraftFoundSentEvent::class] as $class) {
+            $dispatcher->addListener($class, static function (object $event) use (&$events): void {
+                $events[] = $event;
+            });
+        }
+
+        $sender   = $this->service($kernel, GraphMailSender::class);
+        $failures = [];
+        foreach ([[true, true], [true, false]] as $states) {
+            $mock->draftStates = $states;
+            try {
+                $sender->send(new GraphOutgoingMail([new GraphRecipient('client@example.net')], 'Hi', 'Hi', messageId: 'same@example.com'));
+                self::fail('Expected an ambiguous failure.');
+            } catch (GraphException $e) {
+                self::assertSame(GraphException::REASON_AMBIGUOUS, $e->reason);
+                $failures[] = $e->graphId;
+            }
+        }
+
+        [$deleted, $sent] = $events;
+        self::assertInstanceOf(GraphUnsentDraftDeletedEvent::class, $deleted);
+        self::assertInstanceOf(GraphDraftFoundSentEvent::class, $sent);
+        self::assertSame($failures, [$deleted->graphId, $sent->graphId]);
+        self::assertNotSame($deleted->graphId, $sent->graphId, 'same Message-ID, another attempt');
+        self::assertSame(['same@example.com', 'same@example.com'], [$deleted->messageId, $sent->messageId]);
     }
 
     public function testDddHostWithItsOwnMailboxPortAndManyRequestsInOneWorker(): void

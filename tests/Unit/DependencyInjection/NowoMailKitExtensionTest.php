@@ -30,6 +30,8 @@ use Nowo\MailKitBundle\Sender\SenderPolicy;
 use Nowo\MailKitBundle\Settings\LegacyResendSettings;
 use Nowo\MailKitBundle\Settings\MailerSettingsSection;
 use Nowo\MailKitBundle\Settings\MailSettings;
+use Nowo\MailKitBundle\TestMail\TestMailSender;
+use Nowo\MailKitBundle\TestMail\TestMailWriter;
 use Nowo\MailKitBundle\Validator\ResendApiKeyAcceptedValidator;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -39,6 +41,8 @@ use Symfony\Component\DependencyInjection\Reference;
 use Symfony\Component\Mailer\Mailer;
 use Symfony\Component\Mailer\Transport;
 use Symfony\Component\Mailer\Transport\Transports;
+
+use function array_map;
 
 final class NowoMailKitExtensionTest extends TestCase
 {
@@ -90,6 +94,15 @@ final class NowoMailKitExtensionTest extends TestCase
         $this->addToAssertionCount(1);
     }
 
+    public function testTheTestMailComposerIsWiredWhenConfigured(): void
+    {
+        $container = $this->container([]);
+        (new NowoMailKitExtension())->load([['mailer' => ['test_composer' => 'app.test_mail']]], $container);
+
+        self::assertSame(TestMailWriter::class, (string) $container->getDefinition(TestMailSender::class)->getArgument(6));
+        self::assertSame(['app.test_mail', 'twig.mime_body_renderer', 'logger'], array_map('strval', $container->getDefinition(TestMailWriter::class)->getArguments()));
+    }
+
     public function testCustomServicesAndSwitches(): void
     {
         $container = $this->container([]);
@@ -102,6 +115,8 @@ final class NowoMailKitExtensionTest extends TestCase
 
         self::assertSame('app.dsn_provider', (string) $container->getAlias(MailerDsnProviderInterface::class));
         self::assertSame('app.sender_provider', (string) $container->getAlias(SenderIdentityProviderInterface::class));
+        self::assertFalse($container->hasDefinition(TestMailWriter::class), 'only with mailer.test_composer');
+        self::assertNull($container->getDefinition(TestMailSender::class)->getArgument(6));
         self::assertSame(SenderIdentityProviderInterface::class, (string) $container->getDefinition(SenderPolicy::class)->getArgument(0));
         self::assertSame(['event_dispatcher', 'clock'], [(string) $container->getDefinition(RuntimeTransport::class)->getArgument(7), (string) $container->getDefinition(RuntimeTransport::class)->getArgument(8)]);
 

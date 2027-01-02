@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace Nowo\MailKitBundle\Mailbox\Infrastructure\Command;
 
+use InvalidArgumentException;
 use Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSender;
 use Nowo\MailKitBundle\Mailbox\Engine\MailboxSyncOptions;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxPurgeRun;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Store\MailboxStore;
 use Nowo\MailKitBundle\Mailbox\Port\NoMailboxPurgeHold;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\Clock\NativeClock;
@@ -19,6 +21,8 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 
+use function array_sum;
+use function is_string;
 use function sprintf;
 
 /**
@@ -46,6 +50,11 @@ use function sprintf;
  *
  * 2.18.1: with `--drafts`, a mailbox the directory cannot answer for no longer ends the run: its rows that still name a
  * draft are kept, everything else is purged, and the command then exits 1 with the number of mailboxes that failed.
+ *
+ * 2.19.0: `--dry-run` writes nothing, here or at the provider, and prints what would go per mailbox and kind; with
+ * `--drafts` it reads each leftover draft (one provider call each) and counts those that are still drafts. `--mailbox`
+ * limits the whole run to one mailbox. A malformed, empty or unknown id exits 2 and cleans nothing; unknown means that no
+ * MailKit table has a row of it.
  */
 #[AsCommand(name: self::NAME, description: 'Delete settled delegated-mailbox send rows older than the retention.')]
 final class MailboxPurgeCommand extends Command
@@ -82,16 +91,39 @@ final class MailboxPurgeCommand extends Command
 
     protected function configure(): void
     {
-        $this->addOption('drafts', null, InputOption::VALUE_NONE, 'First delete the leftover drafts of released / failed sends (read as drafts first)');
+        $this
+            ->addOption('drafts', null, InputOption::VALUE_NONE, 'First delete the leftover drafts of released / failed sends (read as drafts first)')
+            ->addOption('dry-run', null, InputOption::VALUE_NONE, 'Delete nothing; print what would be deleted per mailbox (with --drafts one provider read per leftover draft)')
+            ->addOption('mailbox', null, InputOption::VALUE_REQUIRED, 'Only this mailbox id');
     }
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
+        $only = null;
+        $id   = $input->getOption('mailbox');
+        if ($id !== null) {
+            // An empty value (an unset shell variable) is refused: it must never mean every mailbox.
+            try {
+                $only = new MailboxId(is_string($id) ? $id : '');
+            } catch (InvalidArgumentException $exception) {
+                $output->writeln('<error>' . $exception->getMessage() . '</error>');
+
+                return Command::INVALID;
+            }
+            if (!$this->store->knowsMailbox($only)) {
+                $output->writeln('<error>Unknown mailbox: MailKit has no rows for this id; nothing was cleaned.</error>');
+
+                return Command::INVALID;
+            }
+        }
         if ($this->writerRetentionWarning) {
             $output->writeln('<comment>' . self::WRITER_RETENTION_WARNING . '</comment>');
         }
         // A new run object per run: no hook answer is kept between runs (worker mode).
-        $run    = new MailboxPurgeRun($this->holds, $this->logger);
+        $run = new MailboxPurgeRun($this->holds, $this->logger, $only, $input->getOption('dry-run') === true);
+        if ($run->dryRun) {
+            return $this->preview($input->getOption('drafts') === true, $run, $output);
+        }
         $before = ($this->clock ?? new NativeClock())->now()->getTimestamp() - MailboxSyncOptions::seconds($this->retention);
         $counts = ['sends' => 0, 'drafts' => 0, 'writers' => 0, 'links' => 0];
         if ($input->getOption('drafts') === true && $this->sender instanceof MailboxSender) {
@@ -121,5 +153,70 @@ final class MailboxPurgeCommand extends Command
         }
 
         return Command::SUCCESS;
+    }
+
+    /**
+     * The dry run (2.19.0): counts with the conditions of the real run and prints them per mailbox.
+     */
+    private function preview(bool $drafts, MailboxPurgeRun $run, OutputInterface $output): int
+    {
+        $now    = ($this->clock ?? new NativeClock())->now()->getTimestamp();
+        $before = $now - MailboxSyncOptions::seconds($this->retention);
+        if ($drafts) {
+            $this->sender?->purgeOrphanDrafts($before, $run);
+        }
+        $this->store->previewPurge(
+            $before,
+            $drafts && $this->sender instanceof MailboxSender,
+            $this->writerRetention !== null ? $now - MailboxSyncOptions::seconds($this->writerRetention) : null,
+            $this->linkRetention !== null ? $now - MailboxSyncOptions::seconds($this->linkRetention) : null,
+            $run,
+        );
+
+        $output->writeln('Dry run: nothing is deleted.');
+        $total = ['sends' => 0, 'writers' => 0, 'links' => 0, 'drafts' => 0];
+        foreach ($run->preview() as $mailbox => $counts) {
+            if (array_sum($counts['due']) > 0) {
+                $output->writeln(sprintf('Mailbox %s: %s.', $mailbox, $this->counted($counts['due'], $drafts)));
+            }
+            if (array_sum($counts['kept']) > 0) {
+                $output->writeln(sprintf('Mailbox %s, kept: %d send row(s), %d row(s) with a draft, %d writer row(s), %d tracked link row(s).', $mailbox, $counts['kept']['sends'], $counts['kept']['drafts'], $counts['kept']['writers'], $counts['kept']['links']));
+            }
+            if ($counts['gone']) {
+                $output->writeln(sprintf('Mailbox %s: the directory no longer knows it; a run with --drafts disconnects it and deletes all its rows.', $mailbox));
+            }
+            foreach ($counts['due'] as $what => $rows) {
+                $total[$what] += $rows;
+            }
+        }
+        $output->writeln(sprintf('Total: %s.', $this->counted($total, $drafts)));
+        $output->writeln(sprintf('%d row(s) kept.', $run->kept()));
+        if ($run->unread() > 0) {
+            $output->writeln(sprintf('%d leftover draft(s) could not be read; not counted.', $run->unread()));
+        }
+        $this->logger?->info('Mailbox purge dry run finished.', ['bundle' => 'NowoMailKitBundle', 'due' => $total, 'kept' => $run->kept(), 'kept_by_kind' => $run->keptByKind(), 'unreadable' => $run->unread()]);
+        if ($run->failed() > 0) {
+            $output->writeln(sprintf('<error>%d mailbox(es) failed; see the log.</error>', $run->failed()));
+
+            return Command::FAILURE;
+        }
+
+        return Command::SUCCESS;
+    }
+
+    /**
+     * The counts of one line; without `--drafts` no draft was read, so none is announced.
+     *
+     * @param array{sends: int, writers: int, links: int, drafts: int} $counts
+     */
+    private function counted(array $counts, bool $drafts): string
+    {
+        return sprintf(
+            '%d send row(s), %s, %d writer row(s), %d tracked link row(s)',
+            $counts['sends'],
+            $drafts ? sprintf('%d leftover draft(s)', $counts['drafts']) : 'drafts not read (use --drafts)',
+            $counts['writers'],
+            $counts['links'],
+        );
     }
 }

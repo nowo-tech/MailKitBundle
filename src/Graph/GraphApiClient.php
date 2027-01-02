@@ -131,7 +131,8 @@ final class GraphApiClient
 
     /**
      * Streams a 2xx response body (e.g. an attachment's `$value`) into `$sink`, at most `$maxBytes` (a longer body
-     * fails with {@see GraphException::REASON_TOO_LARGE}); returns the bytes written.
+     * fails with {@see GraphException::REASON_TOO_LARGE}); returns the bytes written. A sink that takes less than it is
+     * given is a retryable failure; the caller closes the sink after any failure.
      *
      * @param resource $sink writable stream
      *
@@ -221,6 +222,7 @@ final class GraphApiClient
 
                 throw $failure->withEarlierRetries($earlier);
             }
+            // The retries of the client count for the whole call, not only for the attempt that failed last.
             $earlier += $retries;
             $credential->called($operation, $status, $this->elapsedMs($started), $bytes, $retryAfter, $attempt + 1);
             if ($status === 401 && $attempt === 0) {
@@ -372,7 +374,8 @@ final class GraphApiClient
      * @throws GraphException
      *
      * @return array{0: int, 1: array<mixed>, 2: string|null, 3: int|null, 4: int, 5: int} status, JSON body, request id,
-     *                                                                                     Retry-After, bytes read
+     *                                                                                     Retry-After, bytes read,
+     *                                                                                     retries of the client itself
      */
     private function send(string $method, #[SensitiveParameter] string $url, #[SensitiveParameter] array $options, string $operation, array $context, int $maxBytes = self::MAX_RESPONSE_BYTES, mixed $sink = null): array
     {
@@ -404,7 +407,13 @@ final class GraphApiClient
                     throw new GraphException(sprintf('Microsoft Graph %s answer exceeds the size limit (%d bytes).', $operation, $maxBytes), GraphException::REASON_TOO_LARGE, $status, clientRetries: $this->clientRetries($response));
                 }
                 if ($toSink) {
-                    fwrite($sink, $piece);
+                    if (@fwrite($sink, $piece) !== strlen($piece)) {
+                        // The sink took less than it was given (no space for the temporary file): never a cut file.
+                        $response->cancel();
+                        $this->logger?->warning('Microsoft Graph call failed.', $context + ['operation' => $operation, 'error' => 'storage']);
+
+                        throw GraphException::storage($operation, $status, $this->clientRetries($response));
+                    }
                 } else {
                     $content .= $piece;
                 }

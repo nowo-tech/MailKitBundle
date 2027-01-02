@@ -8,6 +8,7 @@ use Doctrine\DBAL\Connection;
 use Nowo\MailKitBundle\Concurrency\SavepointWrites;
 use Nowo\MailKitBundle\Mailbox\Contract\MailboxPurgeHoldInterface;
 use Nowo\MailKitBundle\Mailbox\Port\NoMailboxPurgeHold;
+use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
@@ -19,12 +20,17 @@ use function array_values;
 use function get_debug_type;
 use function is_int;
 use function is_string;
+use function ksort;
+
+use const SORT_STRING;
 
 /**
  * One run of `nowo:mail-kit:mailbox:purge` (2.17.0, LH-PURGE-HOOKS): asks the host's {@see MailboxPurgeHoldInterface}
  * once per batch and counts the rows kept. Created for one run and dropped after it: no answer is kept between runs
  * (worker mode). Fail closed: a hook that throws keeps the whole batch, with one warning naming the mailbox ids only.
  * The same for an answer with an id that is neither a string nor an integer.
+ *
+ * 2.19.0: carries the limits of the run (one mailbox, dry run) and, for a dry run, what would be deleted per mailbox.
  */
 final class MailboxPurgeRun
 {
@@ -42,20 +48,32 @@ final class MailboxPurgeRun
 
     private const SAVEPOINT = 'nowo_mail_kit_purge_hold';
 
+    private const NONE = [self::SENDS => 0, self::WRITERS => 0, self::LINKS => 0, self::DRAFTS => 0];
+
     private ?int $sendsBefore = null;
 
     /** Mailboxes whose drafts could not be dealt with because the mailbox itself could not be read (2.18.1). */
     private int $failed = 0;
 
     /** @var array{sends: int, writers: int, links: int, drafts: int} */
-    private array $kept = [self::SENDS => 0, self::WRITERS => 0, self::LINKS => 0, self::DRAFTS => 0];
+    private array $kept = self::NONE;
+
+    /** Drafts whose state could not be read (2.19.0). */
+    private int $unread = 0;
+
+    /** @var array<int|string, array{due: array{sends: int, writers: int, links: int, drafts: int}, kept: array{sends: int, writers: int, links: int, drafts: int}, gone: bool}> counts per mailbox of a dry run (2.19.0) */
+    private array $mailboxes = [];
 
     /**
      * @param MailboxPurgeHoldInterface $holds the host hook (default: keeps nothing)
+     * @param MailboxId|null $only 2.19.0: the one mailbox of the run (null: every mailbox)
+     * @param bool $dryRun 2.19.0: count only, write nothing
      */
     public function __construct(
         private readonly MailboxPurgeHoldInterface $holds = new NoMailboxPurgeHold(),
         private readonly ?LoggerInterface $logger = null,
+        public readonly ?MailboxId $only = null,
+        public readonly bool $dryRun = false,
     ) {
     }
 
@@ -136,6 +154,61 @@ final class MailboxPurgeRun
     public function failed(): int
     {
         return $this->failed;
+    }
+
+    /**
+     * Counts one draft whose state could not be read (2.19.0).
+     */
+    public function unreadable(): void
+    {
+        // @igor-ignore - Per-run counter: the command creates a new run object for each run; it is never a service.
+        ++$this->unread;
+    }
+
+    /**
+     * Drafts whose state could not be read in this run (2.19.0).
+     */
+    public function unread(): int
+    {
+        return $this->unread;
+    }
+
+    /**
+     * Adds rows of a mailbox a dry run found (2.19.0): due, or kept because of the hook.
+     *
+     * @param self::DRAFTS|self::LINKS|self::SENDS|self::WRITERS $what
+     */
+    public function count(string $mailbox, string $what, int $rows, bool $held = false): void
+    {
+        $counts = $this->mailboxes[$mailbox] ?? ['due' => self::NONE, 'kept' => self::NONE, 'gone' => false];
+        $counts[$held ? 'kept' : 'due'][$what] += $rows;
+        // @igor-ignore - Per-run counter: the command creates a new run object for each run; it is never a service.
+        $this->mailboxes[$mailbox] = $counts;
+        if ($held) {
+            $this->keep($what, $rows);
+        }
+    }
+
+    /**
+     * Remembers a mailbox a dry run found that the host's directory no longer knows (2.19.0).
+     */
+    public function goneFromDirectory(string $mailbox): void
+    {
+        // @igor-ignore - Per-run value: the command creates a new run object for each run; it is never a service.
+        $this->mailboxes[$mailbox] = ['gone' => true] + ($this->mailboxes[$mailbox] ?? ['due' => self::NONE, 'kept' => self::NONE]);
+    }
+
+    /**
+     * What a dry run counted per mailbox, by id (2.19.0). A numeric id is an integer key.
+     *
+     * @return array<int|string, array{due: array{sends: int, writers: int, links: int, drafts: int}, kept: array{sends: int, writers: int, links: int, drafts: int}, gone: bool}>
+     */
+    public function preview(): array
+    {
+        $mailboxes = $this->mailboxes;
+        ksort($mailboxes, SORT_STRING);
+
+        return $mailboxes;
     }
 
     /**

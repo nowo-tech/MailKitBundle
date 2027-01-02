@@ -16,6 +16,8 @@ namespace Nowo\MailKitBundle\Mailbox\Contract;
  * between runs, so a lift releases the rows on the next run.
  * The send rows, writers, tracked links and drafts of a kept mailbox stay as they are; the run counts them (`kept`).
  *
+ * 2.19.0: `--dry-run` asks it too, to report what would be kept.
+ *
  * It covers this command only: disconnecting a mailbox deletes its rows without asking.
  */
 interface MailboxPurgeHoldInterface

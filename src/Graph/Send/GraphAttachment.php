@@ -128,12 +128,18 @@ final class GraphAttachment
 
     /**
      * Attachment from bytes held in memory.
+     *
+     * @throws GraphException retryable, when the temporary file does not take every byte (a full disk)
      */
     public static function fromString(string $bytes, ?string $filename, ?string $contentType = null, bool $inline = false, ?string $contentId = null): self
     {
         $stream = fopen('php://temp/maxmemory:1048576', 'w+');
         assert(is_resource($stream));
-        fwrite($stream, $bytes);
+        if (@fwrite($stream, $bytes) !== strlen($bytes)) {
+            fclose($stream);
+
+            throw GraphException::storage('attachment');
+        }
         rewind($stream);
 
         return new self($stream, false, $filename, $contentType, $inline, $contentId, strlen($bytes));

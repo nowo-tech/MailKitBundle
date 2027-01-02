@@ -23,6 +23,7 @@ use Nowo\MailKitBundle\Mailbox\Value\MailboxSettings;
 use Nowo\MailKitBundle\Tests\Support\MailboxGraphFake;
 use Nowo\MailKitBundle\Tests\Support\MailboxHarness;
 use Nowo\MailKitBundle\Tests\Support\MemoryMailboxPorts;
+use Nowo\MailKitBundle\Tests\Support\StorageFailures;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use RuntimeException;
@@ -196,6 +197,29 @@ final class MailboxRoundIsolationTest extends TestCase
         $renew = new CommandTester(new MailboxSubscriptionsCommand($engine));
         self::assertSame(1, $renew->execute([]));
         self::assertSame("Subscriptions of 3 mailbox(es) checked.\nNot every mailbox was reached: RuntimeException; see the log.\n", $renew->getDisplay());
+    }
+
+    public function testAConflictOfAListInsideATransactionEndsTheRound(): void
+    {
+        // 2.20.0: MySQL may have ended the transaction; the next provider would write outside it.
+        $imap = $this->createStub(MailboxGatewayInterface::class);
+        $imap->method('provider')->willReturn(MailboxProvider::Imap);
+        $engine                  = new MailboxSyncEngine($this->mailboxStore, $this->ports, $this->ports, $this->ports, $this->ports, $this->ports, ['imap' => $imap, 'graph' => $this->gateway], $this->bus, logger: $this->log);
+        $failure                 = StorageFailures::deadlock();
+        $this->ports->beforeList = static fn (MailboxProvider $provider): null => $provider === MailboxProvider::Imap ? throw $failure : null;
+        $calls                   = count($this->graph->requests);
+
+        foreach ([$engine->sweepAll(...), $engine->renewAll(...)] as $round) {
+            $this->mailboxConnection->beginTransaction();
+            self::assertSame($failure, $this->thrown($round));
+            $this->mailboxConnection->rollBack();
+        }
+        self::assertSame([], $this->bus->messages);
+        self::assertCount($calls, $this->graph->requests);
+
+        // Outside a transaction the next provider goes on, as before.
+        self::assertSame($failure, $this->thrown($engine->sweepAll(...)));
+        self::assertCount(6, $this->bus->messages);
     }
 
     public function testTheCommandsOfOneMailboxNeverPrintAForeignMessage(): void

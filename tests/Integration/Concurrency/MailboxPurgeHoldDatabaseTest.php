@@ -50,7 +50,7 @@ final class MailboxPurgeHoldDatabaseTest extends TestCase
     protected function setUp(): void
     {
         $connection = HealthDatabase::connect();
-        foreach (['mail_kit_mailbox_send_link', 'mail_kit_mailbox_send_writer', 'mail_kit_mailbox_send', 'mail_kit_mailbox_subscription', 'mail_kit_mailbox_cursor', 'mail_kit_mailbox'] as $table) {
+        foreach (['mail_kit_mailbox_held', 'mail_kit_mailbox_send_link', 'mail_kit_mailbox_send_writer', 'mail_kit_mailbox_send', 'mail_kit_mailbox_subscription', 'mail_kit_mailbox_cursor', 'mail_kit_mailbox'] as $table) {
             $connection->executeStatement('DROP TABLE IF EXISTS ' . self::PREFIX . $table);
         }
         $this->harness(prefix: self::PREFIX, sendOptions: new MailboxSendOptions(staleClaimSeconds: 120, maxAttempts: 3), connection: $connection);

@@ -19,6 +19,7 @@ use Nowo\MailKitBundle\Mailbox\Service\MailboxFolderReaderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSenderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSyncInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
+use Nowo\MailKitBundle\Mailbox\Service\PausedMailboxesInterface;
 use Nowo\MailKitBundle\Mailbox\Value\GrantFailureReason;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxFolder;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
@@ -184,6 +185,7 @@ final class MailboxKernelTest extends KernelTestCase
         // The ORM schema listener created the mailbox tables with the host's schema.
         self::assertSame([], $store->missingTablesSql());
         self::assertInstanceOf(MailboxAttachmentReaderInterface::class, $this->container($kernel)->get(MailboxAttachmentReaderInterface::class));
+        self::assertSame($store, $this->container($kernel)->get(PausedMailboxesInterface::class));
 
         $application = new Application($kernel);
         $application->setAutoExit(false);

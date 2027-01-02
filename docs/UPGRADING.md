@@ -3,6 +3,7 @@
 ## Table of contents
 
 - [Unreleased](#unreleased)
+  - [Paused mailboxes: one new table (required with `mailboxes.enabled`)](#paused-mailboxes-one-new-table-required-with-mailboxesenabled)
 - [To 2.19.0](#to-2190)
 - [To 2.18.1](#to-2181)
 - [To 2.18.0](#to-2180)
@@ -106,6 +107,87 @@
   - [Breaking changes](#breaking-changes)
 
 ## Unreleased
+
+**With `mailboxes.enabled: true` there is one new table, `mail_kit_mailbox_held`: create it before the new workers start**
+([below](#paused-mailboxes-one-new-table-required-with-mailboxesenabled)). No breaking change.
+
+### Paused mailboxes: one new table (required with `mailboxes.enabled`)
+
+A message that a sweep had queued, or the copy of a sent one, was lost when its job ran while the mailbox was paused. Now its
+ids wait in `mail_kit_mailbox_held` until the resume ([USAGE](USAGE.md#what-a-pause-keeps-2200)).
+
+1. Create the table first, then stop **all** old workers, then start the new ones. Pause and disconnect no mailbox in between: an
+   old worker still loses the waiting messages, and its `disconnect()` leaves rows in the new table. To create it: `bin/console nowo:mail-kit:mailbox:schema --force`, or
+   `doctrine:migrations:diff` with the Doctrine ORM, or your own migration with the statements below. Without the table
+   everything else works, but such a message is still lost, with the warning `Mailbox message lost: …`.
+2. Keep `nowo:mail-kit:mailbox:sweep` in the schedule: after `resume()` the sweeps queue the messages again.
+3. Messages lost before this version are not recovered by the upgrade.
+4. The mailbox purge now keeps the send row of a sent copy that waits for a resume, whatever `send.retention` says, and the
+   retention starts again when the copy is queued.
+5. After a lost cursor, a folder whose last complete sweep is older than `sync.resync_window` is read from one hour before that
+   sweep, at most `sync.max_initial_window` back (a warning says when that is not enough). A folder still in its first import
+   uses its first-sync window, counted from the resume and not from the start of the import: after a long pause raise that window
+   before `resume()`, and set it back after the first complete sweep, or the oldest messages are not read. After a long pause you can get more messages with the origin `resync` than before.
+6. When you erase a person's account, call `disconnect()` for every mailbox of that person, paused ones too: deleting your own
+   row is not enough. For a mailbox under a legal hold see [USAGE](USAGE.md#what-a-pause-keeps-2200).
+7. **If you catch a lock conflict of `pause()`**, catch `Nowo\TransactionContract\TransientStorageFailure` instead of
+   `Doctrine\DBAL\Exception\RetryableException`; the DBAL exception is its previous one. `disconnect()` throws it too, now also
+   when your token provider or call observer met the conflict. Outside a transaction call the method again; inside yours repeat
+   the whole transaction. After a deadlock on MySQL or MariaDB the connection can be closed: call `rollBack()` only while
+   `isTransactionActive()` is true.
+
+With `doctrine.table_prefix`, put the prefix before the table name and the index name. On MySQL and MariaDB the columns without
+a collation take the default of the database. `doctrine:migrations:diff` can also add the default table options of your
+connection; they make no difference. Use the binary collation that your `mail_kit_mailbox.mailbox_id` already has: the purge
+compares the two, and the server refuses to compare two different ones.
+
+```sql
+-- mail_kit_mailbox_held, MySQL 8.0.17 or later
+CREATE TABLE mail_kit_mailbox_held (
+  mailbox_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  work_hash VARCHAR(64) NOT NULL,
+  folder_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  message_id VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
+  origin VARCHAR(16) NOT NULL,
+  hold_token VARCHAR(32) NOT NULL,
+  held_at BIGINT NOT NULL,
+  INDEX idx_mail_kit_mailbox_held_at (mailbox_id, held_at),
+  PRIMARY KEY (mailbox_id, work_hash)
+);
+```
+
+```sql
+-- mail_kit_mailbox_held, MariaDB
+CREATE TABLE mail_kit_mailbox_held (
+  mailbox_id VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin NOT NULL,
+  work_hash VARCHAR(64) NOT NULL,
+  folder_key VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin NOT NULL,
+  message_id VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin NOT NULL,
+  origin VARCHAR(16) NOT NULL,
+  hold_token VARCHAR(32) NOT NULL,
+  held_at BIGINT NOT NULL,
+  INDEX idx_mail_kit_mailbox_held_at (mailbox_id, held_at),
+  PRIMARY KEY (mailbox_id, work_hash)
+);
+```
+
+```sql
+-- mail_kit_mailbox_held, PostgreSQL
+CREATE TABLE mail_kit_mailbox_held (
+  mailbox_id VARCHAR(128) NOT NULL,
+  work_hash VARCHAR(64) NOT NULL,
+  folder_key VARCHAR(255) NOT NULL,
+  message_id VARCHAR(512) NOT NULL,
+  origin VARCHAR(16) NOT NULL,
+  hold_token VARCHAR(32) NOT NULL,
+  held_at BIGINT NOT NULL,
+  PRIMARY KEY (mailbox_id, work_hash)
+);
+CREATE INDEX idx_mail_kit_mailbox_held_at ON mail_kit_mailbox_held (mailbox_id, held_at);
+```
+
+MySQL before 8.0.17 has no `utf8mb4_0900_bin`: use `utf8mb4_bin`. PostgreSQL compares these columns exactly with a
+deterministic collation, its default.
 
 ## To 2.19.0
 

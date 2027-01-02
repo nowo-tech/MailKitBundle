@@ -52,6 +52,7 @@
 - [Delegated Outlook mailboxes (2.5.0)](#delegated-outlook-mailboxes-250)
   - [The ports you implement](#the-ports-you-implement)
   - [Starting, pausing, disconnecting](#starting-pausing-disconnecting)
+  - [What a pause keeps (2.20.0)](#what-a-pause-keeps-2200)
   - [Choosing the folders (2.13.0)](#choosing-the-folders-2130)
   - [A followed folder that no longer exists (2.13.0)](#a-followed-folder-that-no-longer-exists-2130)
   - [What you receive](#what-you-receive)
@@ -1512,7 +1513,10 @@ final class MailboxTokens implements MailboxTokenProviderInterface
   an excluded message is never normalised, logged or stored. It runs before the fetch when the delta page gives the
   sender (`$envelope->complete === false`) and always after the fetch.
 - `MailboxCallObserverInterface::called(ProviderCall)` (optional) meters every Graph call per mailbox (operation,
-  status, duration, bytes, Retry-After; never a URL, id, address or body). It must not throw.
+  status, duration, bytes, Retry-After; never a URL, id, address or body). It must not throw: a failure is logged and
+  ignored. A storage conflict (a deadlock, a lock wait timeout) stops `disconnect()`, and any operation that runs in a
+  transaction open on the mailbox connection (2.20.0). With a separate `mailboxes.connection`, a conflict on your own
+  connection is only logged, except in `disconnect()`.
 - `MailboxMessageIndexInterface::contains(MailboxId, FolderRef, list<ProviderMessageId>)` (optional,
   `message_index`) answers which messages of a change page you already store **in that folder**. The sweep asks once
   per page and does not fetch those again (a read flag or a category change then costs no fetch). Answer by folder:
@@ -1536,7 +1540,8 @@ account (SHA-256 of the Graph account id); another account later pauses the mail
 A revoked grant, missing consent or scope, a mailbox without Exchange Online, or an account mismatch (checked at
 start, resume, every renewal and every sweep run) pauses the mailbox **once**: one `MailboxGrantFailedEvent` (listen
 to it for the bell notice). The failing Messenger message is **acknowledged** (logged, not thrown), so a
-`doctrine_transaction` middleware commits the pause; queued work is dropped on the status check and nothing retries
+`doctrine_transaction` middleware commits the pause; queued fetches and sent copies are kept for the resume
+([below](#what-a-pause-keeps-2200)), other queued work is dropped on the status check, and nothing retries
 until you call `resume()`. A 403 on one item or attachment ends that call only. Throttling, 408, 425, 5xx and timeouts never
 pause: a sweep is acknowledged (the next scheduled sweep covers the folder), a fetch or renewal with Retry-After is
 re-enqueued after that delay (at most one hour) up to 10 times, then handed to your transport's retry strategy and
@@ -1556,6 +1561,60 @@ the code in `$providerCode`; the warning log line carries `operation`, `status` 
 A folder's first delta asks Graph for the first-sync window with `$filter=receivedDateTime ge …`. If Graph answers 400
 to that filter (any code but a sync-state one), MailKit asks once more without it and drops the older messages itself,
 on every page of that cursor and on its later deltas, so the window holds; a second refusal is recorded as above.
+
+### What a pause keeps (2.20.0)
+
+A sweep queues the fetch of each new message and then saves its cursor. When such a fetch, or the copy of a sent message, runs
+while the mailbox is paused, MailKit stores its folder, provider message id and origin in `mail_kit_mailbox_held` and
+acknowledges the job. The same for the fetch that finds the grant failure.
+
+- After `resume()`, the sweep of each folder checks the account and queues the held messages again, at most
+  `sync.page_size` x `sync.max_pages_per_run` in one run, then one more sweep. They keep their origin. The sink can see one
+  twice and answers `Duplicate`.
+- They wait as long as the pause lasts. `disconnect()`, or a directory that answers `null`, deletes them; so does the first
+  sweep after the resume when the folder is no longer followed.
+- A message deleted at the provider meanwhile is not delivered.
+- If the grant still fails at `resume()`, the first replayed fetch pauses the mailbox again (one more
+  `MailboxGrantFailedEvent`); the message stays held until the next resume.
+- When the mailbox's provider is not enabled, its queued messages wait in the same way, with a warning in the log.
+- The rows have no limit in time. If you delete a paused mailbox on your side without `disconnect()`, nobody asks for it any more
+  and its rows stay, as its cursors and send rows do: call `disconnect()` for each mailbox you delete, and for every mailbox of a
+  person whose account you erase.
+- `disconnect()` and `pause()` can meet a lock conflict with a job that runs at the same time. They then throw
+  `Nowo\TransactionContract\TransientStorageFailure`, inside your own transaction too; the database error is its previous
+  exception. Outside a transaction call the method again; inside yours repeat the whole transaction. It is not a
+  `MailboxException`: do not swallow it when you erase an account. After a deadlock on MySQL or MariaDB the connection can be
+  closed: call `rollBack()` only while `isTransactionActive()` is true.
+- Your token provider and your call observer also run inside `disconnect()`. A storage conflict of theirs stops it in the same
+  way. Let that exception through: MailKit cannot see it behind a `MailboxTokenUnavailable`, which carries no previous
+  exception. Let them write on a connection of their own, or a rollback also loses a token that they have just renewed.
+- Call `start()` and `resume()` outside your transactions: they call the provider and write in several steps. A lock conflict
+  reaches you as the exception of Doctrine DBAL or as `TransientStorageFailure`; call them again.
+
+**A mailbox under a legal hold.** Pausing is safe: the waiting messages are kept, and delivered only after a resume. MailKit
+asks `MailboxPurgeHoldInterface` in the purge only, so while the hold lasts do not:
+
+- call `disconnect()`;
+- let the directory answer `null` for the mailbox;
+- stop following a folder and then resume: the next sweep drops the messages of that folder.
+
+List the paused mailboxes with `Nowo\MailKitBundle\Mailbox\Service\PausedMailboxesInterface`:
+
+```php
+$page = $pausedMailboxes->paused(MailboxStatus::PausedByHost, after: null, limit: 100);
+foreach ($page as $paused) {
+    // $paused->mailbox (MailboxId), $paused->status, $paused->since (DateTimeImmutable)
+}
+// Next page: after: $page[array_key_last($page)]->mailbox; a page shorter than the limit is the last.
+```
+
+It lists every mailbox of the application: MailKit knows no tenant, so filter the ids before you show them.
+
+- Ask for both statuses. A mailbox paused by a grant failure stays `PausedGrant` when you pause it too; `status()` gives the
+  reason.
+- A mailbox paused only with `MailboxSettings::$paused` appears once some work meets that value, not before. Call `pause()`
+  as well to see it at once.
+- An id that you no longer have needs a `disconnect()`.
 
 ### Choosing the folders (2.13.0)
 
@@ -1892,7 +1951,7 @@ and the purge keeps the send rows, writers, tracked links and leftover drafts of
 once per batch (never per row) inside the purge's transaction, after the batch's rows are locked, so two overlapping
 runs never delete a kept row; a hook that throws keeps the batch (one warning, ids only). With `--drafts` the drafts are
 deleted at the provider, which cannot be part of a transaction: the hook is asked for each batch and again for each draft
-right before it is deleted. The run prints and logs how many rows it kept (`kept`); nothing is remembered between runs,
+right before it is deleted, and right before a mailbox that your directory no longer knows is disconnected (2.20.0). The run prints and logs how many rows it kept (`kept`); nothing is remembered between runs,
 so a lift releases the rows on the next run.
 
 - Return the ids as you received them. They are compared exactly (another case is another mailbox); an integer is read as
@@ -1902,6 +1961,8 @@ so a lift releases the rows on the next run.
   nothing of that batch is deleted and the next run continues.
 - **The hold covers only `nowo:mail-kit:mailbox:purge`.** Disconnecting a mailbox (`disconnect()`, or a
   directory that answers `null` for it) and the erasure of a person's data still delete rows: check your holds first.
+- The purge never deletes held messages of a paused mailbox (`mail_kit_mailbox_held`), with or without a hold. One
+  exception: `--drafts` for a mailbox that your directory no longer knows disconnects it, which deletes all its rows, unless the hook keeps it.
 
 ### Concurrency and worker mode
 
@@ -2057,8 +2118,10 @@ after `send.retention`).
 
 An IMAP mailbox is **read-only** in MailKit: the engine sweeps one folder (default `INBOX`), hands each message to
 your sink with its **raw MIME source**, and only after your sink answered (stored or duplicate) flags it `\Seen` and
-moves it to a processed folder. Sending stays on the Mailer (SMTP): `MailboxSenderInterface::send()` refuses an IMAP
-mailbox with `InvalidArgumentException`.
+moves it to a processed folder. **Your sink must have committed when it returns:** do not run `FetchMailboxMessage` in a
+`doctrine_transaction` on the sink's connection. If that commit fails after the move, your copy is rolled back and the message
+is only in the processed folder, which MailKit does not read. Sending stays on the Mailer (SMTP):
+`MailboxSenderInterface::send()` refuses an IMAP mailbox with `InvalidArgumentException`.
 
 Install the IMAP library (pure PHP, `ext-imap` is not needed) and enable the provider:
 

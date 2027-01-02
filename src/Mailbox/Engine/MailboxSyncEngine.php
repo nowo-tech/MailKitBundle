@@ -7,6 +7,7 @@ namespace Nowo\MailKitBundle\Mailbox\Engine;
 use DateTimeImmutable;
 use InvalidArgumentException;
 use Nowo\MailKitBundle\Concurrency\DispatchFailures;
+use Nowo\MailKitBundle\Concurrency\StorageConflicts;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxAttachmentUnavailableEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxFolderSyncFailedEvent;
 use Nowo\MailKitBundle\Mailbox\Event\MailboxGrantFailedEvent;
@@ -14,6 +15,7 @@ use Nowo\MailKitBundle\Mailbox\Event\MailboxResyncedEvent;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxGrantFailure;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxProviderFailure;
 use Nowo\MailKitBundle\Mailbox\Exception\MailboxTokenUnavailable;
+use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\DeliverSentCopy;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\FetchMailboxMessage;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\ReconcileMailboxSend;
 use Nowo\MailKitBundle\Mailbox\Infrastructure\Messenger\RenewMailboxSubscriptions;
@@ -44,6 +46,7 @@ use Nowo\MailKitBundle\Mailbox\Value\ProviderMessageId;
 use Nowo\MailKitBundle\Mailbox\Value\RemovalReason;
 use Nowo\MailKitBundle\Mailbox\Value\StoreOutcome;
 use Nowo\MailKitBundle\Tracking\EmailTracker;
+use Nowo\TransactionContract\TransientStorageFailure;
 use Psr\Clock\ClockInterface;
 use Psr\EventDispatcher\EventDispatcherInterface;
 use Psr\Log\LoggerInterface;
@@ -53,11 +56,16 @@ use Throwable;
 
 use function bin2hex;
 use function count;
+use function gmdate;
 use function in_array;
+use function max;
+use function min;
 use function preg_match;
 use function random_bytes;
 use function strtr;
 use function substr;
+
+use const DATE_ATOM;
 
 /**
  * The delegated-mailbox engine (2.5.0, design sections 6 and 9): the default {@see MailboxSyncInterface} and the work
@@ -69,7 +77,7 @@ use function substr;
  * - **Cursor compare-and-set** on its version and the lease owner after every page (the page's fetches are enqueued
  *   first: at least once; the sink deduplicates). A lost lease stops the run without writing.
  * - **Lost cursor** (Graph 410): cleared in the holder's CAS, {@see MailboxResyncedEvent}, restart from the resync
- *   window.
+ *   window, or from the last complete sweep when that is longer ago (2.20.0).
  * - **Grant failure**: one conditional transition to `PausedGrant`; only its winner dispatches
  *   {@see MailboxGrantFailedEvent}; the failure is rethrown (the Messenger handler makes it unrecoverable). Transient
  *   errors never pause.
@@ -91,9 +99,15 @@ use function substr;
  * - **Missing folder** (2.13.0): recorded as `folder_missing` with one event; the folder then gets no provider call and
  *   no subscription, its messages are not reported as removed, and the cursor is kept. start(), resume() and a sweep()
  *   that names the folder ask once more; a good answer goes on from the kept cursor.
+ * - **Pause** (2.20.0): a queued fetch or sent copy that meets a pause of either kind, and the one that finds the grant
+ *   failure, are kept as ids ({@see MailboxStore::hold()}); after the resume the sweep, once it has checked the account,
+ *   queues them again with their origin. For an unknown or disconnected mailbox they are dropped.
  */
 final class MailboxSyncEngine implements MailboxSyncInterface
 {
+    /** Seconds before the last complete sweep a resync starts at (clock differences, mail that was still arriving). */
+    private const RESYNC_OVERLAP = 3600;
+
     /**
      * @param array<string, MailboxGatewayInterface> $gateways enabled providers by {@see MailboxProvider} value
      * @param EmailTracker|null $tracker 2.11.0: with `mailboxes.tracking_policy`, removes MailKit's tracking from sent copies
@@ -240,12 +254,17 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             if ($gateway === null) {
                 $failed = true;
             } else {
-                $session = new MailboxSession($mailbox, $gateway->provider(), null, $row['account_hash'] ?? null, $this->tokens, $this->observer, $this->logger);
+                $session = new MailboxSession($mailbox, $gateway->provider(), null, $row['account_hash'] ?? null, $this->tokens, $this->observer, $this->logger, true);
                 foreach ($subscriptions as $subscription) {
                     try {
                         $gateway->unsubscribe($session, $subscription['id']);
                         ++$deleted;
                     } catch (Throwable $failure) {
+                        if (StorageConflicts::isConflict($failure)) {
+                            // 2.20.0: the host's token provider or observer met it, perhaps on this connection: MySQL then
+                            // ends the whole transaction, and deleting now would commit half of the caller's work.
+                            throw $failure instanceof TransientStorageFailure ? $failure : TransientStorageFailure::fromPrevious($failure);
+                        }
                         // Best effort: the subscription expires at the provider; its notifications are refused as unknown.
                         $failed = true;
                         $this->logger?->notice('Mailbox subscription not deleted remotely; it expires by itself.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
@@ -301,7 +320,9 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             // The account behind the token is checked on every run (audit ZAT-L1): a token of another account never
             // pages this folder; the fetches the run enqueues inherit the check.
             if ($this->checkAccount($settings, $gateway, $session)) {
-                $again = $this->page($settings, $gateway, $session, $folder, $owner);
+                // 2.20.0: first what waited for the end of a pause (it does not depend on the cursor).
+                $again = $this->release($settings, $folder, $owner);
+                $again = $this->page($settings, $gateway, $session, $folder, $owner) || $again;
                 // Audit ZOE-L1: a cursor lost twice ends the run without an answer about the folder.
                 $checked = $missing !== true || $this->store->missingFolder($mailbox, $folder->key) === null;
             }
@@ -343,14 +364,18 @@ final class MailboxSyncEngine implements MailboxSyncInterface
 
     /**
      * Fetches one message, applies the exclusion policy and hands it to the sink (Messenger {@see FetchMailboxMessage}).
+     * While the mailbox is paused the message is kept for the resume (2.20.0).
      *
      * @throws MailboxGrantFailure the mailbox was paused
      * @throws MailboxProviderFailure
      */
     public function fetchMessage(MailboxId $mailbox, string $folderKey, ProviderMessageId $message, MessageOrigin $origin): void
     {
+        $nested  = $this->inTransaction();
         $context = $this->active($mailbox);
         if ($context === null) {
+            $this->hold($mailbox, $folderKey, $message, $origin, $nested);
+
             return;
         }
         [$settings, $gateway, $session] = $context;
@@ -359,22 +384,32 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             return;
         }
 
-        $this->deliver($settings, $gateway, $session, $folder, $message, $origin, true);
+        try {
+            $this->deliver($settings, $gateway, $session, $folder, $message, $origin, true);
+        } catch (MailboxGrantFailure $failure) {
+            $this->hold($mailbox, $folderKey, $message, $origin, $nested);
+
+            throw $failure;
+        }
     }
 
     /**
      * Fetches a message this mailbox sent and hands it to the sink as {@see MessageOrigin::SentCopy} (Messenger
      * `DeliverSentCopy`, Q-MB-6): read from Sent Items whether or not that folder is followed (Graph immutable ids keep
      * the draft's id), without the exclusion policy (the mailbox's own send, design section 17). False when the message
-     * is not there yet (the handler tries again later) or the mailbox is not active.
+     * is not there yet (the handler tries again later). While the mailbox is paused the copy is kept for the resume
+     * (2.20.0; true).
      *
      * @throws MailboxGrantFailure the mailbox was paused
      * @throws MailboxProviderFailure
      */
     public function deliverSentCopy(MailboxId $mailbox, ProviderMessageId $message): bool
     {
+        $nested  = $this->inTransaction();
         $context = $this->active($mailbox);
         if ($context === null) {
+            $this->hold($mailbox, FolderRef::sentItems()->key, $message, MessageOrigin::SentCopy, $nested);
+
             return true;
         }
         if ($context[1] instanceof SendOnlyMailboxGatewayInterface) {
@@ -390,7 +425,87 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         [$settings, $gateway, $session] = $context;
 
         // 2.11.0: the writer recorded with the send travels on the copy (`SyncedMessage::$onBehalfOf`).
-        return $this->deliver($settings, $gateway, $session, FolderRef::sentItems(), $message, MessageOrigin::SentCopy, false, $this->store->writerOfSentMessage($mailbox, $message->value));
+        try {
+            return $this->deliver($settings, $gateway, $session, FolderRef::sentItems(), $message, MessageOrigin::SentCopy, false, $this->store->writerOfSentMessage($mailbox, $message->value));
+        } catch (MailboxGrantFailure $failure) {
+            $this->hold($mailbox, FolderRef::sentItems()->key, $message, MessageOrigin::SentCopy, $nested);
+
+            throw $failure;
+        }
+    }
+
+    /**
+     * Keeps a fetch or a sent copy that cannot run now (2.20.0): the mailbox is paused, by the host or by a grant failure,
+     * or its provider has no gateway (a configuration fault; logged). Dropped when MailKit does not have the mailbox, or
+     * when the directory no longer knows it (a null is final: its rows go too, as for an active one). A directory that
+     * throws says nothing: the work is kept.
+     */
+    private function hold(MailboxId $mailbox, string $folderKey, ProviderMessageId $message, MessageOrigin $origin, bool $nested): void
+    {
+        $row = $this->store->mailbox($mailbox);
+        if ($row === null) {
+            return;
+        }
+
+        $gone = false;
+
+        try {
+            $settings = $this->directory->mailbox($mailbox);
+            $gone     = !$settings instanceof MailboxSettings;
+        } catch (Throwable $failure) {
+            if ($nested && StorageConflicts::isConflict($failure)) {
+                throw $failure;
+            }
+            $settings = null;
+        }
+        if ($gone) {
+            $this->disconnect($mailbox);
+
+            return;
+        }
+        if ($settings instanceof MailboxSettings && $row['status'] === MailboxStatus::Active && !isset($this->gateways[$settings->provider->value])) {
+            $this->logger?->warning('Mailbox message waits: the provider of the mailbox is not enabled.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'provider' => $settings->provider->value]);
+        }
+        if ($this->store->hold($mailbox, $folderKey, $message->value, $origin) === null) {
+            $this->logger?->warning('Mailbox message lost: it cannot be fetched now and the table that keeps it does not exist; run nowo:mail-kit:mailbox:schema.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value]);
+        }
+    }
+
+    /**
+     * Queues again what was kept during a pause (2.20.0): the work of this folder and of folders that are not followed (a
+     * sent copy when Sent Items is not; a fetch of such a folder is dropped). Each row is deleted after its message is
+     * queued (at least once; the sink deduplicates). Runs under the lease, after the account check. True when more is
+     * left (one more sweep).
+     */
+    private function release(MailboxSettings $settings, FolderRef $folder, string $owner): bool
+    {
+        $mailbox  = $settings->id;
+        $followed = [];
+        foreach ($settings->folders as $one) {
+            $followed[] = $one->key;
+        }
+        for ($batch = 0; $batch < $this->options->maxPagesPerRun; ++$batch) {
+            $held = $this->store->held($mailbox, $folder->key, $followed, $this->options->pageSize);
+            foreach ($held as $work) {
+                if ($work['origin'] === MessageOrigin::SentCopy) {
+                    // Before the row that protects the send from the purge goes.
+                    $this->store->renewSentMessage($mailbox, $work['message']);
+                    $this->bus->dispatch(new DeliverSentCopy($mailbox->value, $work['message']));
+                } elseif ($settings->folder($work['folder']) instanceof FolderRef) {
+                    $this->bus->dispatch(new FetchMailboxMessage($mailbox->value, $work['folder'], $work['message'], $work['origin']->value));
+                }
+                $this->store->forgetHeld($mailbox, $work['hash'], $work['token']);
+            }
+            if (count($held) < $this->options->pageSize) {
+                return false;
+            }
+            if (!$this->store->extendLease($mailbox, $folder->key, $owner, $this->options->leaseSeconds) || ($this->store->mailbox($mailbox)['status'] ?? null) !== MailboxStatus::Active) {
+                // Another worker took over, or a new pause: the next sweep goes on.
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /**
@@ -524,6 +639,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
      */
     public function renewRound(): MailboxSweepRound
     {
+        $nested  = $this->inTransaction();
         $done    = 0;
         $failed  = 0;
         $first   = null;
@@ -538,11 +654,19 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                         ++$failed;
                         $first ??= $failure;
                         $this->logger?->warning('Mailbox subscriptions not renewed.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
+                        if ($nested && StorageConflicts::isConflict($failure)) {
+                            $general ??= $failure;
+
+                            break 2;
+                        }
                     }
                 }
             } catch (Throwable $failure) {
                 $general ??= $failure;
                 $this->notRead($provider, $failure);
+                if ($nested && StorageConflicts::isConflict($failure)) {
+                    break;
+                }
             }
         }
 
@@ -576,11 +700,13 @@ final class MailboxSyncEngine implements MailboxSyncInterface
      * - On a synchronous transport, a transient failure of the provider (throttled, not answering, no token right now):
      *   the round ends for that provider, so it gets no more calls; the next provider goes on.
      * - The mailboxes of a provider cannot be read: the next provider goes on.
+     * - 2.20.0: any storage conflict in a round that started inside an open transaction ends the round.
      *
      * @internal
      */
     public function sweepRound(): MailboxSweepRound
     {
+        $nested  = $this->inTransaction();
         $done    = 0;
         $failed  = 0;
         $first   = null;
@@ -599,6 +725,11 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                                 : 'Mailbox not swept: the directory could not give its settings.',
                             ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class],
                         );
+                        if ($nested && StorageConflicts::isConflict($failure)) {
+                            $general ??= $failure;
+
+                            break 2;
+                        }
 
                         continue;
                     }
@@ -611,6 +742,11 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                             $this->bus->dispatch(new SyncMailboxFolder($mailbox->value, $folder->key));
                             ++$done;
                         } catch (Throwable $failure) {
+                            if ($nested && StorageConflicts::isConflict($failure)) {
+                                $general ??= $failure;
+
+                                break 3;
+                            }
                             $down = DispatchFailures::transportDown($failure);
                             if ($down instanceof Throwable) {
                                 $general ??= $failure;
@@ -646,6 +782,9 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             } catch (Throwable $failure) {
                 $general ??= $failure;
                 $this->notRead($provider, $failure);
+                if ($nested && StorageConflicts::isConflict($failure)) {
+                    break;
+                }
             }
         }
 
@@ -673,13 +812,37 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     public function active(MailboxId $mailbox): ?array
     {
         $found = $this->peek($mailbox);
-        if ($found === MailboxAbsence::GoneFromDirectory) {
-            $this->disconnect($mailbox);
-        } elseif ($found === MailboxAbsence::PausedByHost) {
-            $this->store->pauseByHost($mailbox);
+        if ($found instanceof MailboxAbsence) {
+            $this->absent($mailbox, $found);
+
+            return null;
         }
 
-        return $found instanceof MailboxAbsence ? null : $found;
+        return $found;
+    }
+
+    /**
+     * What {@see active()} writes for an answer of {@see peek()} without a session (2.20.0): the rows of a mailbox gone
+     * from the directory are deleted; one paused there is paused here.
+     */
+    public function absent(MailboxId $mailbox, MailboxAbsence $absence): void
+    {
+        if ($absence === MailboxAbsence::GoneFromDirectory) {
+            $this->disconnect($mailbox);
+        } elseif ($absence === MailboxAbsence::PausedByHost) {
+            $this->store->pauseByHost($mailbox);
+        }
+    }
+
+    /**
+     * Whether the operation that starts now is part of an open transaction (2.20.0). Its code of the host may meet a storage
+     * conflict on this connection; MySQL and MariaDB then roll the whole transaction back, so going on would keep only what
+     * follows: the conflict must reach the caller, who repeats the transaction. Asked at the start, never after the
+     * failure: whoever met the deadlock may have closed the connection, and then no transaction is active any more.
+     */
+    private function inTransaction(): bool
+    {
+        return $this->store->connection()->isTransactionActive();
     }
 
     /**
@@ -690,7 +853,8 @@ final class MailboxSyncEngine implements MailboxSyncInterface
      */
     public function peek(MailboxId $mailbox): array|MailboxAbsence
     {
-        $row = $this->store->mailbox($mailbox);
+        $nested = $this->inTransaction();
+        $row    = $this->store->mailbox($mailbox);
         if ($row === null || $row['status'] !== MailboxStatus::Active) {
             return MailboxAbsence::NotActive;
         }
@@ -706,7 +870,7 @@ final class MailboxSyncEngine implements MailboxSyncInterface
             return MailboxAbsence::NotActive;
         }
 
-        return [$settings, $gateway, new MailboxSession($mailbox, $settings->provider, $settings->address, $row['account_hash'], $this->tokens, $this->observer, $this->logger)];
+        return [$settings, $gateway, new MailboxSession($mailbox, $settings->provider, $settings->address, $row['account_hash'], $this->tokens, $this->observer, $this->logger, $nested)];
     }
 
     /**
@@ -719,10 +883,16 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         $cursor  = $state['cursor'];
         $version = $state['version'];
         $origin  = MessageOrigin::Sync;
-        $window  = $settings->initialWindow ?? $this->options->initialWindow;
+        $since   = $this->now() - MailboxSyncOptions::seconds($settings->initialWindow ?? $this->options->initialWindow);
+        $last    = $cursor === null ? $this->store->lastCompleteSweep($mailbox, $folder->key) : null;
+        if ($last !== null) {
+            // 2.20.0: a resync that ended before its first page goes on as one; it is not a first sync.
+            $origin = MessageOrigin::Resync;
+            $since  = $this->resyncSince($mailbox, $last, $since);
+        }
         for ($pages = 0; $pages < $this->options->maxPagesPerRun;) {
             try {
-                $page = $gateway->changes($session, $folder, $cursor, $this->now() - MailboxSyncOptions::seconds($window), $this->options->pageSize);
+                $page = $gateway->changes($session, $folder, $cursor, $since, $this->options->pageSize);
             } catch (CursorExpired) {
                 if ($origin === MessageOrigin::Resync || !$this->store->advanceCursor($mailbox, $folder->key, $owner, $version, null, $this->options->leaseSeconds, false)) {
                     return false;
@@ -730,14 +900,14 @@ final class MailboxSyncEngine implements MailboxSyncInterface
                 ++$version;
                 $cursor = null;
                 $origin = MessageOrigin::Resync;
-                $window = $this->options->resyncWindow;
-                $this->logger?->notice('Mailbox folder cursor expired; resync from the resync window.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value]);
+                $since  = $this->resyncSince($mailbox, $this->store->lastCompleteSweep($mailbox, $folder->key), $since);
+                $this->logger?->notice('Mailbox folder cursor expired; resync from the resync window or the last complete sweep.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'since' => gmdate(DATE_ATOM, $since)]);
                 $this->events?->dispatch(new MailboxResyncedEvent($mailbox, $folder));
 
                 continue;
             }
             ++$pages;
-            $known = $this->known($mailbox, $folder, $page);
+            $known = $this->known($mailbox, $folder, $page, $session->stopOnConflict);
             foreach ($page->items as $item) {
                 if ($item->removed) {
                     // Deleted or moved elsewhere (audit ZAT-L3): the sink must never treat a move as a deletion. The
@@ -778,12 +948,35 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     }
 
     /**
+     * Start of the sweep after a lost cursor (2.20.0): the resync window or, when that is longer ago, the folder's last
+     * complete sweep (a cursor lost during a long pause), at most the longest first-sync window. A folder that never had a
+     * complete sweep was still in its first one, so its first-sync window counts.
+     *
+     * @param int|null $last end of the last complete sweep
+     * @param int $first start of a first sync
+     */
+    private function resyncSince(MailboxId $mailbox, ?int $last, int $first): int
+    {
+        $now   = $this->now();
+        $since = $now - MailboxSyncOptions::seconds($this->options->resyncWindow);
+        if ($last === null) {
+            return min($since, $first);
+        }
+        $limit = $now - MailboxSyncOptions::seconds($this->options->maxInitialWindow);
+        if ($last < min($since, $limit)) {
+            $this->logger?->warning('Mailbox folder resync does not reach its last complete sweep: messages between the two are not read.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'last_complete_sweep' => gmdate(DATE_ATOM, $last), 'since' => gmdate(DATE_ATOM, min($since, $limit))]);
+        }
+
+        return min($since, max($limit, $last - self::RESYNC_OVERLAP));
+    }
+
+    /**
      * Ids of the page's new or changed messages the host already stores in the folder (one call of the optional index
      * port per page); a failing port is logged and nothing counts as known (at least once).
      *
      * @return array<string, true>
      */
-    private function known(MailboxId $mailbox, FolderRef $folder, ChangePage $page): array
+    private function known(MailboxId $mailbox, FolderRef $folder, ChangePage $page, bool $nested): array
     {
         $ids = [];
         foreach ($page->items as $item) {
@@ -798,6 +991,9 @@ final class MailboxSyncEngine implements MailboxSyncInterface
         try {
             $answer = $this->index->contains($mailbox, $folder, $ids);
         } catch (Throwable $failure) {
+            if ($nested && StorageConflicts::isConflict($failure)) {
+                throw $failure;
+            }
             $this->logger?->warning('Mailbox message index failed; every message of the page is fetched.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
 
             return [];
@@ -823,13 +1019,13 @@ final class MailboxSyncEngine implements MailboxSyncInterface
     private function activate(MailboxSettings $settings, MailboxGatewayInterface $gateway): void
     {
         $mailbox = $settings->id;
-        $session = new MailboxSession($mailbox, $settings->provider, $settings->address, $this->store->mailbox($mailbox)['account_hash'] ?? null, $this->tokens, $this->observer, $this->logger);
+        $session = new MailboxSession($mailbox, $settings->provider, $settings->address, $this->store->mailbox($mailbox)['account_hash'] ?? null, $this->tokens, $this->observer, $this->logger, $this->inTransaction());
 
         try {
             if (!$this->checkAccount($settings, $gateway, $session)) {
                 return;
             }
-            $this->reconcileSends($mailbox);
+            $this->reconcileSends($mailbox, $session->stopOnConflict);
             if ($gateway instanceof SendOnlyMailboxGatewayInterface) {
                 // A send-only mailbox (phase B2) is active once its account is bound: nothing to sync.
                 return;
@@ -855,13 +1051,16 @@ final class MailboxSyncEngine implements MailboxSyncInterface
      * audit ZBUv-L2), so a host that never sends with that key again still gets it settled. Best effort: a failed
      * enqueue is logged and the next send() with the key reconciles it.
      */
-    private function reconcileSends(MailboxId $mailbox): void
+    private function reconcileSends(MailboxId $mailbox, bool $nested): void
     {
         try {
             foreach ($this->store->sendingKeys($mailbox) as $key) {
                 $this->bus->dispatch(new ReconcileMailboxSend($mailbox->value, $key));
             }
         } catch (Throwable $failure) {
+            if ($nested && StorageConflicts::isConflict($failure)) {
+                throw $failure;
+            }
             $this->logger?->warning('Mailbox send reconcile could not be enqueued on resume; the next send() with the key reconciles it.', ['bundle' => 'NowoMailKitBundle', 'mailbox' => $mailbox->value, 'error' => $failure::class]);
         }
     }

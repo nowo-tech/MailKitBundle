@@ -1173,6 +1173,27 @@ final class MailboxSenderTest extends TestCase
         self::assertSame(['key-ERR-1-000001', 'key-OUT-3-000001', 'key-OUT-4-000001', 'key-OUT-5-000001', 'key-OUT-6-000001'], $this->mailboxConnection->fetchFirstColumn('SELECT idempotency_key FROM mail_kit_mailbox_send ORDER BY idempotency_key'));
     }
 
+    public function testAHoldPlacedAfterTheBatchWasAskedStopsTheDisconnect(): void
+    {
+        // 2.20.0: the directory no longer knows the mailbox; the hold comes between the question of the batch and its turn.
+        $this->mailboxStore->insertMailbox(new MailboxId('mbx-gone'), MailboxProvider::Graph);
+        $this->mailboxConnection->executeStatement("INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES ('mbx-gone', 'key-left-0000001', 'h', 'released', 't', 'LEFT-1', 1, 0, 0, 0)");
+        $this->clock->modify('+8 days');
+        foreach ([['--drafts' => true, '--dry-run' => true], ['--drafts' => true]] as $options) {
+            $hold                       = new RecordingPurgeHold();
+            $this->ports->beforeMailbox = static function () use ($hold): void {
+                $hold->held = ['mbx-gone'];
+            };
+            $command = new CommandTester(new MailboxPurgeCommand($this->mailboxStore, 'P7D', $this->clock, $this->sender, null, null, false, $hold, $this->log));
+            self::assertSame(0, $command->execute($options));
+            self::assertSame([['mbx-gone'], ['mbx-gone']], array_slice($hold->calls, 0, 2), 'once for the batch, once before the disconnect');
+            self::assertStringNotContainsString('no longer knows it', $command->getDisplay());
+            self::assertStringContainsString('1 row(s) kept.', $command->getDisplay());
+            self::assertTrue($this->mailboxStore->knowsMailbox(new MailboxId('mbx-gone')));
+            self::assertSame(1, (int) $this->mailboxConnection->fetchOne("SELECT COUNT(*) FROM mail_kit_mailbox_send WHERE mailbox_id = 'mbx-gone'"));
+        }
+    }
+
     public function testADryRunCountsADraftWhoseReadThrowsAsNotRead(): void
     {
         $this->mailboxConnection->executeStatement("INSERT INTO mail_kit_mailbox_send (mailbox_id, idempotency_key, payload_hash, status, claim_token, provider_message_id, attempts, row_version, claimed_at, updated_at) VALUES ('mbx-ana', 'key-left-0000001', 'h', 'released', 't', 'LEFT-1', 1, 0, 0, 0)");

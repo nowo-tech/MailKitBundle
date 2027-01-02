@@ -8,6 +8,7 @@ use Nowo\MailKitBundle\Mailbox\Value\DisconnectResult;
 use Nowo\MailKitBundle\Mailbox\Value\FolderRef;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxId;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxSyncStatus;
+use Nowo\TransactionContract\TransientStorageFailure;
 
 /**
  * Sync of a delegated mailbox (2.5.0), called by the host.
@@ -23,6 +24,9 @@ interface MailboxSyncInterface
 
     /**
      * Host pause: every handler skips the mailbox and its notifications are acknowledged without work.
+     *
+     * @throws TransientStorageFailure on a deadlock or a lock wait timeout (2.20.0; nothing was written): call it again, or
+     *                                 repeat your whole transaction when it runs inside one
      */
     public function pause(MailboxId $mailbox): MailboxSyncStatus;
 
@@ -46,6 +50,10 @@ interface MailboxSyncInterface
     /**
      * Deletes the remote subscriptions (best effort, with the current token when it still works) and every MailKit row
      * of the mailbox (GDPR erasure on MailKit's side).
+     *
+     * @throws TransientStorageFailure on a deadlock or a lock wait timeout, also one met by your token provider or call
+     *                                 observer (2.20.0; no row was deleted): call it again, or repeat your whole
+     *                                 transaction when it runs inside one
      */
     public function disconnect(MailboxId $mailbox): DisconnectResult;
 }

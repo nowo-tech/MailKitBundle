@@ -61,6 +61,38 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `Mailbox\Service\PausedMailboxesInterface::paused()` lists the mailboxes paused by the host application or by a grant
+  failure, in pages: the id and since when (`Mailbox\Value\PausedMailbox`). No provider call.
+- Table `mail_kit_mailbox_held` (with `mailboxes.enabled`): see the first point of Fixed and [UPGRADING](UPGRADING.md#paused-mailboxes-one-new-table-required-with-mailboxesenabled).
+
+### Changed
+
+- **`MailboxSyncInterface::pause()` throws `Nowo\TransactionContract\TransientStorageFailure` on a lock conflict**, inside a
+  transaction of the host application too, as `disconnect()` does. Before, it threw the exception of Doctrine DBAL
+  (`DeadlockException`, `LockWaitTimeoutException`), which is now its previous one. The jobs that pause a mailbox throw the same.
+- `nowo:mail-kit:mailbox:purge --drafts` asks the legal hold again right before it disconnects a mailbox that the directory no
+  longer knows. The dry run does the same.
+
+### Fixed
+
+- **A pause no longer loses messages of a delegated mailbox.** A fetch or a sent copy that was still queued when the host
+  application paused the mailbox, or when its grant failed, was acknowledged without work, and the cursor had already passed it.
+  Its ids are now kept, however long the pause lasts, and the first sweeps after `resume()` queue them again with their origin.
+  A disconnected or unknown mailbox still drops them. The purge keeps the send row of a sent copy that waits. Messages of a
+  mailbox whose provider is not enabled wait in the same way, with a warning.
+- **A cursor lost during a long pause** no longer leaves out the messages between the last complete sweep and `sync.resync_window`:
+  the resync starts at the earlier of the two. After a long pause it can go back up to `sync.max_initial_window`, and a warning
+  says when that does not reach the last complete sweep. A folder still in its first import uses its first-sync window. A resync that failed before its first page
+  goes on as a resync, no longer as a first sync.
+- **A deadlock in code of the host application is no longer hidden.** `disconnect()` treated a storage conflict of the token
+  provider or of the call observer as a failed clean-up and went on. On MySQL and MariaDB such a conflict ends the whole
+  transaction, so the host application could commit only the later half of its work. `disconnect()` now throws
+  `TransientStorageFailure` and deletes nothing. Inside an open transaction, a conflict of the call observer, the message index,
+  the directory or the message transport is no longer only logged in the other mailbox operations either. One exception: once an
+  IMAP message was moved to the processed folder, a failure of the observer never stops the fetch.
+
 ## [2.19.0] - 2027-01-02
 
 ### Added

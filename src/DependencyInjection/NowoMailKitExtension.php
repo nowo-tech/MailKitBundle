@@ -161,6 +161,7 @@ use Nowo\MailKitBundle\Mailbox\Service\MailboxFolderReaderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSenderInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxSyncInterface;
 use Nowo\MailKitBundle\Mailbox\Service\MailboxWriterPersonalDataInterface;
+use Nowo\MailKitBundle\Mailbox\Service\PausedMailboxesInterface;
 use Nowo\MailKitBundle\Mailbox\Value\MailboxProvider;
 use Nowo\MailKitBundle\Mailer\MailKitMailer;
 use Nowo\MailKitBundle\Mailer\RuntimeTransport;
@@ -882,6 +883,7 @@ final class NowoMailKitExtension extends Extension implements PrependExtensionIn
         $container->setParameter(self::MAILBOX_HTTP_CLIENT_PARAMETER, $mailboxes['http_client']);
         $container->setDefinition(MailboxStore::class, new Definition(MailboxStore::class, [new Reference('doctrine'), $mailboxes['connection'], $doctrine['table_prefix'], $clock, $logger]));
         $container->setAlias(MailboxWriterPersonalDataInterface::class, MailboxStore::class)->setPublic(true);
+        $container->setAlias(PausedMailboxesInterface::class, MailboxStore::class)->setPublic(true);
         if ($hasOrm) {
             $container->setDefinition(MailboxSchemaListener::class, (new Definition(MailboxSchemaListener::class, [new Reference(MailboxStore::class), new Reference('doctrine'), $doctrine['entity_manager']]))
                 ->addTag('doctrine.event_listener', ['event' => 'postGenerateSchema']));

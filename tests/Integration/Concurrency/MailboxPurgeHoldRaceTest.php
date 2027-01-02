@@ -63,7 +63,7 @@ final class MailboxPurgeHoldRaceTest extends TestCase
         $registry         = $this->createStub(ManagerRegistry::class);
         $registry->method('getConnection')->willReturn($this->connection);
         $store = new MailboxStore($registry, null, self::PREFIX);
-        foreach (['mail_kit_mailbox_send_link', 'mail_kit_mailbox_send_writer', 'mail_kit_mailbox_send', 'mail_kit_mailbox_subscription', 'mail_kit_mailbox_cursor', 'mail_kit_mailbox'] as $table) {
+        foreach (['mail_kit_mailbox_held', 'mail_kit_mailbox_send_link', 'mail_kit_mailbox_send_writer', 'mail_kit_mailbox_send', 'mail_kit_mailbox_subscription', 'mail_kit_mailbox_cursor', 'mail_kit_mailbox'] as $table) {
             $this->connection->executeStatement('DROP TABLE IF EXISTS ' . self::PREFIX . $table);
         }
         $store->execute($store->missingTablesSql());

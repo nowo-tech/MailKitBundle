@@ -518,7 +518,7 @@ nowo_mail_kit:
 | `folder_tree.max_seconds` | `20` | Longest time of the listing (1 – 120), besides the account check (its own call, bounded by `timeout`) and your token provider; each call is also cut at the time left. Keep it well under your request time limit. |
 | `sync.initial_window` | `P7D` | Window of a folder's first sweep (Q-MB-11); a mailbox may ask for its own (`MailboxSettings::$initialWindow`) up to `max_initial_window`. ISO 8601 days / hours. |
 | `sync.max_initial_window` | `P90D` | Longest window a mailbox may ask for. |
-| `sync.resync_window` | `P7D` | Window of the sweep after a lost cursor (Graph 410). |
+| `sync.resync_window` | `P7D` | Window of the sweep after a lost cursor (Graph 410). Longer when the folder's last complete sweep is older (2.20.0): from one hour before it, at most `max_initial_window`; for a folder still in its first import, its first-sync window, counted from now. |
 | `sync.page_size` / `sync.max_pages_per_run` | `50` / `20` | Delta page size and pages per run; a longer backlog continues in the next enqueued sweep. |
 | `sync.lease_seconds` | `120` | Folder lease (extended after every page); a crashed worker's lease expires after this. |
 | `limits.max_message_bytes` | `26214400` | Bytes of one Graph message read; a larger one reaches the sink `oversized`, without body or headers. |
